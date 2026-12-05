@@ -1,0 +1,32 @@
+{
+  "id": "3356ee69f17e118ff6705d7a310d8bc818839ce96bfb8fcff3acd950a00e76c8",
+  "pubkey": "d2fddfa3119f6d758f2603002959a243aa6c5328c703e2bd159851f4c52d2841",
+  "created_at": 1796526131,
+  "kind": 45003,
+  "tags": [
+    [
+      "h",
+      "2b7d43a1-9c6e-4c19-8f5e-0d1b6a4e7c90"
+    ],
+    [
+      "e",
+      "07cf532038452cc40c5a5a5ba75936dd373c78cbcba487bad1547c832124b281",
+      "",
+      "root"
+    ],
+    [
+      "t",
+      "hive.card.approved"
+    ],
+    [
+      "t",
+      "hive.v0"
+    ],
+    [
+      "p",
+      "d2fddfa3119f6d758f2603002959a243aa6c5328c703e2bd159851f4c52d2841"
+    ]
+  ],
+  "content": "{\"actor\":{\"id\":\"skywalk\",\"kind\":\"human\",\"pubkey\":\"d2fddfa3119f6d758f2603002959a243aa6c5328c703e2bd159851f4c52d2841\"},\"card\":{\"approver\":\"skywalk\",\"approver_kind\":\"human\",\"checks\":[{\"cmd\":\"python3 scripts/validate_contract.py\",\"rc\":0}],\"commit\":\"61afd4961c7eb0fb0bebac81318d207bb2b33e46\"},\"channel\":\"task-T-0649\",\"event\":\"card.approved\",\"idem\":\"T-0649:card.approved:1\",\"occurred_at\":\"2026-12-06T03:02:11Z\",\"repo\":\"hiveteam\",\"revision\":1,\"state\":\"approved\",\"tid\":\"T-0649\",\"v\":0}",
+  "sig": "391ff6b4c29c98566b9423f7a7e9c5eec22396e78546c06941b542ef229b8312d897414454c17e8acd898cfbe25cacef88b210a115ad12ee7bce2898e23d34e7"
+}

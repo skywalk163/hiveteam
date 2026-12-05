@@ -1,0 +1,32 @@
+{
+  "id": "8ce04fed743892a81876e049d12a6a7e478e2077fb793868a053b94b5f110344",
+  "pubkey": "5efbf5c082b0f4842098aec9ff832bbfd5552a5602420b2919e730ef4379455e",
+  "created_at": 1796526700,
+  "kind": 45003,
+  "tags": [
+    [
+      "h",
+      "2b7d43a1-9c6e-4c19-8f5e-0d1b6a4e7c90"
+    ],
+    [
+      "e",
+      "07cf532038452cc40c5a5a5ba75936dd373c78cbcba487bad1547c832124b281",
+      "",
+      "root"
+    ],
+    [
+      "t",
+      "hive.card.landed"
+    ],
+    [
+      "t",
+      "hive.v0"
+    ],
+    [
+      "p",
+      "5efbf5c082b0f4842098aec9ff832bbfd5552a5602420b2919e730ef4379455e"
+    ]
+  ],
+  "content": "{\"actor\":{\"id\":\"hive-bridge\",\"kind\":\"bridge\",\"pubkey\":\"5efbf5c082b0f4842098aec9ff832bbfd5552a5602420b2919e730ef4379455e\"},\"card\":{\"branch\":\"task/T-0649\",\"commit\":\"61afd4961c7eb0fb0bebac81318d207bb2b33e46\",\"merged_at\":\"2026-12-06T03:11:40Z\",\"verify\":[{\"cmd\":\"python3 scripts/validate_contract.py\",\"rc\":0}]},\"channel\":\"task-T-0649\",\"event\":\"card.landed\",\"idem\":\"T-0649:card.landed:1\",\"occurred_at\":\"2026-12-06T03:11:40Z\",\"repo\":\"hiveteam\",\"revision\":1,\"state\":\"landed\",\"tid\":\"T-0649\",\"v\":0}",
+  "sig": "64309cce20a3b61b8345026108f8721eb5b39b87d557846c404ee4a214ace52fbf13665741e2a8e9b47891b6e5453696ae718c047195c9f4d4f8e826ddff6e8e"
+}

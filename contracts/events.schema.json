@@ -1,0 +1,245 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hiveteam.local/contracts/events.schema.json",
+  "title": "hive card lifecycle <-> Buzz event contract v0",
+  "description": "Nostr 事件外壳（本 schema 根）+ content 分型（$defs.content，对 event.content 解析后的 JSON 校验）。kind 只允许 45001 / 45003，理由见 docs/事件映射契约.md §0、§9。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "pubkey", "created_at", "kind", "tags", "content", "sig"],
+  "properties": {
+    "id": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "pubkey": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "created_at": { "type": "integer", "minimum": 1 },
+    "kind": { "enum": [45001, 45003] },
+    "tags": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 8,
+      "items": { "$ref": "#/$defs/tag" }
+    },
+    "content": { "type": "string", "minLength": 2, "maxLength": 4000 },
+    "sig": { "type": "string", "pattern": "^[0-9a-f]{128}$" }
+  },
+  "$defs": {
+    "tag": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 4,
+      "items": { "type": "string" }
+    },
+    "content": {
+      "oneOf": [
+        { "$ref": "#/$defs/created" },
+        { "$ref": "#/$defs/claimed" },
+        { "$ref": "#/$defs/approved" },
+        { "$ref": "#/$defs/landed" },
+        { "$ref": "#/$defs/blocked" }
+      ]
+    },
+    "time-string": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "hex64": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "actor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id", "pubkey"],
+      "properties": {
+        "kind": { "enum": ["human", "agent", "bridge"] },
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "pubkey": { "$ref": "#/$defs/hex64" }
+      }
+    },
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cmd", "rc"],
+      "properties": {
+        "cmd": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "rc": { "type": "integer", "minimum": 0, "maximum": 255 }
+      }
+    },
+    "envelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v", "event", "idem", "tid", "repo", "revision",
+        "occurred_at", "channel", "state", "actor", "card"
+      ],
+      "properties": {
+        "v": { "const": 0 },
+        "event": {
+          "enum": ["card.created", "card.claimed", "card.approved", "card.landed", "card.blocked"]
+        },
+        "idem": {
+          "type": "string",
+          "pattern": "^T-[0-9]{4}:card\\.(created|claimed|approved|landed|blocked):[1-9][0-9]*$"
+        },
+        "tid": { "type": "string", "pattern": "^T-[0-9]{4}$" },
+        "repo": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "revision": { "type": "integer", "minimum": 1, "maximum": 100000 },
+        "occurred_at": { "$ref": "#/$defs/time-string" },
+        "channel": { "type": "string", "pattern": "^task-T-[0-9]{4}$" },
+        "state": { "enum": ["ready", "claimed", "approved", "landed", "blocked"] },
+        "actor": { "$ref": "#/$defs/actor" },
+        "card": { "type": "object" }
+      }
+    },
+    "createdCard": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title", "series", "priority", "paths", "needs",
+        "verify", "depends_on", "timeout_minutes", "source"
+      ],
+      "properties": {
+        "title": { "type": "string", "minLength": 4, "maxLength": 200 },
+        "series": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "priority": { "enum": ["P0", "P1", "P2", "P3"] },
+        "paths": {
+          "type": "array", "minItems": 1, "maxItems": 32,
+          "items": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$" }
+        },
+        "needs": {
+          "type": "array", "minItems": 1, "maxItems": 16,
+          "items": { "type": "string", "minLength": 1, "maxLength": 32 }
+        },
+        "verify": {
+          "type": "array", "minItems": 1, "maxItems": 32,
+          "items": { "type": "string", "minLength": 1, "maxLength": 512 }
+        },
+        "depends_on": {
+          "type": "array", "maxItems": 32,
+          "items": { "type": "string", "pattern": "^T-[0-9]{4}$" }
+        },
+        "timeout_minutes": { "type": "integer", "minimum": 1, "maximum": 10080 },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path", "sha256"],
+          "properties": {
+            "path": { "type": "string", "minLength": 4, "maxLength": 512 },
+            "sha256": { "$ref": "#/$defs/hex64" }
+          }
+        }
+      }
+    },
+    "claimedCard": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["agent", "lease_id", "lease_expires_at", "branch", "worktree"],
+      "properties": {
+        "agent": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "lease_id": { "type": "string", "pattern": "^[0-9a-f]{8,64}$" },
+        "lease_expires_at": { "$ref": "#/$defs/time-string" },
+        "branch": { "type": "string", "pattern": "^task/T-[0-9]{4}$" },
+        "worktree": { "type": "string", "pattern": "^/[A-Za-z0-9._/-]+$" }
+      }
+    },
+    "approvedCard": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["approver", "approver_kind", "commit", "checks"],
+      "properties": {
+        "approver": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "approver_kind": { "const": "human" },
+        "commit": { "type": "string", "pattern": "^[0-9a-f]{7,64}$" },
+        "checks": {
+          "type": "array", "minItems": 1, "maxItems": 32,
+          "items": { "$ref": "#/$defs/check" }
+        }
+      }
+    },
+    "landedCard": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["branch", "commit", "merged_at", "verify"],
+      "properties": {
+        "branch": { "type": "string", "pattern": "^task/T-[0-9]{4}$" },
+        "commit": { "type": "string", "pattern": "^[0-9a-f]{7,64}$" },
+        "merged_at": { "$ref": "#/$defs/time-string" },
+        "verify": {
+          "type": "array", "minItems": 1, "maxItems": 32,
+          "items": { "$ref": "#/$defs/check" }
+        }
+      }
+    },
+    "blockedCard": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason_code", "detail", "since"],
+      "properties": {
+        "reason_code": {
+          "enum": [
+            "relay_unreachable", "rejected", "auth",
+            "upstream_kind_missing", "path_violation", "other"
+          ]
+        },
+        "detail": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "since": { "$ref": "#/$defs/time-string" },
+        "retry_after_s": { "type": "integer", "minimum": 0, "maximum": 604800 }
+      }
+    },
+    "created": {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "event": { "const": "card.created" },
+            "state": { "const": "ready" },
+            "card": { "$ref": "#/$defs/createdCard" }
+          }
+        }
+      ]
+    },
+    "claimed": {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "event": { "const": "card.claimed" },
+            "state": { "const": "claimed" },
+            "card": { "$ref": "#/$defs/claimedCard" }
+          }
+        }
+      ]
+    },
+    "approved": {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "event": { "const": "card.approved" },
+            "state": { "const": "approved" },
+            "card": { "$ref": "#/$defs/approvedCard" }
+          }
+        }
+      ]
+    },
+    "landed": {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "event": { "const": "card.landed" },
+            "state": { "const": "landed" },
+            "card": { "$ref": "#/$defs/landedCard" }
+          }
+        }
+      ]
+    },
+    "blocked": {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "event": { "const": "card.blocked" },
+            "state": { "const": "blocked" },
+            "card": { "$ref": "#/$defs/blockedCard" }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "id": "f28798fd655bf428bf3b75c268301b2209dd03780795d1c0b3085d825d31085d",
+  "pubkey": "d1b629353ad66fff7c966e78a4edb79b68419afce960339279316da0c8895ff2",
+  "created_at": 1796509874,
+  "kind": 45003,
+  "tags": [
+    [
+      "h",
+      "2b7d43a1-9c6e-4c19-8f5e-0d1b6a4e7c90"
+    ],
+    [
+      "e",
+      "07cf532038452cc40c5a5a5ba75936dd373c78cbcba487bad1547c832124b281",
+      "",
+      "root"
+    ],
+    [
+      "t",
+      "hive.card.claimed"
+    ],
+    [
+      "t",
+      "hive.v0"
+    ],
+    [
+      "p",
+      "d1b629353ad66fff7c966e78a4edb79b68419afce960339279316da0c8895ff2"
+    ]
+  ],
+  "content": "{\"actor\":{\"id\":\"lightharness-fb98\",\"kind\":\"agent\",\"pubkey\":\"d1b629353ad66fff7c966e78a4edb79b68419afce960339279316da0c8895ff2\"},\"card\":{\"agent\":\"lightharness-fb98\",\"branch\":\"task/T-0649\",\"lease_expires_at\":\"2026-12-06T13:04:34Z\",\"lease_id\":\"e5e9ab8e\",\"worktree\":\"/home/skywalk/.hive/wt/T-0649\"},\"channel\":\"task-T-0649\",\"event\":\"card.claimed\",\"idem\":\"T-0649:card.claimed:1\",\"occurred_at\":\"2026-12-05T22:34:34Z\",\"repo\":\"hiveteam\",\"revision\":1,\"state\":\"claimed\",\"tid\":\"T-0649\",\"v\":0}",
+  "sig": "376f076d4cfb844e7a16a7e36e354d275e6dc695e0a3dbf27eb0b0e09a381314aa73f3cfa40860a9e0d871c9ed586ff7e59e30c2df561539da0da011ffbb749a"
+}

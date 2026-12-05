@@ -1,0 +1,26 @@
+{
+  "id": "07cf532038452cc40c5a5a5ba75936dd373c78cbcba487bad1547c832124b281",
+  "pubkey": "d2fddfa3119f6d758f2603002959a243aa6c5328c703e2bd159851f4c52d2841",
+  "created_at": 1796488205,
+  "kind": 45001,
+  "tags": [
+    [
+      "h",
+      "2b7d43a1-9c6e-4c19-8f5e-0d1b6a4e7c90"
+    ],
+    [
+      "t",
+      "hive.card.created"
+    ],
+    [
+      "t",
+      "hive.v0"
+    ],
+    [
+      "p",
+      "d2fddfa3119f6d758f2603002959a243aa6c5328c703e2bd159851f4c52d2841"
+    ]
+  ],
+  "content": "{\"actor\":{\"id\":\"skywalk\",\"kind\":\"human\",\"pubkey\":\"d2fddfa3119f6d758f2603002959a243aa6c5328c703e2bd159851f4c52d2841\"},\"card\":{\"depends_on\":[\"T-0648\"],\"needs\":[\"code\",\"verify\",\"node\"],\"paths\":[\"docs\",\"contracts\",\"scripts\"],\"priority\":\"P1\",\"series\":\"hiveteam-d1d3\",\"source\":{\"path\":\"hive/tasks/hiveteam/T-0649.md\",\"sha256\":\"aca77c13ff99349d0a15eb5d36d1c03ded51acba2e7009bfa89472feb5d072b8\"},\"timeout_minutes\":240,\"title\":\"D2 事件映射契约：hive 卡片 ↔ Buzz 签名事件\",\"verify\":[\"python3 scripts/validate_contract.py\"]},\"channel\":\"task-T-0649\",\"event\":\"card.created\",\"idem\":\"T-0649:card.created:1\",\"occurred_at\":\"2026-12-05T16:30:05Z\",\"repo\":\"hiveteam\",\"revision\":1,\"state\":\"ready\",\"tid\":\"T-0649\",\"v\":0}",
+  "sig": "abce6ece0c98b55a489689a08261496bd099f5c8d96bf27d337169cd062428ad479c9f5f8d73082fb38b665094a86e2e0f91dadd9311ced7eb8ab07a8ed60932"
+}
