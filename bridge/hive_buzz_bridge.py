@@ -1,0 +1,1002 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""D3 bridge：hive 卡片 → Buzz 签名事件（只读投影骨架，契约 v0）。
+
+只做投影，不做回写：读 hive 的卡片状态，按 `docs/事件映射契约.md` 拼事件，
+用 `buzz raw publish --event-json` 发到 Buzz 频道；本地账本按 `idem` 去重。
+
+边界（详见 bridge/README.md、docs/d3-只读投影.md）：
+
+- 只读 hive。不 take / 不 submit / 不写卡，只调用 hive 的只读子命令。
+- 只发事件。不建频道、不加成员、不处理审批（D8 起再做）。
+- 一个 bridge 服务密钥签发全部事件，`actor.kind="bridge"`；这是与契约 §4.2
+  “created 由人签、claimed 由 agent 签”的已知偏差，D3 只读骨架不冒充人类/agent。
+- 私钥只进子进程环境，不进日志、不进账本。
+
+退出码：0 = 正常（含“无新事件”）；2 = 配置错误；3 = relay 不可达；4 = 契约校验失败。
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+
+VERSION = "0.3.0"
+CONTRACT_VERSION = "hive.v0"
+
+PLACEHOLDER_CHANNEL = "00000000-0000-4000-8000-000000000000"
+
+EVENT_KIND = {
+    "card.created": 45001,
+    "card.claimed": 45003,
+    "card.approved": 45003,
+    "card.landed": 45003,
+    "card.blocked": 45003,
+}
+EVENT_STATE = {
+    "card.created": "ready",
+    "card.claimed": "claimed",
+    "card.approved": "approved",
+    "card.landed": "landed",
+    "card.blocked": "blocked",
+}
+# hive 显示态 → 契约事件。没列到的状态（cancelled/archived/...）不投影。
+STATE_TO_EVENT = {
+    "ready": "card.created",
+    "claimed": "card.claimed",
+    "running": "card.claimed",
+    "approved": "card.approved",
+    "landed": "card.landed",
+    "done": "card.landed",
+    "submitted": "card.landed",
+    "blocked": "card.blocked",
+    "failed": "card.blocked",
+}
+TID_RE = re.compile(r"^T-[0-9]{4}$")
+
+EXIT_OK = 0
+EXIT_CONFIG = 2
+EXIT_RELAY = 3
+EXIT_CONTRACT = 4
+
+
+# --------------------------------------------------------------------------
+# 日志（永不打印私钥）
+# --------------------------------------------------------------------------
+_SECRETS = []
+
+
+def register_secret(value: str) -> None:
+    if value and value not in _SECRETS:
+        _SECRETS.append(value)
+
+
+def redact(text: str) -> str:
+    out = str(text)
+    for secret in _SECRETS:
+        if secret and secret in out:
+            out = out.replace(secret, "<redacted>")
+    return out
+
+
+def log(msg: str) -> None:
+    sys.stderr.write("[bridge] %s\n" % redact(msg))
+
+
+# --------------------------------------------------------------------------
+# secp256k1（只为从私钥推 pubkey，BIP340 x-only）
+# --------------------------------------------------------------------------
+P_CURVE = 2 ** 256 - 2 ** 32 - 977
+G_POINT = (
+    0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798,
+    0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8,
+)
+BECH32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+
+
+def _point_add(a, b):
+    if a is None:
+        return b
+    if b is None:
+        return a
+    if a[0] == b[0] and (a[1] + b[1]) % P_CURVE == 0:
+        return None
+    if a == b:
+        lam = (3 * a[0] * a[0]) * pow(2 * a[1], P_CURVE - 2, P_CURVE) % P_CURVE
+    else:
+        lam = (b[1] - a[1]) * pow(b[0] - a[0], P_CURVE - 2, P_CURVE) % P_CURVE
+    x = (lam * lam - a[0] - b[0]) % P_CURVE
+    return (x, (lam * (a[0] - x) - a[1]) % P_CURVE)
+
+
+def _point_mul(k, pt):
+    result = None
+    while k:
+        if k & 1:
+            result = _point_add(result, pt)
+        pt = _point_add(pt, pt)
+        k >>= 1
+    return result
+
+
+def pubkey_from_secret(sk_hex: str) -> str:
+    sk = int(sk_hex, 16)
+    if not 0 < sk < 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141:
+        raise ValueError("私钥不在 secp256k1 合法区间")
+    point = _point_mul(sk, G_POINT)
+    if point is None:
+        raise ValueError("私钥导出的点为空")
+    return "%064x" % point[0]
+
+
+def bech32_to_hex(raw: str) -> str:
+    """nsec1… → 32 字节 hex。只做解码，不校验 checksum（garbage 会在区间检查时被拒）。"""
+    text = raw.strip().lower()
+    pos = text.rfind("1")
+    if pos <= 1 or not text.startswith("nsec"):
+        raise ValueError("不是 nsec 字符串")
+    data = [BECH32.index(c) for c in text[pos + 1:]]
+    if len(data) < 6:
+        raise ValueError("nsec 数据段太短")
+    data = data[:-6]  # 去掉 6 字符 checksum
+    acc = 0
+    bits = 0
+    out = bytearray()
+    for value in data:
+        acc = (acc << 5) | value
+        bits += 5
+        while bits >= 8:
+            bits -= 8
+            out.append((acc >> bits) & 0xFF)
+    return bytes(out).hex()
+
+
+def secret_hex(raw: str) -> str:
+    text = raw.strip()
+    if not text:
+        raise ValueError("私钥文件为空")
+    if text.startswith("nsec"):
+        return bech32_to_hex(text)
+    if re.fullmatch(r"[0-9a-fA-F]{64}", text):
+        return text.lower()
+    raise ValueError("私钥格式无法识别（要 64 位 hex 或 nsec1…）")
+
+
+# --------------------------------------------------------------------------
+# 时间
+# --------------------------------------------------------------------------
+def parse_iso_epoch(text) -> int | None:
+    if not text:
+        return None
+    value = str(text).strip()
+    if value.endswith("Z"):
+        value = value[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return int(parsed.timestamp())
+
+
+def time_string(epoch: int) -> str:
+    return datetime.fromtimestamp(int(epoch), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# --------------------------------------------------------------------------
+# 卡片（md front matter 子集 + hive task list --json 覆盖）
+# --------------------------------------------------------------------------
+@dataclass
+class Card:
+    tid: str
+    state: str
+    repo: str
+    title: str = ""
+    series: str = ""
+    priority: str = "P1"
+    project: str = ""
+    paths: list = field(default_factory=list)
+    needs: list = field(default_factory=list)
+    verify: list = field(default_factory=list)
+    depends_on: list = field(default_factory=list)
+    timeout_minutes: int = 0
+    created_epoch: int | None = None
+    finished_epoch: int | None = None
+    owner: str = ""
+    result: str = ""
+    source_path: str = ""
+    source_sha256: str = ""
+
+
+def _scalar(value: str):
+    text = value.strip()
+    if text.startswith("[") and text.endswith("]"):
+        inner = text[1:-1].strip()
+        return [item.strip().strip("'\"") for item in inner.split(",") if item.strip()]
+    if text.startswith("'") and text.endswith("'"):
+        return text[1:-1]
+    if text.startswith('"') and text.endswith('"'):
+        return text[1:-1]
+    if text in ("null", "~", ""):
+        return "" if text == "" else None
+    if re.fullmatch(r"-?[0-9]+", text):
+        return int(text)
+    return text
+
+
+def parse_front_matter(text: str) -> dict:
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}
+    meta = {}
+    key = None
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if line.startswith(("  ", "\t")) and key:
+            item = line.strip()
+            if item.startswith("- "):
+                if not isinstance(meta.get(key), list):
+                    meta[key] = []
+                meta[key].append(_scalar(item[2:]))
+            continue
+        if ":" in line:
+            name, _, raw = line.partition(":")
+            key = name.strip()
+            meta[key] = _scalar(raw)
+    return meta
+
+
+def load_cards_from_md(tasks_dir: str) -> dict:
+    cards = {}
+    if not os.path.isdir(tasks_dir):
+        return cards
+    for name in sorted(os.listdir(tasks_dir)):
+        if not name.endswith(".md"):
+            continue
+        path = os.path.join(tasks_dir, name)
+        try:
+            with open(path, "rb") as fh:
+                raw = fh.read()
+            text = raw.decode("utf-8")
+        except OSError as exc:
+            log("读卡失败 %s：%s" % (path, exc))
+            continue
+        meta = parse_front_matter(text)
+        tid = str(meta.get("id") or name[:-3])
+        if not TID_RE.match(tid):
+            continue
+        list_fields = {}
+        for key, value in (
+            ("paths", "paths"), ("needs", "needs"), ("verify", "verify"),
+            ("depends_on", "depends_on"),
+        ):
+            got = meta.get(key) or []
+            list_fields[value] = got if isinstance(got, list) else [got]
+        cards[tid] = Card(
+            tid=tid,
+            state=str(meta.get("state") or "ready"),
+            repo=str(meta.get("repo") or ""),
+            title=str(meta.get("title") or ""),
+            series=str(meta.get("series") or ""),
+            priority=str(meta.get("priority") or "P1"),
+            project=str(meta.get("project") or ""),
+            timeout_minutes=int(meta.get("timeout_minutes") or 0),
+            created_epoch=parse_iso_epoch(meta.get("created")),
+            source_path=os.path.relpath(path, os.path.dirname(tasks_dir)),
+            source_sha256=hashlib.sha256(raw).hexdigest(),
+            **list_fields,
+        )
+    return cards
+
+
+def _run_hive(cfg, args, timeout):
+    """调 hive CLI（只读子命令）；失败返回 None，不抛。"""
+    cmd = [cfg.python_bin, cfg.hive_py, "--dir", cfg.hive_dir] + list(args)
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=timeout,
+            env=cfg.hive_env(),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        log("hive 调用失败 %r：%s" % (args, exc))
+        return None
+    if proc.returncode != 0:
+        log("hive %r rc=%d：%s" % (args, proc.returncode, (proc.stderr or "").strip()[:300]))
+        return None
+    try:
+        return json.loads(proc.stdout)
+    except ValueError:
+        log("hive %r 输出不是 JSON" % (args,))
+        return None
+
+
+def load_cards(cfg) -> dict:
+    cards = load_cards_from_md(cfg.tasks_dir)
+    if not os.path.isfile(cfg.hive_py):
+        log("没找到 %s，只用卡面 md（状态以 md 为准）" % cfg.hive_py)
+        return cards
+    data = _run_hive(cfg, ["task", "list", "--json", "--project", cfg.project], cfg.hive_timeout)
+    if not isinstance(data, list):
+        log("hive task list 不可用，退化到 md 解析")
+        return cards
+    for row in data:
+        tid = str(row.get("id") or "")
+        if not TID_RE.match(tid):
+            continue
+        card = cards.get(tid) or Card(tid=tid, state="ready", repo=str(row.get("repo") or ""))
+        card.state = str(row.get("card_state") or row.get("state") or card.state)
+        card.owner = str(row.get("owner") or "")
+        card.result = str(row.get("result") or "")
+        card.finished_epoch = parse_iso_epoch(row.get("finished_at"))
+        if not card.title:
+            card.title = str(row.get("title") or "")
+        if not card.repo:
+            card.repo = str(row.get("repo") or "")
+        if not card.series:
+            card.series = str(row.get("series") or "")
+        cards[tid] = card
+    return cards
+
+
+def load_leases(cfg, cards=None) -> dict:
+    """租约来源有两个，必须合并：
+
+    - `hive lease list --json`：file 后端（老）的租约；
+    - `hive status --json` 每行的 `lease_id/lease_until/claimed_at/claim_agent`：
+      store 后端（cluster serve --claim-backend store）的租约只在这里有，
+      T-0650 就是这种情况——lease list 里查不到，却在 status 里有完整租约。
+
+    只有确实有卡处于 claimed/running 且缺租约时才去拉 status（它比 lease list 慢）。
+    """
+    leases = {}
+    if os.path.isfile(cfg.hive_py):
+        data = _run_hive(cfg, ["lease", "list", "--json"], cfg.hive_timeout)
+        if isinstance(data, dict):
+            leases = dict(data)
+    missing = []
+    for tid, card in (cards or {}).items():
+        if card.state in ("claimed", "running") and not (leases.get(tid) or {}).get("lease_id"):
+            missing.append(tid)
+    if not missing or not os.path.isfile(cfg.hive_py):
+        return leases
+    rows = _run_hive(cfg, ["status", "--json"], cfg.status_timeout)
+    if not isinstance(rows, list):
+        log("status --json 不可用，store 后端的租约这次拿不到")
+        return leases
+    return merge_status_claims(leases, rows)
+
+
+def merge_status_claims(leases: dict, rows: list) -> dict:
+    merged = dict(leases)
+    for row in rows:
+        tid = str(row.get("id") or "")
+        lease_id = str(row.get("lease_id") or "")
+        if not TID_RE.match(tid) or not lease_id:
+            continue
+        merged[tid] = {
+            "task_id": tid,
+            "lease_id": lease_id,
+            "lease_until": row.get("lease_until") or "",
+            "claimed_at": row.get("claimed_at") or "",
+            "agent": row.get("claim_agent") or row.get("owner") or "",
+            "owner": row.get("owner") or "",
+        }
+    return merged
+
+
+def load_result(cfg, tid: str):
+    if not os.path.isfile(cfg.hive_py):
+        return None
+    data = _run_hive(cfg, ["result", tid, "--json"], cfg.hive_timeout)
+    return data if isinstance(data, dict) else None
+
+
+# --------------------------------------------------------------------------
+# 账本
+# --------------------------------------------------------------------------
+class Ledger:
+    def __init__(self, path: str):
+        self.path = path
+        self.data = {"version": 1, "events": {}, "cards": {}}
+        if os.path.isfile(path):
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    loaded = json.load(fh)
+                if isinstance(loaded, dict):
+                    self.data.update(loaded)
+            except (OSError, ValueError) as exc:
+                raise ValueError("账本无法读取：%s" % exc)
+
+    def card(self, tid: str) -> dict:
+        return self.data.setdefault("cards", {}).setdefault(
+            tid, {"last_event": "", "root_id": "", "first_seen": 0, "counts": {}}
+        )
+
+    def published(self, idem: str) -> dict | None:
+        entry = self.data.get("events", {}).get(idem)
+        if entry and entry.get("status") == "published":
+            return entry
+        return None
+
+    def counts(self, tid: str) -> dict:
+        return self.card(tid).setdefault("counts", {})
+
+    def next_revision(self, tid: str, event: str) -> int:
+        return int(self.counts(tid).get(event, 0)) + 1
+
+    def mark_published(self, tid: str, event: str, revision: int, idem: str,
+                       event_id: str, created_at: int, template: dict) -> None:
+        self.data.setdefault("events", {})[idem] = {
+            "tid": tid,
+            "event": event,
+            "revision": revision,
+            "event_id": event_id,
+            "created_at": created_at,
+            "published_at": int(time.time()),
+            "status": "published",
+        }
+        card = self.card(tid)
+        card["last_event"] = event
+        card["counts"][event] = revision
+        if event == "card.created":
+            card["root_id"] = event_id
+        card["first_seen"] = card.get("first_seen") or created_at
+        card["last_template"] = template
+
+    def mark_failed(self, tid: str, event: str, revision: int, idem: str, reason: str) -> None:
+        self.data.setdefault("events", {})[idem] = {
+            "tid": tid,
+            "event": event,
+            "revision": revision,
+            "status": "failed",
+            "reason": reason[:500],
+            "failed_at": int(time.time()),
+        }
+
+    def save(self) -> None:
+        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+        handle, tmp = tempfile.mkstemp(dir=os.path.dirname(self.path) or ".", suffix=".tmp")
+        with os.fdopen(handle, "w", encoding="utf-8") as fh:
+            json.dump(self.data, fh, ensure_ascii=False, indent=2, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp, self.path)
+
+
+# --------------------------------------------------------------------------
+# 配置
+# --------------------------------------------------------------------------
+def _env(name, default=""):
+    value = os.environ.get(name)
+    return default if value is None else value.strip()
+
+
+@dataclass
+class Config:
+    repo_root: str
+    hive_dir: str
+    project: str
+    state_dir: str
+    relay_url: str
+    nsec_file: str
+    buzz_bin: str
+    python_bin: str
+    channel_uuid: str
+    channel_map: dict
+    bridge_id: str
+    hive_timeout: int = 90
+    status_timeout: int = 150
+    publish_timeout: int = 60
+
+    @property
+    def hive_py(self) -> str:
+        return os.path.join(self.hive_dir, "hive.py")
+
+    @property
+    def tasks_dir(self) -> str:
+        return os.path.join(self.hive_dir, "tasks", self.project)
+
+    @property
+    def ledger_path(self) -> str:
+        return os.path.join(self.state_dir, "ledger.json")
+
+    def hive_env(self) -> dict:
+        env = os.environ.copy()
+        return env
+
+    def channel_for(self, tid: str) -> str:
+        if tid in self.channel_map:
+            return self.channel_map[tid]
+        key = "task-%s" % tid
+        if key in self.channel_map:
+            return self.channel_map[key]
+        return self.channel_uuid
+
+    @classmethod
+    def from_env(cls, dry_run: bool) -> "Config":
+        here = os.path.dirname(os.path.abspath(__file__))
+        repo_root = os.path.dirname(here)
+        hive_dir = _env("HIVE_DIR")
+        if not hive_dir:
+            raise ValueError("缺 HIVE_DIR（hive 协调仓根目录，里面有 hive.py 和 tasks/）")
+        state_dir = _env("BRIDGE_STATE_DIR") or os.path.join(here, ".state")
+        channel_map = {}
+        raw_map = _env("BUZZ_CHANNEL_MAP")
+        if raw_map:
+            try:
+                parsed = json.loads(raw_map)
+            except ValueError as exc:
+                raise ValueError("BUZZ_CHANNEL_MAP 不是合法 JSON：%s" % exc)
+            if isinstance(parsed, dict):
+                channel_map = {str(k): str(v) for k, v in parsed.items()}
+        cfg = cls(
+            repo_root=repo_root,
+            hive_dir=os.path.abspath(hive_dir),
+            project=_env("PROJECT", "hiveteam") or "hiveteam",
+            state_dir=os.path.abspath(state_dir),
+            relay_url=_env("BUZZ_RELAY_URL", "http://127.0.0.1:3000"),
+            nsec_file=_env("BUZZ_NSEC_FILE"),
+            buzz_bin=_env("BUZZ_BIN", "buzz") or "buzz",
+            python_bin=_env("PYTHON_BIN", sys.executable or "python3"),
+            channel_uuid=_env("BUZZ_CHANNEL_UUID"),
+            channel_map=channel_map,
+            bridge_id=_env("BUZZ_BRIDGE_ID", "hive-buzz-bridge"),
+        )
+        if not dry_run:
+            if not cfg.nsec_file or not os.path.isfile(cfg.nsec_file):
+                raise ValueError("缺 BUZZ_NSEC_FILE（或文件不存在）")
+            if not cfg.channel_uuid and not cfg.channel_map:
+                raise ValueError("缺 BUZZ_CHANNEL_UUID / BUZZ_CHANNEL_MAP（真实投递必须有频道）")
+        return cfg
+
+
+# --------------------------------------------------------------------------
+# 事件构造
+# --------------------------------------------------------------------------
+def canonical_id(pubkey: str, created_at: int, kind: int, tags: list, content: str) -> str:
+    payload = [0, pubkey, created_at, kind, tags, content]
+    serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def created_card_payload(card: Card) -> dict:
+    return {
+        "title": card.title,
+        "series": card.series,
+        "priority": card.priority,
+        "paths": list(card.paths),
+        "needs": list(card.needs),
+        "verify": list(card.verify),
+        "depends_on": list(card.depends_on),
+        "timeout_minutes": card.timeout_minutes,
+        "source": {"path": card.source_path, "sha256": card.source_sha256},
+    }
+
+
+def claimed_card_payload(card: Card, lease: dict, worktree_root: str) -> dict:
+    return {
+        "agent": lease.get("agent") or lease.get("owner") or card.owner or "unknown",
+        "lease_id": str(lease.get("lease_id") or ""),
+        "lease_expires_at": time_string(parse_iso_epoch(lease.get("lease_until")) or 0),
+        "branch": "task/%s" % card.tid,
+        "worktree": "%s/%s" % (worktree_root.rstrip("/"), card.tid),
+    }
+
+
+def landed_card_payload(result: dict) -> dict:
+    checks = []
+    for item in result.get("verify") or []:
+        if isinstance(item, dict) and item.get("cmd"):
+            checks.append({"cmd": str(item["cmd"]), "rc": int(item.get("code", 0))})
+    return {
+        "branch": str(result.get("branch") or ""),
+        "commit": str(result.get("head") or ""),
+        "merged_at": time_string(parse_iso_epoch(result.get("finished_at")) or 0),
+        "verify": checks,
+    }
+
+
+def blocked_card_payload(card: Card, result: dict | None, since: int) -> dict:
+    detail = ""
+    if isinstance(result, dict):
+        for line in str(result.get("summary") or "").splitlines():
+            if line.strip():
+                detail = line.strip()
+                break
+        if not detail and result.get("exit_code") is not None:
+            detail = "hive result status=%s exit_code=%s" % (
+                result.get("status"), result.get("exit_code"))
+    if not detail:
+        detail = "hive 卡片状态为 %s" % card.state
+    return {
+        "reason_code": "other",
+        "detail": detail[:1500],
+        "since": time_string(since),
+    }
+
+
+def occurred_epoch_for(event: str, card: Card, lease: dict, result: dict, first_seen: int) -> int:
+    if event == "card.created" and card.created_epoch:
+        return card.created_epoch
+    if event == "card.claimed":
+        stamp = parse_iso_epoch(lease.get("claimed_at")) if lease else None
+        return stamp or card.finished_epoch or first_seen
+    if event in ("card.landed", "card.blocked"):
+        stamp = parse_iso_epoch((result or {}).get("finished_at")) or card.finished_epoch
+        return stamp or first_seen
+    return first_seen
+
+
+# --------------------------------------------------------------------------
+# 计划
+# --------------------------------------------------------------------------
+@dataclass
+class PlanItem:
+    tid: str
+    event: str
+    revision: int
+    idem: str
+    created_at: int
+    template: dict
+    event_id: str
+
+
+def normalize_paths(paths) -> list:
+    out = []
+    for item in paths or []:
+        text = str(item).strip().strip("/")
+        if re.fullmatch(r"[A-Za-z0-9._-]+", text):
+            out.append(text)
+    return out
+
+
+def plan(cfg: Config, cards: dict, leases: dict, ledger: Ledger, pubkey: str,
+         result_loader=None, worktree_root="/home/skywalk/.hive/wt"):
+    planned, skipped = [], []
+    for tid in sorted(cards):
+        card = cards[tid]
+        event = STATE_TO_EVENT.get(card.state)
+        if not event:
+            skipped.append((tid, "state_%s_not_mapped" % card.state))
+            continue
+        if event == "card.approved":
+            skipped.append((tid, "approval_not_in_hive（审批记录 v0 不读）"))
+            continue
+        entry = ledger.card(tid)
+        if not entry.get("first_seen"):
+            # 记在内存里：dry-run 不落盘，真实投递成功后才保存
+            entry["first_seen"] = int(time.time())
+
+        root_id = entry.get("root_id") or ""
+        if event != "card.created" and not root_id:
+            # 线程根还没落库：本轮先补 card.created，迁移留到下一轮（契约 §5 顺序约束）
+            skipped.append((tid, "root_first（本轮先建线程根 %s）" % event))
+            event = "card.created"
+
+        revision = ledger.next_revision(tid, event)
+        if entry.get("last_event") == event and ledger.published(
+                "%s:%s:%d" % (tid, event, ledger.counts(tid).get(event, 0))):
+            skipped.append((tid, "already_%s" % event.split(".", 1)[1]))
+            continue
+
+        lease = leases.get(tid) or {}
+        result = None
+        if event in ("card.landed", "card.blocked") and result_loader:
+            result = result_loader(tid)
+
+        if event == "card.created":
+            payload = created_card_payload(card)
+            if not payload["paths"] or not payload["verify"] or not payload["series"]:
+                skipped.append((tid, "card_meta_incomplete（paths/verify/series 缺）"))
+                continue
+            payload["paths"] = normalize_paths(payload["paths"])
+            if not payload["paths"]:
+                skipped.append((tid, "card_meta_incomplete（paths 不合契约命名）"))
+                continue
+        elif event == "card.claimed":
+            lease_id = str(lease.get("lease_id") or "")
+            if not lease_id:
+                skipped.append((tid, "lease_unknown（没有 active lease 记录）"))
+                continue
+            payload = claimed_card_payload(card, lease, worktree_root)
+        elif event == "card.landed":
+            if not isinstance(result, dict):
+                skipped.append((tid, "result_missing"))
+                continue
+            payload = landed_card_payload(result)
+            if not payload["commit"] or not payload["branch"] or not payload["verify"]:
+                skipped.append((tid, "result_incomplete（branch/commit/verify 缺）"))
+                continue
+            if not re.fullmatch(r"[0-9a-f]{7,64}", payload["commit"]):
+                skipped.append((tid, "result_commit_not_hex"))
+                continue
+        else:  # card.blocked
+            if not isinstance(result, dict):
+                result = None
+            payload = blocked_card_payload(card, result, card.finished_epoch or entry["first_seen"])
+
+        occurred = occurred_epoch_for(event, card, lease, result or {}, entry["first_seen"])
+        occurred = max(int(occurred), 1)
+        idem = "%s:%s:%d" % (tid, event, revision)
+        content = {
+            "v": 0,
+            "event": event,
+            "idem": idem,
+            "tid": tid,
+            "repo": card.repo or cfg.project,
+            "revision": revision,
+            "occurred_at": time_string(occurred),
+            "channel": "task-%s" % tid,
+            "state": EVENT_STATE[event],
+            "actor": {"kind": "bridge", "id": cfg.bridge_id[:64], "pubkey": pubkey},
+            "card": payload,
+        }
+        content_text = json.dumps(content, ensure_ascii=False, separators=(",", ":"))
+        channel = cfg.channel_for(tid) or PLACEHOLDER_CHANNEL
+        tags = [
+            ["h", channel],
+            ["t", "hive.card." + event.split(".", 1)[1]],
+            ["t", CONTRACT_VERSION],
+            ["p", pubkey],
+        ]
+        if event != "card.created":
+            tags.append(["e", root_id, "", "root"])
+        template = {"kind": EVENT_KIND[event], "content": content_text,
+                    "tags": tags, "created_at": occurred}
+        planned.append(PlanItem(
+            tid=tid, event=event, revision=revision, idem=idem, created_at=occurred,
+            template=template,
+            event_id=canonical_id(pubkey, occurred, EVENT_KIND[event], tags, content_text),
+        ))
+    # 同 tid 串行：本轮有 created 就不发该卡后续事件（契约 §5 顺序约束）
+    root_new = {item.tid for item in planned if item.event == "card.created"}
+    kept = []
+    for item in planned:
+        if item.event != "card.created" and item.tid in root_new:
+            skipped.append((item.tid, "deferred_after_new_root"))
+            continue
+        kept.append(item)
+    return kept, skipped
+
+
+# --------------------------------------------------------------------------
+# 发布
+# --------------------------------------------------------------------------
+class PublishError(Exception):
+    exit_code = EXIT_RELAY
+
+
+class RelayUnreachable(PublishError):
+    exit_code = EXIT_RELAY
+
+
+class AuthFailed(PublishError):
+    exit_code = EXIT_RELAY
+
+
+@dataclass
+class PublishResult:
+    event_id: str
+    accepted: bool
+    message: str
+    rc: int
+
+
+class BuzzCliPublisher:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        with open(cfg.nsec_file, encoding="utf-8") as fh:
+            raw = fh.read().strip()
+        self._secret = secret_hex(raw)
+        register_secret(self._secret)
+        register_secret(raw)
+        self.pubkey = pubkey_from_secret(self._secret)
+
+    def publish(self, template: dict) -> PublishResult:
+        env = os.environ.copy()
+        env["BUZZ_PRIVATE_KEY"] = self._secret
+        env["BUZZ_RELAY_URL"] = self.cfg.relay_url
+        cmd = [self.cfg.buzz_bin, "raw", "publish", "--event-json",
+               json.dumps(template, ensure_ascii=False, separators=(",", ":"))]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True,
+                                  timeout=self.cfg.publish_timeout, env=env)
+        except subprocess.TimeoutExpired:
+            raise RelayUnreachable("buzz raw publish 超时（%ss）" % self.cfg.publish_timeout)
+        except OSError as exc:
+            raise RelayUnreachable("buzz 无法执行：%s" % exc)
+        stdout = (proc.stdout or "").strip()
+        stderr = (proc.stderr or "").strip()
+        if proc.returncode == 2:
+            raise RelayUnreachable("relay 不可达/网络错误：%s" % redact(stderr)[:400])
+        if proc.returncode == 3:
+            raise AuthFailed("鉴权失败：%s" % redact(stderr)[:400])
+        if proc.returncode != 0:
+            raise PublishError("buzz 退出码 %d：%s" % (proc.returncode, redact(stderr)[:400]))
+        try:
+            payload = json.loads(stdout)
+        except ValueError:
+            raise PublishError("无法解析 buzz 输出：%s" % redact(stdout)[:300])
+        return PublishResult(
+            event_id=str(payload.get("event_id") or ""),
+            accepted=bool(payload.get("accepted", True)),
+            message=str(payload.get("message") or ""),
+            rc=proc.returncode,
+        )
+
+
+class NullPublisher:
+    """dry-run 用：不发，只给 pubkey（dry-run 允许没有密钥）。"""
+
+    def __init__(self, pubkey: str):
+        self.pubkey = pubkey
+
+    def publish(self, template: dict):  # pragma: no cover - 正常不会走到
+        raise PublishError("dry-run 不发布")
+
+
+def dry_run_pubkey(cfg: Config) -> str:
+    if cfg.nsec_file and os.path.isfile(cfg.nsec_file):
+        try:
+            with open(cfg.nsec_file, encoding="utf-8") as fh:
+                raw = fh.read().strip()
+            secret = secret_hex(raw)
+            register_secret(secret)
+            register_secret(raw)
+            return pubkey_from_secret(secret)
+        except (OSError, ValueError) as exc:
+            log("dry-run 读私钥失败（用占位 pubkey）：%s" % exc)
+    return "0" * 64
+
+
+# --------------------------------------------------------------------------
+# 主流程
+# --------------------------------------------------------------------------
+def verify_content(cfg: Config, template: dict) -> str:
+    """用 D2 的 schema 做一次结构自检；返回错误串（空串=通过）。"""
+    schema_path = os.path.join(cfg.repo_root, "contracts", "events.schema.json")
+    if not os.path.isfile(schema_path):
+        return ""
+    try:
+        # 复用 D2 校验器但不许它在 scripts/ 下落 __pycache__
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, os.path.join(cfg.repo_root, "scripts"))
+        import validate_contract as vc  # noqa: E402  复用 D2 的零依赖校验器
+    except Exception as exc:  # pragma: no cover - 只在仓不完整时
+        log("无法加载 contracts 校验器：%s" % exc)
+        return ""
+    try:
+        with open(schema_path, encoding="utf-8") as fh:
+            schema = json.load(fh)
+        content = json.loads(template["content"])
+        errors = vc.validate(content, schema["$defs"]["content"], schema, "content")
+    except Exception as exc:  # pragma: no cover
+        return "校验器异常：%s" % exc
+    return "；".join(errors[:3])
+
+
+def run(argv=None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="hive_buzz_bridge",
+        description="hive 卡片 → Buzz 签名事件（只读投影，契约 v0）",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="只打印将发的事件，不发布")
+    parser.add_argument("--once", action="store_true", help="跑一轮就退出（默认行为）")
+    parser.add_argument("--strict", action="store_true", help="契约校验失败则以 exit 4 退出")
+    parser.add_argument("--version", action="version", version=VERSION)
+    args = parser.parse_args(argv)
+
+    try:
+        cfg = Config.from_env(dry_run=args.dry_run)
+    except ValueError as exc:
+        log("配置错误：%s" % exc)
+        return EXIT_CONFIG
+
+    publisher = NullPublisher(dry_run_pubkey(cfg)) if args.dry_run else BuzzCliPublisher(cfg)
+    pubkey = publisher.pubkey
+    log("bridge %s 启动：project=%s relay=%s signer=%s%s" % (
+        VERSION, cfg.project, cfg.relay_url, pubkey[:16], "（dry-run）" if args.dry_run else ""))
+
+    try:
+        ledger = Ledger(cfg.ledger_path)
+    except ValueError as exc:
+        log(str(exc))
+        return EXIT_CONFIG
+
+    cards = load_cards(cfg)
+    leases = load_leases(cfg, cards)
+    log("读到 %d 张卡、%d 条 lease" % (len(cards), len(leases)))
+    worktree_root = _env("HIVE_WORKTREE_ROOT", "/home/skywalk/.hive/wt")
+
+    planned, skipped = plan(
+        cfg, cards, leases, ledger, pubkey,
+        result_loader=lambda tid: load_result(cfg, tid),
+        worktree_root=worktree_root,
+    )
+
+    contract_errors = 0
+    for item in list(planned):
+        error = verify_content(cfg, item.template)
+        if error:
+            contract_errors += 1
+            planned.remove(item)
+            skipped.append((item.tid, "contract_violation：%s" % error))
+            log("跳过 %s（契约不合法）：%s" % (item.idem, error))
+
+    if args.dry_run:
+        for item in planned:
+            print(json.dumps({
+                "tid": item.tid,
+                "event": item.event,
+                "kind": item.template["kind"],
+                "idem": item.idem,
+                "event_id": item.event_id,
+                "created_at": item.created_at,
+                "tags": item.template["tags"],
+                "content": json.loads(item.template["content"]),
+            }, ensure_ascii=False))
+        for tid, reason in skipped:
+            log("skip %s：%s" % (tid, reason))
+        log("dry-run：%d 条待发事件，%d 条跳过" % (len(planned), len(skipped)))
+        return EXIT_CONTRACT if (args.strict and contract_errors) else EXIT_OK
+
+    published = duplicates = 0
+    for item in planned:
+        try:
+            result = publisher.publish(item.template)
+        except RelayUnreachable as exc:
+            log("发布失败（relay）：%s" % exc)
+            ledger.mark_failed(item.tid, item.event, item.revision, item.idem, str(exc))
+            ledger.save()
+            return EXIT_RELAY
+        except PublishError as exc:
+            log("发布失败（%s）：%s" % (item.idem, exc))
+            ledger.mark_failed(item.tid, item.event, item.revision, item.idem, str(exc))
+            ledger.save()
+            return EXIT_RELAY
+        is_duplicate = "duplicate" in result.message.lower()
+        if result.accepted or is_duplicate:
+            ledger.mark_published(item.tid, item.event, item.revision, item.idem,
+                                  result.event_id or item.event_id, item.created_at,
+                                  item.template)
+            published += 1
+            duplicates += 1 if is_duplicate else 0
+            if result.event_id and result.event_id != item.event_id:
+                log("注意：relay 回了不同 event_id（本地算出 %s，relay 说 %s）——"
+                    "说明 CLI 改动了模板" % (item.event_id[:16], result.event_id[:16]))
+            log("已发 %s → %s%s" % (item.idem, (result.event_id or item.event_id)[:16],
+                                   "（duplicate，幂等）" if is_duplicate else ""))
+        else:
+            log("relay 拒收 %s：%s" % (item.idem, result.message[:300]))
+            ledger.mark_failed(item.tid, item.event, item.revision, item.idem, result.message)
+            ledger.save()
+            return EXIT_RELAY
+    ledger.save()
+
+    for tid, reason in skipped:
+        log("skip %s：%s" % (tid, reason))
+    log("完成：待发 %d，成功 %d（其中 duplicate %d），跳过 %d"
+        % (published + 0, published, duplicates, len(skipped)))
+    if args.strict and contract_errors:
+        return EXIT_CONTRACT
+    return EXIT_OK
+
+
+def main():
+    sys.exit(run())
+
+
+if __name__ == "__main__":
+    main()
