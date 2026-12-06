@@ -104,6 +104,20 @@ def set_signer_env(monkeypatch, tmp_path):
         monkeypatch.setenv("D6_%s_KEY_FILE" % role.upper(), str(path))
 
 
+def fake_channel(monkeypatch, uuid=CHANNEL):
+    """把 D9 的建频道/加成员换成纯内存动作，run() 用例不碰网络。"""
+    calls = []
+
+    def ensure(cfg, ledger, tid, signers):
+        calls.append((tid, uuid))
+        ledger.set_channel(tid, uuid)
+        return uuid
+
+    monkeypatch.setattr(bridge, "ensure_channel", ensure)
+    monkeypatch.setattr(bridge, "seed_members", lambda *a, **k: None)
+    return calls
+
+
 # --------------------------------------------------------------------------
 # 卡面解析与状态映射
 # --------------------------------------------------------------------------
@@ -362,6 +376,7 @@ def test_rerun_publishes_nothing_new(tmp_path, hive, monkeypatch):
     for key, value in env.items():
         monkeypatch.setenv(key, value)
     set_signer_env(monkeypatch, tmp_path)
+    fake_channel(monkeypatch)
 
     assert bridge.run([]) == bridge.EXIT_OK
     assert len(published) == 1
@@ -394,6 +409,7 @@ def test_duplicate_response_counts_as_success(tmp_path, hive, monkeypatch):
     monkeypatch.setenv("BRIDGE_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("BUZZ_CHANNEL_UUID", CHANNEL)
     set_signer_env(monkeypatch, tmp_path)
+    fake_channel(monkeypatch)
 
     assert bridge.run([]) == bridge.EXIT_OK
     ledger = json.loads((tmp_path / "state" / "ledger.json").read_text(encoding="utf-8"))
@@ -415,6 +431,7 @@ def test_relay_unreachable_exits_3_and_marks_failed(tmp_path, hive, monkeypatch)
     monkeypatch.setenv("BRIDGE_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("BUZZ_CHANNEL_UUID", CHANNEL)
     set_signer_env(monkeypatch, tmp_path)
+    fake_channel(monkeypatch)
 
     assert bridge.run([]) == bridge.EXIT_RELAY
     ledger = json.loads((tmp_path / "state" / "ledger.json").read_text(encoding="utf-8"))
@@ -457,14 +474,19 @@ def test_dry_run_prints_events_and_requires_no_channel(tmp_path, hive, monkeypat
     assert payload["tags"][0] == ["h", bridge.PLACEHOLDER_CHANNEL]
 
 
-def test_publish_mode_requires_channel(tmp_path, hive, monkeypatch):
+def test_publish_mode_needs_no_channel_config(tmp_path, hive, monkeypatch):
+    """D9：去掉手工 UUID，真实投递不再要求 BUZZ_CHANNEL_UUID/MAP。"""
     monkeypatch.setenv("HIVE_DIR", str(hive))
     monkeypatch.setenv("PROJECT", "hiveteam")
     monkeypatch.setenv("BRIDGE_STATE_DIR", str(tmp_path / "state"))
     set_signer_env(monkeypatch, tmp_path)
     monkeypatch.delenv("BUZZ_CHANNEL_UUID", raising=False)
     monkeypatch.delenv("BUZZ_CHANNEL_MAP", raising=False)
-    assert bridge.run([]) == bridge.EXIT_CONFIG
+
+    cfg = bridge.Config.from_env(dry_run=False)
+    assert cfg.channel_uuid == ""
+    assert cfg.channel_type == "stream"
+    assert cfg.channel_visibility == "private"
 
 
 def test_missing_hive_dir_is_config_error(monkeypatch):
@@ -599,3 +621,99 @@ def test_generated_content_passes_d2_schema(tmp_path, hive):
 
     assert vc.validate(content, schema["$defs"]["content"], schema, "content") == []
     assert content["actor"]["kind"] == "human"
+
+
+# --------------------------------------------------------------------------
+# D9 频道生命周期
+# --------------------------------------------------------------------------
+CH_UUID = "22222222-3333-4444-8555-666666666666"
+
+
+def channel_cfg(tmp_path):
+    return make_config(tmp_path, tmp_path / "hive")
+
+
+def install_buzz(monkeypatch, existing=None, created=CH_UUID, fail=None):
+    calls = []
+
+    def fake(cfg, args, secret, timeout=None):
+        args = list(args)
+        calls.append(args)
+        if fail:
+            raise fail
+        if args[:2] == ["channels", "list"]:
+            return existing or []
+        if args[:2] == ["channels", "create"]:
+            return {"accepted": True, "channel_id": created}
+        if args[1:2] == ["add-member"]:
+            return {"accepted": True}
+        raise AssertionError("unexpected buzz call: %r" % (args,))
+
+    monkeypatch.setattr(bridge, "buzz_json", fake)
+    return calls
+
+
+def test_ensure_channel_creates_private_and_adds_human_owner(tmp_path, monkeypatch):
+    cfg = channel_cfg(tmp_path)
+    ledger = bridge.Ledger(cfg.ledger_path)
+    calls = install_buzz(monkeypatch)
+
+    uuid = bridge.ensure_channel(cfg, ledger, "T-9001", SIGNERS)
+
+    assert uuid == CH_UUID
+    assert ledger.channel("T-9001") == CH_UUID
+    create = [c for c in calls if c[:2] == ["channels", "create"]][0]
+    assert "task-T-9001" in create
+    assert create[create.index("--visibility") + 1] == "private"
+    assert create[create.index("--type") + 1] == "stream"
+    add = [c for c in calls if c[1:2] == ["add-member"]][0]
+    assert add[add.index("--pubkey") + 1] == PUBKEY
+    assert add[add.index("--role") + 1] == "owner"
+
+
+def test_ensure_channel_reuses_existing_by_name(tmp_path, monkeypatch):
+    cfg = channel_cfg(tmp_path)
+    ledger = bridge.Ledger(cfg.ledger_path)
+    calls = install_buzz(monkeypatch, existing=[{"name": "task-T-9001", "channel_id": CH_UUID}])
+
+    assert bridge.ensure_channel(cfg, ledger, "T-9001", SIGNERS) == CH_UUID
+    assert not [c for c in calls if c[:2] == ["channels", "create"]], "已存在不该重建"
+
+
+def test_ensure_channel_is_idempotent_on_second_call(tmp_path, monkeypatch):
+    cfg = channel_cfg(tmp_path)
+    ledger = bridge.Ledger(cfg.ledger_path)
+    calls = install_buzz(monkeypatch)
+
+    bridge.ensure_channel(cfg, ledger, "T-9001", SIGNERS)
+    calls.clear()
+    bridge.ensure_channel(cfg, ledger, "T-9001", SIGNERS)
+
+    assert calls == [], "账本已有频道且成员已种，第二次调用不应再碰 relay"
+
+
+def test_agent_member_seeded_once(tmp_path, monkeypatch):
+    cfg = channel_cfg(tmp_path)
+    ledger = bridge.Ledger(cfg.ledger_path)
+    calls = install_buzz(monkeypatch)
+
+    bridge.seed_members(cfg, ledger, "T-9001", CH_UUID, SIGNERS, (bridge.ROLE_AGENT,))
+    bridge.seed_members(cfg, ledger, "T-9001", CH_UUID, SIGNERS, (bridge.ROLE_AGENT,))
+
+    adds = [c for c in calls if c[1:2] == ["add-member"]]
+    assert len(adds) == 1
+    assert adds[0][adds[0].index("--pubkey") + 1] == AGENT_PUBKEY
+    assert adds[0][adds[0].index("--role") + 1] == "member"
+
+
+def test_channel_failure_exits_3(tmp_path, hive, monkeypatch):
+    def boom(*a, **k):
+        raise bridge.RelayUnreachable("relay down")
+
+    monkeypatch.setattr(bridge, "ensure_channel", boom)
+    monkeypatch.setenv("HIVE_DIR", str(hive))
+    monkeypatch.setenv("PROJECT", "hiveteam")
+    monkeypatch.setenv("BRIDGE_STATE_DIR", str(tmp_path / "state"))
+    set_signer_env(monkeypatch, tmp_path)
+
+    assert bridge.run([]) == bridge.EXIT_RELAY

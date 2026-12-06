@@ -8,7 +8,9 @@
 边界（详见 bridge/README.md、docs/d3-只读投影.md）：
 
 - 只读 hive。不 take / 不 submit / 不写卡，只调用 hive 的只读子命令。
-- 只发事件。不建频道、不加成员、不处理审批（D8 起再做）。
+- D9 起管理频道生命周期：每张新卡首次投影前建 `task-<tid>` 私有频道（stream/private），
+  人钥为 owner，认领后补 agent 成员；频道 uuid 落账本，重复投影不重建。
+- 不做审批回写（D10）。
 - D8 起按契约 §4.2 分签：`card.created`/`card.approved` 用人钥，
   `card.claimed` 用 agent 钥，`card.landed`/`card.blocked` 用 bridge 钥；
   三类密钥读取 D6 的 `D6_<ROLE>_KEY(_FILE)`，缺对应密钥直接报错（exit 2），
@@ -32,7 +34,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 CONTRACT_VERSION = "hive.v0"
 
 # D8 分签：事件类型 → 签名者角色（契约 v0 §4.2）
@@ -47,6 +49,11 @@ ROLE_FOR_EVENT = {
     "card.landed": ROLE_BRIDGE,
     "card.blocked": ROLE_BRIDGE,
 }
+
+# D9 频道生命周期：一卡一私有频道 task-<tid>
+CHANNEL_TYPE = "stream"
+CHANNEL_VISIBILITY = "private"
+CHANNEL_MEMBER_ROLE = {ROLE_HUMAN: "owner", ROLE_AGENT: "member"}
 
 
 PLACEHOLDER_CHANNEL = "00000000-0000-4000-8000-000000000000"
@@ -438,8 +445,28 @@ class Ledger:
 
     def card(self, tid: str) -> dict:
         return self.data.setdefault("cards", {}).setdefault(
-            tid, {"last_event": "", "root_id": "", "first_seen": 0, "counts": {}}
+            tid, {"last_event": "", "root_id": "", "first_seen": 0, "counts": {},
+                  "channel": "", "members": {}}
         )
+
+    def channel(self, tid: str) -> str:
+        card = self.card(tid)
+        known = str(card.get("channel") or "")
+        if known:
+            return known
+        for tag in (card.get("last_template") or {}).get("tags") or []:
+            if isinstance(tag, list) and len(tag) >= 2 and tag[0] == "h":
+                return str(tag[1])
+        return ""
+
+    def set_channel(self, tid: str, uuid: str) -> None:
+        self.card(tid)["channel"] = str(uuid or "")
+
+    def has_member(self, tid: str, role: str) -> bool:
+        return bool(self.card(tid).get("members", {}).get(role))
+
+    def mark_member(self, tid: str, role: str, pubkey: str) -> None:
+        self.card(tid).setdefault("members", {})[role] = str(pubkey or "")
 
     def published(self, idem: str) -> dict | None:
         entry = self.data.get("events", {}).get(idem)
@@ -469,6 +496,13 @@ class Ledger:
         card["counts"][event] = revision
         if event == "card.created":
             card["root_id"] = event_id
+        channel = ""
+        for tag in template.get("tags") or []:
+            if isinstance(tag, list) and len(tag) >= 2 and tag[0] == "h":
+                channel = str(tag[1])
+                break
+        if channel and channel != PLACEHOLDER_CHANNEL:
+            card["channel"] = channel
         card["first_seen"] = card.get("first_seen") or created_at
         card["last_template"] = template
 
@@ -517,6 +551,8 @@ class Config:
     bridge_key_file: str = ""
     human_id: str = "skywalk"
     agent_id: str = ""
+    channel_type: str = "stream"
+    channel_visibility: str = "private"
     hive_timeout: int = 90
     status_timeout: int = 150
     publish_timeout: int = 60
@@ -580,10 +616,9 @@ class Config:
             bridge_key_file=_env("D6_BRIDGE_KEY_FILE") or _env("BUZZ_NSEC_FILE"),
             human_id=_env("D6_HUMAN_ID", "skywalk") or "skywalk",
             agent_id=_env("D6_AGENT_ID"),
+            channel_type=_env("BUZZ_CHANNEL_TYPE", CHANNEL_TYPE) or CHANNEL_TYPE,
+            channel_visibility=_env("BUZZ_CHANNEL_VISIBILITY", CHANNEL_VISIBILITY) or CHANNEL_VISIBILITY,
         )
-        if not dry_run:
-            if not cfg.channel_uuid and not cfg.channel_map:
-                raise ValueError("缺 BUZZ_CHANNEL_UUID / BUZZ_CHANNEL_MAP（真实投递必须有频道）")
         return cfg
 
 
@@ -834,7 +869,7 @@ def plan(cfg: Config, cards: dict, leases: dict, ledger: Ledger, signers: dict,
             "card": payload,
         }
         content_text = json.dumps(content, ensure_ascii=False, separators=(",", ":"))
-        channel = cfg.channel_for(tid) or PLACEHOLDER_CHANNEL
+        channel = ledger.channel(tid) or cfg.channel_for(tid) or PLACEHOLDER_CHANNEL
         tags = [
             ["h", channel],
             ["t", "hive.card." + event.split(".", 1)[1]],
@@ -941,6 +976,103 @@ class NullPublisher:
 
 
 # --------------------------------------------------------------------------
+# D9 频道生命周期：task-<tid> 私有频道
+# --------------------------------------------------------------------------
+def channel_name(tid: str) -> str:
+    return "task-%s" % tid
+
+
+def buzz_json(cfg: Config, args, secret: str, timeout: int | None = None):
+    """调 buzz CLI 的 --format json 子命令，返回解析后的 JSON。"""
+    env = os.environ.copy()
+    env["BUZZ_PRIVATE_KEY"] = secret
+    env["BUZZ_RELAY_URL"] = cfg.relay_url
+    cmd = [cfg.buzz_bin, "--format", "json"] + list(args)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              timeout=timeout or cfg.publish_timeout, env=env)
+    except subprocess.TimeoutExpired:
+        raise RelayUnreachable("buzz %r 超时（%ss）" % (args[:2], timeout or cfg.publish_timeout))
+    except OSError as exc:
+        raise RelayUnreachable("buzz 无法执行：%s" % exc)
+    stdout = (proc.stdout or "").strip()
+    stderr = (proc.stderr or "").strip()
+    if proc.returncode == 2:
+        raise RelayUnreachable("relay 不可达/网络错误：%s" % redact(stderr)[:400])
+    if proc.returncode == 3:
+        raise AuthFailed("鉴权失败：%s" % redact(stderr)[:400])
+    if proc.returncode != 0:
+        raise PublishError("buzz 退出码 %d：%s" % (proc.returncode, redact(stderr or stdout)[:400]))
+    try:
+        return json.loads(stdout)
+    except ValueError:
+        raise PublishError("无法解析 buzz 输出：%s" % redact(stdout)[:300])
+
+
+def list_channels(cfg: Config, secret: str) -> list:
+    data = buzz_json(cfg, ["channels", "list"], secret)
+    return data if isinstance(data, list) else []
+
+
+def find_channel(cfg: Config, secret: str, name: str) -> str:
+    """按名字找已存在的频道；relay 允许重名，必须客户端查重。"""
+    for item in list_channels(cfg, secret):
+        if isinstance(item, dict) and str(item.get("name") or "") == name:
+            return str(item.get("channel_id") or "")
+    return ""
+
+
+def create_channel(cfg: Config, secret: str, name: str) -> str:
+    data = buzz_json(cfg, ["channels", "create", "--name", name,
+                           "--type", cfg.channel_type,
+                           "--visibility", cfg.channel_visibility], secret)
+    if not isinstance(data, dict) or not data.get("accepted", False):
+        raise PublishError("建频道 %s 被拒：%s" % (name, redact(str(data))[:300]))
+    uuid = str(data.get("channel_id") or "")
+    if not uuid:
+        raise PublishError("建频道 %s 没回 channel_id：%s" % (name, redact(str(data))[:300]))
+    return uuid
+
+
+def add_member(cfg: Config, secret: str, uuid: str, pubkey: str, role: str) -> None:
+    data = buzz_json(cfg, ["channels", "add-member", "--channel", uuid,
+                           "--pubkey", pubkey, "--role", role], secret)
+    if not isinstance(data, dict) or not data.get("accepted", False):
+        raise PublishError("加成员 %s(%s) 被拒：%s" % (pubkey[:12], role, redact(str(data))[:300]))
+
+
+def seed_members(cfg: Config, ledger: "Ledger", tid: str, uuid: str,
+                 signers: dict, roles) -> None:
+    secret = signers[ROLE_BRIDGE]["secret"]
+    for role in roles:
+        pubkey = (signers.get(role) or {}).get("pubkey") or ""
+        if not pubkey or ledger.has_member(tid, role):
+            continue
+        add_member(cfg, secret, uuid, pubkey, CHANNEL_MEMBER_ROLE[role])
+        ledger.mark_member(tid, role, pubkey)
+        log("频道 %s 加成员 %s(%s)" % (channel_name(tid), pubkey[:12], CHANNEL_MEMBER_ROLE[role]))
+
+
+def ensure_channel(cfg: Config, ledger: "Ledger", tid: str, signers: dict) -> str:
+    """幂等：账本有就用账本的；否则按名字查，查不到才建，最后补人成员。"""
+    uuid = ledger.channel(tid)
+    name = channel_name(tid)
+    secret = signers[ROLE_BRIDGE]["secret"]
+    if uuid:
+        seed_members(cfg, ledger, tid, uuid, signers, (ROLE_HUMAN,))
+        return uuid
+    uuid = find_channel(cfg, secret, name)
+    if uuid:
+        log("频道 %s 已存在（%s），复用" % (name, uuid[:8]))
+    else:
+        uuid = create_channel(cfg, secret, name)
+        log("已建私有频道 %s → %s" % (name, uuid))
+    ledger.set_channel(tid, uuid)
+    seed_members(cfg, ledger, tid, uuid, signers, (ROLE_HUMAN,))
+    return uuid
+
+
+# --------------------------------------------------------------------------
 # 主流程
 # --------------------------------------------------------------------------
 def verify_content(cfg: Config, template: dict) -> str:
@@ -1012,6 +1144,35 @@ def run(argv=None) -> int:
         result_loader=lambda tid: load_result(cfg, tid),
         worktree_root=worktree_root,
     )
+
+    # D9：先把频道准备好（created 建私有频道 + 人成员；claimed 补 agent 成员）
+    if not args.dry_run:
+        prepared = []
+        for item in planned:
+            try:
+                if item.event == "card.created":
+                    uuid = ensure_channel(cfg, ledger, item.tid, signers)
+                    if uuid:
+                        item.template["tags"][0] = ["h", uuid]
+                        item.event_id = canonical_id(
+                            signers[item.signer_role]["pubkey"], item.created_at,
+                            item.template["kind"], item.template["tags"], item.template["content"])
+                    ledger.save()
+                elif item.event == "card.claimed":
+                    uuid = ledger.channel(item.tid)
+                    if uuid:
+                        seed_members(cfg, ledger, item.tid, uuid, signers, (ROLE_AGENT,))
+                        ledger.save()
+                if item.template["tags"][0][1] == PLACEHOLDER_CHANNEL:
+                    skipped.append((item.tid, "channel_unknown（线程根频道未映射）"))
+                    log("跳过 %s：找不到线程根频道" % item.tid)
+                    continue
+                prepared.append(item)
+            except PublishError as exc:
+                log("频道准备失败（%s）：%s" % (item.tid, exc))
+                ledger.save()
+                return EXIT_RELAY
+        planned[:] = prepared
 
     contract_errors = 0
     for item in list(planned):
