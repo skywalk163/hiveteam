@@ -10,13 +10,23 @@
 #      D2 的 verifier 逐条验；
 #   3. 生成 docs/d1d3-验收.md（命令、退出码、耗时、证据路径、遗留问题）。
 #
-# 退出码：0 = 六条命令全 0 且所有独立复核通过；1 = 有红（详情见 .d1d3/ 与报告）。
+# 退出码：
+#   0  = 六条命令全 0 且所有独立复核通过；
+#   78 = 只差环境（无账户 / 看不到 relay 容器 / 无 sudo），换台机器重跑即可，不是产物缺陷；
+#   1  = 有红且不是纯环境问题（详情见 .d1d3/ 与报告）。
 set -u
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin:${PATH:-}
 export PATH
+. "$ROOT/scripts/d1_common.sh"
 PY=${PYTHON_BIN:-python3}
-HIVE=${HIVE_DIR:-/home/skywalk/dswork/hive}
+HIVE=${HIVE_DIR:-}
+if [ -z "$HIVE" ]; then
+  for _cand in "$HOME/dswork/hive" /home/skywalk/dswork/hive; do
+    [ -d "$_cand" ] && { HIVE=$_cand; break; }
+  done
+fi
+HIVE=${HIVE:-/home/skywalk/dswork/hive}
 OUT="$ROOT/.d1d3"
 RESULTS="$OUT/results.tsv"
 CHECKS="$OUT/checks.tsv"
@@ -24,6 +34,8 @@ mkdir -p "$OUT" || exit 1
 : > "$RESULTS"
 : > "$CHECKS"
 FAILS=0
+ENVFAILS=0
+ENV_NOTE=""
 
 say() { printf '[accept] %s\n' "$*"; }
 
@@ -69,7 +81,10 @@ step() {
   dur=$(( $(date +%s) - start ))
   printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$rc" "$dur" ".d1d3/$name.log" "$cmd" >> "$RESULTS"
   printf '[accept] %-18s rc=%-3s %4ss  %s\n' "$name" "$rc" "$dur" "$cmd"
-  [ "$rc" -eq 0 ] || FAILS=$((FAILS + 1))
+  if [ "$rc" -ne 0 ]; then
+    FAILS=$((FAILS + 1))
+    [ "$rc" -eq "$D1_EX_ENV" ] && ENVFAILS=$((ENVFAILS + 1))
+  fi
   return 0
 }
 
@@ -86,13 +101,39 @@ check() {
     printf '[accept] check %-16s PASS\n' "$name"
   else
     FAILS=$((FAILS + 1))
+    [ "$rc" -eq "$D1_EX_ENV" ] && ENVFAILS=$((ENVFAILS + 1))
     printf '%s\tFAIL\t%s\t%s\n' "$name" ".d1d3/check_$name.log" "$cmd" >> "$CHECKS"
     printf '[accept] check %-16s FAIL（见 %s）\n' "$name" ".d1d3/check_$name.log"
   fi
   return 0
 }
 
+# 环境指纹：换机器跑验收时，先看这一行就知道是"环境缺失"还是"产物坏了"。
+env_fingerprint() {
+  _src=$(d1_buzz_src 2>/dev/null || echo "")
+  _owner=""
+  if [ -n "$_src" ]; then _owner=$(d1_owner_of "$_src" 2>/dev/null || echo "?"); fi
+  _relay="unreachable"
+  if d1_relay_direct_ok; then _relay="direct"; else
+    _ip=$(d1_relay_container_ip 2>/dev/null || echo "")
+    if [ -n "$_ip" ]; then _relay="proxy->$_ip:3000"; fi
+  fi
+  say "环境：$D1_OS $(uname -sr) / user=$(id -un) / 构建身份=$(if [ "${D1_AS_OWNER:-1}" = 0 ]; then echo 当前用户; else echo 源码属主; fi)"
+  say "环境：buzz_src=${_src:-未找到}（属主 ${_owner:-?}）/ stat=$(d1_stat_style) / podman=${D1_PODMAN:-auto} / relay=$_relay"
+  {
+    printf 'os=%s %s\n' "$D1_OS" "$(uname -sr)"
+    printf 'user=%s\n' "$(id -un)"
+    printf 'as_owner=%s\n' "${D1_AS_OWNER:-1}"
+    printf 'buzz_src=%s\n' "${_src:-}"
+    printf 'buzz_owner=%s\n' "${_owner:-}"
+    printf 'stat_style=%s\n' "$(d1_stat_style)"
+    printf 'podman=%s\n' "${D1_PODMAN:-auto}"
+    printf 'relay=%s\n' "$_relay"
+  } > "$OUT/env.txt"
+}
+
 say "开始：$(date -u '+%Y-%m-%dT%H:%M:%SZ') / $(uname -sr) / $($PY -V 2>&1)"
+env_fingerprint
 
 step 1_web_build          sh scripts/d1_web_build.sh
 step 2_cli_build          sh scripts/d1_cli_build.sh
@@ -100,6 +141,9 @@ step 3_event_roundtrip    sh scripts/d1_event_roundtrip.sh
 step 4_contract           $PY scripts/validate_contract.py
 step 5_bridge_pytest      $PY -m pytest -q bridge/tests
 step 6_d3_smoke           sh scripts/d3_smoke.sh
+
+# 0) d1_common.sh 的可移植性自检（假 GNU stat/getent，模拟无 pw 的 Linux 容器；秒级）
+check d1_portable         sh scripts/d1_common_selftest.sh
 
 # 1) 证据物 + 数字复核（.d1/*.json vs 现场）
 check evidence            $PY scripts/d1d3_verify_events.py --mode evidence --root "$ROOT"
@@ -129,10 +173,11 @@ else
 fi
 
 # ---- 报告 ----
-$PY - "$ROOT" "$RESULTS" "$CHECKS" "$FAILS" <<'PY'
+$PY - "$ROOT" "$RESULTS" "$CHECKS" "$FAILS" "$ENVFAILS" <<'PY'
 import datetime, os, platform, subprocess, sys
 
 root, results_path, checks_path, fails = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+envfails = int(sys.argv[5]) if len(sys.argv) > 5 else 0
 rows = [line.rstrip("\n").split("\t") for line in open(results_path, encoding="utf-8") if line.strip()]
 checks = [line.rstrip("\n").split("\t") for line in open(checks_path, encoding="utf-8") if line.strip()]
 
@@ -150,7 +195,7 @@ def tail(path, lines=8):
         return []
 
 out = []
-out.append("# D1-D3 系列验收报告（T-0651）")
+out.append("# D1-D3 系列验收报告（T-0651 / T-0653）")
 out.append("")
 out.append("生成时间：%s（UTC）" % datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
 out.append("")
@@ -158,7 +203,19 @@ out.append("- 验收仓：`%s`（hive worktree，非主仓）" % root)
 out.append("- 主机：`%s` / `%s`" % (platform.platform(), platform.machine()))
 out.append("- Python：`%s`" % sys.version.split()[0])
 out.append("- buzz-cli：`%s`" % (talk(["sh", "-c", "cat .d1/cli_path 2>/dev/null"]).strip() or "见 .d1/cli.json"))
-out.append("- 结论：**%s**（失败计数 %d）" % ("PASS" if fails == 0 else "FAIL", fails))
+env = {}
+try:
+    for line in open(os.path.join(root, ".d1d3", "env.txt"), encoding="utf-8"):
+        if "=" in line:
+            k, v = line.rstrip("\n").split("=", 1)
+            env[k] = v
+except Exception:
+    env = {}
+out.append("- 环境指纹：os=`%s` user=`%s` 构建身份=`%s` stat=`%s` podman=`%s` relay=`%s`"
+           % (env.get("os", "?"), env.get("user", "?"),
+              "当前用户" if env.get("as_owner") == "0" else "源码属主",
+              env.get("stat_style", "?"), env.get("podman", "?"), env.get("relay", "?")))
+out.append("- 结论：**%s**（失败计数 %d，其中环境缺失 %d）" % ("PASS" if fails == 0 else "FAIL", fails, envfails))
 out.append("")
 out.append("## 1. 六条验收命令（在本 worktree 里重跑）")
 out.append("")
@@ -172,6 +229,7 @@ out.append("")
 out.append("| 检查 | 结果 | 做了什么 | 日志 |")
 out.append("| --- | --- | --- | --- |")
 desc = {
+    "d1_portable": "用 PATH 前置的假 GNU `stat`/`getent`、不可用的 `pw` 模拟 Linux 容器，验证方言分派/账户校验/影子副本/relay 探测/78 退出码",
     "evidence": "把 `.d1/*.json` 的大小/摘要/dist 字节/往返 id 与现场重算比对；核对证据物存在且非空",
     "d2_negative": "把 contracts 复制到临时树，改坏一条 fixture，要求校验器必须报错（负向对照）",
     "d3_signatures": "让 bridge 真签名发事件到本地 fake relay（连跑三轮，第三轮必须 0 新增），再用 D2 的校验器重算 id、验 BIP340、跑 schema、查 idem 不重复",
@@ -200,7 +258,10 @@ out.append("")
 issues = []
 for name, rc, dur, log, cmd in rows:
     if rc != "0":
-        issues.append("命令 `%s` 退出码 %s，见 `%s` 末尾：" % (cmd, rc, log))
+        if rc == "78":
+            issues.append("命令 `%s` 环境缺失（rc=78，不是产物缺陷），见 `%s` 末尾：" % (cmd, log))
+        else:
+            issues.append("命令 `%s` 退出码 %s，见 `%s` 末尾：" % (cmd, rc, log))
         issues.extend("  - " + line for line in tail(log))
 for name, status, log, cmd in checks:
     if status == "FAIL":
@@ -226,8 +287,13 @@ with open(path, "w", encoding="utf-8") as fh:
 print("报告已写入 docs/d1d3-验收.md（%d 行）" % len(out))
 PY
 
-say "失败计数：$FAILS"
+say "失败计数：$FAILS（其中环境缺失 $ENVFAILS）"
 if [ "$FAILS" -ne 0 ]; then
+  if [ "$ENVFAILS" -eq "$FAILS" ]; then
+    say "未通过：全部是环境缺失（rc=$D1_EX_ENV），不是产物缺陷"
+    say "换一台能看到 buzz 源码属主账户 / relay 容器的机器重跑；或按 docs/d1d3-环境欠账.md §4 设 D1_AS_OWNER=0 / D1_RELAY_CONTAINER_IP"
+    exit "$D1_EX_ENV"
+  fi
   say "未通过，见 .d1d3/ 与 docs/d1d3-验收.md"
   exit 1
 fi

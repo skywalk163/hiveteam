@@ -21,6 +21,10 @@ fail() { echo "D3PROBE FAIL: $*" >&2; exit 1; }
 
 # ---- buzz 二进制 ----
 BUZZ=${BUZZ_BIN:-}
+if [ -z "$BUZZ" ] && [ -f "$ROOT/.d1/cli_path" ]; then
+  BUZZ=$(sed -n '1p' "$ROOT/.d1/cli_path" | tr -d '\r')
+  [ -x "$BUZZ" ] || BUZZ=""
+fi
 if [ -z "$BUZZ" ]; then
   if command -v buzz >/dev/null 2>&1; then BUZZ=$(command -v buzz)
   elif [ -x /home/workbuddy/buzz/target/release/buzz ]; then BUZZ=/home/workbuddy/buzz/target/release/buzz

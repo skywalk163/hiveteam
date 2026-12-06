@@ -29,37 +29,50 @@ fi
 
 SRC=$(d1_buzz_src) || d1_die "找不到 Buzz 源码：设置 BUZZ_SRC"
 [ -f "$SRC/Cargo.toml" ] || d1_die "$SRC/Cargo.toml 不存在"
+# 本用户模式 + 源码不可写（容器里没有属主账户）时，自动改在影子副本里构建。
+BUILD=$(d1_build_root "$SRC") || d1_env_die "无法准备构建目录（源码 $SRC 不可写，且影子副本创建失败）"
 d1_evidence_init
 
 LOG="$D1_EVIDENCE_DIR/cli_build.log"
-BIN="$SRC/target/release/buzz"
+BIN="$BUILD/target/release/buzz"
+# 跨用户模式下 keyring 影子副本要落在源码旁边（由属主创建）；本用户模式用 D1_SHADOW_SRC。
 SHADOW=${D1_SHADOW_SRC:-$SRC.d1-shadow}
 start=$(date +%s)
-src_rev=$(d1_as_owner "$SRC" git rev-parse --short HEAD 2>/dev/null | tr -d '\r')
+src_rev=$(d1_as_owner "$BUILD" git rev-parse --short HEAD 2>/dev/null | tr -d '\r')
 [ -n "$src_rev" ] || src_rev=unknown
-d1_log "cli build: $SRC @ $src_rev（属主 $(d1_owner_of "$SRC")）"
+d1_log "cli build: $BUILD @ $src_rev（属主 $(d1_owner_of "$BUILD")，源码 $SRC）"
 
 : > "$LOG"
 echo "== d1_cli_build start $(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> "$LOG"
-echo "== BUZZ_SRC=$SRC rev=$src_rev" >> "$LOG"
-d1_as_owner "$SRC" cargo --version >> "$LOG" 2>&1
-d1_as_owner "$SRC" rustc --version >> "$LOG" 2>&1
+echo "== BUZZ_SRC=$SRC BUILD_ROOT=$BUILD rev=$src_rev" >> "$LOG"
+d1_as_owner "$BUILD" cargo --version >> "$LOG" 2>&1
+d1_as_owner "$BUILD" rustc --version >> "$LOG" 2>&1
 
 build_mode=stock
 echo "== [1/2] cargo build -p buzz-cli --release --locked $*" >> "$LOG"
-d1_as_owner "$SRC" cargo build -p buzz-cli --release --locked "$@" >> "$LOG" 2>&1
+d1_as_owner "$BUILD" cargo build -p buzz-cli --release --locked "$@" >> "$LOG" 2>&1
 rc=$?
 
 if [ "$rc" -ne 0 ]; then
     if grep -q 'cannot find module or crate .keyring' "$LOG"; then
         build_mode=freebsd-keyring-shim
-        d1_log "原位编译缺 keyring（上游 FreeBSD 缺口），转 shadow 副本构建：$SHADOW"
-        echo "== [2/2] shadow build: $SHADOW" >> "$LOG"
-        d1_as_owner "$SRC" sh "$D1_SCRIPT_DIR/d1_cli_shadow.sh" "$SRC" "$SHADOW" \
-            build -p buzz-cli --release "$@" >> "$LOG" 2>&1
+        if [ "$BUILD" = "$SRC" ]; then
+            d1_log "原位编译缺 keyring（上游 FreeBSD 缺口），转 shadow 副本构建：$SHADOW"
+            echo "== [2/2] shadow build: $SHADOW" >> "$LOG"
+            d1_as_owner "$BUILD" sh "$D1_SCRIPT_DIR/d1_cli_shadow.sh" "$SRC" "$SHADOW" \
+                build -p buzz-cli --release "$@" >> "$LOG" 2>&1
+        else
+            # 已经在影子副本里（源码不可写），直接在副本补 keyring 依赖，不再二次归档。
+            d1_log "影子副本内编译缺 keyring，就地补依赖：$BUILD"
+            echo "== [2/2] shadow in-place build: $BUILD" >> "$LOG"
+            d1_as_owner "$BUILD" sh "$D1_SCRIPT_DIR/d1_cli_shadow.sh" "$BUILD" "$BUILD" \
+                build -p buzz-cli --release "$@" >> "$LOG" 2>&1
+        fi
         rc=$?
         if [ "$rc" -eq 0 ]; then
-            sed -n '/d1 shim (T-0648)/,$p' "$SHADOW/crates/buzz-cli/Cargo.toml" \
+            _patch_src=$SHADOW
+            [ "$BUILD" != "$SRC" ] && _patch_src=$BUILD
+            sed -n '/d1 shim (T-0648)/,$p' "$_patch_src/crates/buzz-cli/Cargo.toml" \
                 > "$D1_EVIDENCE_DIR/cli_shim.patch" 2>/dev/null || true
         fi
     fi
@@ -77,15 +90,16 @@ version=$("$BIN" --version 2>/dev/null | head -1 | tr -d '\r')
 # 该版本 buzz-cli 没有 --version/version，退化为二进制摘要 + 帮助首行。
 case "$version" in
     ""|*error*|*unexpected*)
-        version="sha256:$(sha256 -q "$BIN" | cut -c1-12) / $("$BIN" --help 2>&1 | head -1 | tr -d '\r')" ;;
+        version="sha256:$(d1_sha256 "$BIN" | cut -c1-12) / $("$BIN" --help 2>&1 | head -1 | tr -d '\r')" ;;
 esac
 [ -n "$version" ] || d1_die "$BIN 无法探测版本"
-size=$(stat -f %z "$BIN")
+size=$(d1_file_size "$BIN") || d1_env_die "无法读取 $BIN 大小（stat 方言：$(d1_stat_style)）"
 elapsed=$(( $(date +%s) - start ))
-cargo_v=$(d1_as_owner "$SRC" cargo --version 2>/dev/null | tr -d '\r')
-rustc_v=$(d1_as_owner "$SRC" rustc --version 2>/dev/null | tr -d '\r')
+cargo_v=$(d1_as_owner "$BUILD" cargo --version 2>/dev/null | tr -d '\r')
+rustc_v=$(d1_as_owner "$BUILD" rustc --version 2>/dev/null | tr -d '\r')
 
 D1_CLI_BIN="$BIN" D1_CLI_VERSION="$version" D1_CLI_SIZE="$size" \
+D1_BUILD_ROOT="$BUILD" \
 D1_ELAPSED="$elapsed" D1_CARGO_V="$cargo_v" D1_RUSTC_V="$rustc_v" \
 D1_BUILD_MODE="$build_mode" D1_SRC_REV="$src_rev" D1_SHADOW="$SHADOW" \
 D1_CARGO_INDEX="${CARGO_INDEX_LABEL:-crates.io}" \
@@ -107,6 +121,7 @@ data = {
     "git_fetch_with_cli": os.environ["D1_GIT_FETCH_CLI"],
     "build_mode": os.environ["D1_BUILD_MODE"],
     "buzz_rev": os.environ["D1_SRC_REV"],
+    "build_root": os.environ["D1_BUILD_ROOT"],
     "shadow_src": os.environ["D1_SHADOW"],
     "finished_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
 }

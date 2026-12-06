@@ -56,8 +56,7 @@ else
     if d1_relay_direct_ok; then
         d1_log "relay 直连可用：$RELAY_URL"
     else
-        IP=$(d1_relay_container_ip)
-        [ -n "$IP" ] || d1_die "直连 $RELAY_URL 不通，且取不到容器 IP（sudo podman inspect $D1_RELAY_CONTAINER）"
+        IP=$(d1_relay_container_ip) || d1_env_die "直连 $RELAY_URL 不通，且取不到 relay 容器 IP（D1_PODMAN=${D1_PODMAN:-auto}）：设 D1_RELAY_CONTAINER_IP=<容器IP>，或换一台能看到 relay 容器的机器跑"
         # relay 对 HTTP 接口做 NIP-98 校验，签名的 `u` 标签必须是 relay 眼里的
         # http://192.168.0.88:8443/events，所以 CLI 的 BUZZ_RELAY_URL 不能改成
         # 127.0.0.1:<port>（那样签名 URL 对不上，会被 401 URL mismatch 打回）。

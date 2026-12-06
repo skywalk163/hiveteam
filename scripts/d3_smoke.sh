@@ -27,6 +27,11 @@ say() { echo "[d3smoke] $*"; }
 
 # ---------------------------------------------------------------- buzz 二进制
 BUZZ=${BUZZ_BIN:-}
+if [ -z "$BUZZ" ] && [ -f "$ROOT/.d1/cli_path" ]; then
+  # D1 构建产物优先：跨机器时路径由 .d1/cli_path 决定，不写死 /home/workbuddy。
+  BUZZ=$(sed -n '1p' "$ROOT/.d1/cli_path" | tr -d '\r')
+  [ -x "$BUZZ" ] || BUZZ=""
+fi
 if [ -z "$BUZZ" ]; then
   if command -v buzz >/dev/null 2>&1; then
     BUZZ=$(command -v buzz)
