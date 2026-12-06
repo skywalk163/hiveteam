@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""D3 bridge：hive 卡片 → Buzz 签名事件（只读投影骨架，契约 v0）。
+"""D3 bridge：hive 卡片 → Buzz 签名事件，D10 起审批回写闭环（契约 v0）。
 
-只做投影，不做回写：读 hive 的卡片状态，按 `docs/事件映射契约.md` 拼事件，
-用 `buzz raw publish --event-json` 发到 Buzz 频道；本地账本按 `idem` 去重。
+读 hive 的卡片状态，按 `docs/事件映射契约.md` 拼事件，用 `buzz raw publish
+--event-json` 发到 Buzz 频道；本地账本按 `idem` 去重。
 
 边界（详见 bridge/README.md、docs/d3-只读投影.md）：
 
-- 只读 hive。不 take / 不 submit / 不写卡，只调用 hive 的只读子命令。
+- 卡片状态只读 hive（task list / lease / status / result），不 take / 不 submit。
 - D9 起管理频道生命周期：每张新卡首次投影前建 `task-<tid>` 私有频道（stream/private），
   人钥为 owner，认领后补 agent 成员；频道 uuid 落账本，重复投影不重建。
-- 不做审批回写（D10）。
+- D10 起审批闭环：轮询线程根上的 emoji 反应，只认人钥公钥投的审批（👍/+ 等）；
+  发 `card.approved`（人钥签，带 approver/commit/checks），再用 `hive chat post`
+  把审批回写到卡的留言线程。审批校验不过不动 hive；重复审批不重复回写。
 - D8 起按契约 §4.2 分签：`card.created`/`card.approved` 用人钥，
   `card.claimed` 用 agent 钥，`card.landed`/`card.blocked` 用 bridge 钥；
   三类密钥读取 D6 的 `D6_<ROLE>_KEY(_FILE)`，缺对应密钥直接报错（exit 2），
@@ -34,8 +36,11 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 CONTRACT_VERSION = "hive.v0"
+
+# D10 审批：只认这些人钥投的 emoji（Buzz reactions 用 emoji 字符，不是名字）
+APPROVAL_MARKS = ("👍", "+", "✅", "✔️", "✔")
 
 # D8 分签：事件类型 → 签名者角色（契约 v0 §4.2）
 ROLE_HUMAN = "human"
@@ -446,7 +451,7 @@ class Ledger:
     def card(self, tid: str) -> dict:
         return self.data.setdefault("cards", {}).setdefault(
             tid, {"last_event": "", "root_id": "", "first_seen": 0, "counts": {},
-                  "channel": "", "members": {}}
+                  "channel": "", "members": {}, "approval": {}}
         )
 
     def channel(self, tid: str) -> str:
@@ -461,6 +466,43 @@ class Ledger:
 
     def set_channel(self, tid: str, uuid: str) -> None:
         self.card(tid)["channel"] = str(uuid or "")
+
+    # -- D10 审批 ----------------------------------------------------------
+    def approval(self, tid: str) -> dict:
+        card = self.card(tid)
+        entry = card.get("approval")
+        if not isinstance(entry, dict):
+            entry = card["approval"] = {}
+        return entry
+
+    def set_approval(self, tid: str, reaction: str, approver: str, pubkey: str,
+                     occurred: int) -> None:
+        entry = self.approval(tid)
+        entry.update({
+            "reaction": str(reaction), "approver": str(approver),
+            "pubkey": str(pubkey), "occurred": int(occurred),
+        })
+
+    def mark_approved(self, tid: str, event_id: str, commit: str = "",
+                      checks=None) -> None:
+        entry = self.approval(tid)
+        entry["event_id"] = str(event_id)
+        entry["commit"] = str(commit or "")
+        entry["checks"] = list(checks or [])
+        entry["writeback"] = "pending"
+
+    def mark_writeback(self, tid: str, status: str) -> None:
+        entry = self.approval(tid)
+        entry["writeback"] = str(status)
+        entry["writeback_at"] = int(time.time())
+
+    def pending_writebacks(self) -> list:
+        out = []
+        for tid, card in sorted(self.data.get("cards", {}).items()):
+            entry = card.get("approval") or {}
+            if entry.get("event_id") and entry.get("writeback") in ("pending", "failed"):
+                out.append((tid, entry))
+        return out
 
     def has_member(self, tid: str, role: str) -> bool:
         return bool(self.card(tid).get("members", {}).get(role))
@@ -712,16 +754,29 @@ def claimed_card_payload(card: Card, lease: dict, worktree_root: str) -> dict:
     }
 
 
-def landed_card_payload(result: dict) -> dict:
+def verify_checks(result: dict | None) -> list:
     checks = []
-    for item in result.get("verify") or []:
+    for item in (result or {}).get("verify") or []:
         if isinstance(item, dict) and item.get("cmd"):
-            checks.append({"cmd": str(item["cmd"]), "rc": int(item.get("code", 0))})
+            checks.append({"cmd": str(item["cmd"])[:512], "rc": int(item.get("code", 0))})
+    return checks
+
+
+def landed_card_payload(result: dict) -> dict:
     return {
         "branch": str(result.get("branch") or ""),
         "commit": str(result.get("head") or ""),
         "merged_at": time_string(parse_iso_epoch(result.get("finished_at")) or 0),
-        "verify": checks,
+        "verify": verify_checks(result),
+    }
+
+
+def approved_card_payload(approval: dict, result: dict) -> dict:
+    return {
+        "approver": str(approval.get("approver") or "")[:64],
+        "approver_kind": "human",
+        "commit": str(result.get("head") or ""),
+        "checks": verify_checks(result),
     }
 
 
@@ -744,12 +799,15 @@ def blocked_card_payload(card: Card, result: dict | None, since: int) -> dict:
     }
 
 
-def occurred_epoch_for(event: str, card: Card, lease: dict, result: dict, first_seen: int) -> int:
+def occurred_epoch_for(event: str, card: Card, lease: dict, result: dict, first_seen: int,
+                       approval: dict | None = None) -> int:
     if event == "card.created" and card.created_epoch:
         return card.created_epoch
     if event == "card.claimed":
         stamp = parse_iso_epoch(lease.get("claimed_at")) if lease else None
         return stamp or card.finished_epoch or first_seen
+    if event == "card.approved":
+        return int((approval or {}).get("occurred") or first_seen)
     if event in ("card.landed", "card.blocked"):
         stamp = parse_iso_epoch((result or {}).get("finished_at")) or card.finished_epoch
         return stamp or first_seen
@@ -785,14 +843,21 @@ def plan(cfg: Config, cards: dict, leases: dict, ledger: Ledger, signers: dict,
     planned, skipped = [], []
     for tid in sorted(cards):
         card = cards[tid]
-        event = STATE_TO_EVENT.get(card.state)
-        if not event:
-            skipped.append((tid, "state_%s_not_mapped" % card.state))
-            continue
-        if event == "card.approved":
-            skipped.append((tid, "approval_not_in_hive（审批记录 v0 不读）"))
-            continue
         entry = ledger.card(tid)
+        approval = entry.get("approval") or {}
+        approved_idem = "%s:card.approved:%d" % (
+            tid, int(ledger.counts(tid).get("card.approved", 0)) + 1)
+        if approval and not ledger.published(approved_idem):
+            # D10：Buzz 里已有合格审批，优先补 card.approved（哪怕卡面已经是 done）
+            event = "card.approved"
+        else:
+            event = STATE_TO_EVENT.get(card.state)
+            if not event:
+                skipped.append((tid, "state_%s_not_mapped" % card.state))
+                continue
+            if event == "card.approved":
+                skipped.append((tid, "approval_not_observed（Buzz 里还没有合格审批）"))
+                continue
         if not entry.get("first_seen"):
             # 记在内存里：dry-run 不落盘，真实投递成功后才保存
             entry["first_seen"] = int(time.time())
@@ -811,7 +876,7 @@ def plan(cfg: Config, cards: dict, leases: dict, ledger: Ledger, signers: dict,
 
         lease = leases.get(tid) or {}
         result = None
-        if event in ("card.landed", "card.blocked") and result_loader:
+        if event in ("card.landed", "card.blocked", "card.approved") and result_loader:
             result = result_loader(tid)
 
         if event == "card.created":
@@ -829,6 +894,20 @@ def plan(cfg: Config, cards: dict, leases: dict, ledger: Ledger, signers: dict,
                 skipped.append((tid, "lease_unknown（没有 active lease 记录）"))
                 continue
             payload = claimed_card_payload(card, lease, worktree_root)
+        elif event == "card.approved":
+            if not approval.get("pubkey") or not approval.get("approver"):
+                skipped.append((tid, "approval_incomplete（缺审批者）"))
+                continue
+            if not isinstance(result, dict):
+                skipped.append((tid, "approval_result_missing（hive result 不可读）"))
+                continue
+            payload = approved_card_payload(approval, result)
+            if not re.fullmatch(r"[0-9a-f]{7,64}", payload["commit"]):
+                skipped.append((tid, "approval_commit_missing（result.head 不是 hex）"))
+                continue
+            if not payload["checks"]:
+                skipped.append((tid, "approval_checks_missing（result.verify 为空）"))
+                continue
         elif event == "card.landed":
             if not isinstance(result, dict):
                 skipped.append((tid, "result_missing"))
@@ -845,7 +924,8 @@ def plan(cfg: Config, cards: dict, leases: dict, ledger: Ledger, signers: dict,
                 result = None
             payload = blocked_card_payload(card, result, card.finished_epoch or entry["first_seen"])
 
-        occurred = occurred_epoch_for(event, card, lease, result or {}, entry["first_seen"])
+        occurred = occurred_epoch_for(event, card, lease, result or {}, entry["first_seen"],
+                                       approval=approval)
         occurred = max(int(occurred), 1)
         idem = "%s:%s:%d" % (tid, event, revision)
         role = ROLE_FOR_EVENT[event]
@@ -1073,6 +1153,106 @@ def ensure_channel(cfg: Config, ledger: "Ledger", tid: str, signers: dict) -> st
 
 
 # --------------------------------------------------------------------------
+# D10 审批：Buzz 反应 → card.approved（人签）→ 回写 hive
+# --------------------------------------------------------------------------
+def list_reactions(cfg: Config, secret: str, event_id: str) -> list:
+    data = buzz_json(cfg, ["reactions", "get", "--event", event_id], secret)
+    rows = data.get("reactions") if isinstance(data, dict) else None
+    return rows if isinstance(rows, list) else []
+
+
+def collect_approvals(cfg: Config, cards: dict, ledger: "Ledger", signers: dict,
+                      fetch=None) -> tuple:
+    """轮询每卡线程根的 emoji 反应：只认人钥公钥，别的签名者记拒绝、不动 hive。
+
+    返回 ({tid: approval}, [(tid, pubkey, reason)])；审批一旦记账就不再重复识别。
+    """
+    human_pubkey = (signers.get(ROLE_HUMAN) or {}).get("pubkey") or ""
+    secret = (signers.get(ROLE_BRIDGE) or {}).get("secret") or ""
+    if not human_pubkey or not secret:
+        return {}, []
+    fetch = fetch or (lambda uuid, root: list_reactions(cfg, secret, root))
+    approvals, rejected = {}, []
+    for tid in sorted(cards):
+        entry = ledger.card(tid)
+        root = str(entry.get("root_id") or "")
+        uuid = ledger.channel(tid)
+        if not root or not uuid or ledger.approval(tid).get("pubkey"):
+            continue
+        try:
+            rows = fetch(uuid, root)
+        except PublishError as exc:
+            log("读审批失败（%s）：%s" % (tid, exc))
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            emoji = str(row.get("emoji") or "")
+            if emoji not in APPROVAL_MARKS:
+                continue
+            for pubkey in row.get("pubkeys") or []:
+                if str(pubkey) != human_pubkey:
+                    rejected.append((tid, str(pubkey), "approval_from_non_human"))
+                    continue
+                ledger.set_approval(tid, "reaction:%s" % emoji, cfg.human_id,
+                                    human_pubkey, int(time.time()))
+                approvals[tid] = ledger.approval(tid)
+                log("收到审批 %s（%s，%s）" % (tid, cfg.human_id, emoji))
+                break
+            if tid in approvals:
+                break
+    return approvals, rejected
+
+
+class WritebackError(Exception):
+    pass
+
+
+class HiveChatWriter:
+    """把审批回写到 hive 卡的留言线程：`hive chat post --task …`。"""
+
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+
+    def post(self, tid: str, approver: str, text: str) -> None:
+        cmd = [self.cfg.python_bin, self.cfg.hive_py, "--dir", self.cfg.hive_dir,
+               "chat", "post", "--task", tid, "--kind", "note",
+               "--from", "human:%s" % approver, "--json", text]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True,
+                                  timeout=self.cfg.hive_timeout, env=self.cfg.hive_env())
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise WritebackError("hive chat post 无法执行：%s" % exc)
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            raise WritebackError("hive chat post rc=%d：%s"
+                                 % (proc.returncode, redact(detail)[:300]))
+        try:
+            data = json.loads((proc.stdout or "").strip())
+        except ValueError:
+            raise WritebackError("hive chat post 输出不是 JSON：%s"
+                                 % redact((proc.stdout or "").strip())[:200])
+        if isinstance(data, dict) and data.get("ok") is False:
+            raise WritebackError("hive chat post 拒绝：%s" % redact(str(data))[:300])
+
+
+def approval_text(tid: str, entry: dict) -> str:
+    commit = str(entry.get("commit") or "")
+    checks = entry.get("checks") or []
+    ok = sum(1 for c in checks if int(c.get("rc", 0)) == 0)
+    lines = [
+        "审批通过（Buzz 人工）%s：approver=%s（human）" % (tid, entry.get("approver") or "?"),
+        "commit=%s" % (commit or "?"),
+        "checks=%d/%d 全绿" % (ok, len(checks)),
+    ]
+    for c in checks[:8]:
+        lines.append("- %s → rc=%s" % (c.get("cmd"), c.get("rc")))
+    if entry.get("event_id"):
+        lines.append("Buzz card.approved event_id=%s" % entry["event_id"])
+    return "\n".join(lines)[:1800]
+
+
+# --------------------------------------------------------------------------
 # 主流程
 # --------------------------------------------------------------------------
 def verify_content(cfg: Config, template: dict) -> str:
@@ -1098,7 +1278,7 @@ def verify_content(cfg: Config, template: dict) -> str:
     return "；".join(errors[:3])
 
 
-def run(argv=None) -> int:
+def run(argv=None, hive_writer=None) -> int:
     parser = argparse.ArgumentParser(
         prog="hive_buzz_bridge",
         description="hive 卡片 → Buzz 签名事件（只读投影，契约 v0）",
@@ -1138,6 +1318,13 @@ def run(argv=None) -> int:
     leases = load_leases(cfg, cards)
     log("读到 %d 张卡、%d 条 lease" % (len(cards), len(leases)))
     worktree_root = _env("HIVE_WORKTREE_ROOT", "/home/skywalk/.hive/wt")
+
+    if not args.dry_run:
+        approvals, rejected = collect_approvals(cfg, cards, ledger, signers)
+        for tid, pubkey, reason in rejected:
+            log("拒绝审批 %s（%s）：%s" % (tid, pubkey[:12], reason))
+        if approvals:
+            ledger.save()
 
     planned, skipped = plan(
         cfg, cards, leases, ledger, signers,
@@ -1219,6 +1406,10 @@ def run(argv=None) -> int:
             ledger.mark_published(item.tid, item.event, item.revision, item.idem,
                                   result.event_id or item.event_id, item.created_at,
                                   item.template)
+            if item.event == "card.approved":
+                content = json.loads(item.template["content"])
+                ledger.mark_approved(item.tid, result.event_id or item.event_id,
+                                     content["card"]["commit"], content["card"]["checks"])
             published += 1
             duplicates += 1 if is_duplicate else 0
             if result.event_id and result.event_id != item.event_id:
@@ -1231,6 +1422,28 @@ def run(argv=None) -> int:
             ledger.mark_failed(item.tid, item.event, item.revision, item.idem, result.message)
             ledger.save()
             return EXIT_RELAY
+    ledger.save()
+
+    # D10：审批落 Buzz 后回写 hive 留言线程（幂等：只处理 writeback=pending/failed）
+    pending = ledger.pending_writebacks()
+    if pending:
+        writer = hive_writer
+        if writer is None and os.path.isfile(cfg.hive_py):
+            writer = HiveChatWriter(cfg)
+        for tid, entry in pending:
+            if writer is None:
+                log("审批回写跳过 %s：hive.py 不可用，留待下轮" % tid)
+                continue
+            try:
+                writer.post(tid, str(entry.get("approver") or cfg.human_id),
+                            approval_text(tid, entry))
+            except WritebackError as exc:
+                log("审批回写失败（%s）：%s" % (tid, exc))
+                ledger.mark_writeback(tid, "failed")
+                ledger.save()
+                return EXIT_RELAY
+            ledger.mark_writeback(tid, "done")
+            log("审批已回写 hive：%s（%s）" % (tid, entry.get("event_id", "")[:16]))
     ledger.save()
 
     for tid, reason in skipped:

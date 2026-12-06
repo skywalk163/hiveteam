@@ -717,3 +717,231 @@ def test_channel_failure_exits_3(tmp_path, hive, monkeypatch):
     set_signer_env(monkeypatch, tmp_path)
 
     assert bridge.run([]) == bridge.EXIT_RELAY
+
+
+# --------------------------------------------------------------------------
+# D10 审批回写闭环
+# --------------------------------------------------------------------------
+ROOT_ID = "a" * 64
+RESULT = {"head": "b" * 40, "verify": [{"cmd": "python3 -m pytest -q", "code": 0}]}
+
+
+def seed_created(ledger, tid="T-9001", channel=CHANNEL, root=ROOT_ID):
+    ledger.mark_published(tid, "card.created", 1, "%s:card.created:1" % tid,
+                          root, 1700000000, {"tags": [["h", channel]]})
+
+
+def test_collect_approval_from_human_reaction(tmp_path, hive):
+    cfg = make_config(tmp_path, hive)
+    cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
+    ledger = bridge.Ledger(cfg.ledger_path)
+    seed_created(ledger)
+
+    def fetch(uuid, root):
+        assert uuid == CHANNEL and root == ROOT_ID
+        return [{"emoji": "👍", "count": 1, "pubkeys": [PUBKEY]}]
+
+    approvals, rejected = bridge.collect_approvals(cfg, cards, ledger, SIGNERS, fetch=fetch)
+
+    assert list(approvals) == ["T-9001"]
+    assert rejected == []
+    entry = ledger.approval("T-9001")
+    assert entry["approver"] == "skywalk"
+    assert entry["pubkey"] == PUBKEY
+    assert entry["reaction"] == "reaction:👍"
+
+
+def test_collect_approval_rejects_non_human_key(tmp_path, hive):
+    cfg = make_config(tmp_path, hive)
+    cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
+    ledger = bridge.Ledger(cfg.ledger_path)
+    seed_created(ledger)
+
+    def fetch(uuid, root):
+        return [{"emoji": "👍", "count": 1, "pubkeys": [AGENT_PUBKEY]}]
+
+    approvals, rejected = bridge.collect_approvals(cfg, cards, ledger, SIGNERS, fetch=fetch)
+
+    assert approvals == {}
+    assert rejected == [("T-9001", AGENT_PUBKEY, "approval_from_non_human")]
+    assert ledger.approval("T-9001") == {}, "非人钥审批不能记账"
+
+
+def test_collect_approval_ignores_other_emoji(tmp_path, hive):
+    cfg = make_config(tmp_path, hive)
+    cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
+    ledger = bridge.Ledger(cfg.ledger_path)
+    seed_created(ledger)
+
+    def fetch(uuid, root):
+        return [{"emoji": "🎉", "count": 1, "pubkeys": [PUBKEY]}]
+
+    approvals, _ = bridge.collect_approvals(cfg, cards, ledger, SIGNERS, fetch=fetch)
+    assert approvals == {}
+
+
+def test_plan_emits_human_signed_approved(tmp_path, hive):
+    cfg = make_config(tmp_path, hive)
+    cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
+    cards["T-9001"].state = "done"
+    ledger = bridge.Ledger(cfg.ledger_path)
+    seed_created(ledger)
+    ledger.set_approval("T-9001", "reaction:👍", "skywalk", PUBKEY, 1700000500)
+
+    planned, skipped = bridge.plan(cfg, cards, {}, ledger, SIGNERS,
+                                   result_loader=lambda tid: RESULT)
+    assert [p.event for p in planned] == ["card.approved"], skipped
+    item = planned[0]
+    assert item.signer_role == bridge.ROLE_HUMAN
+    assert item.template["kind"] == 45003
+    tags = item.template["tags"]
+    assert ["h", CHANNEL] in tags
+    assert ["t", "hive.card.approved"] in tags
+    assert ["e", ROOT_ID, "", "root"] in tags
+    assert ["p", PUBKEY] in tags
+
+    content = json.loads(item.template["content"])
+    assert content["state"] == "approved"
+    assert content["actor"] == {"kind": "human", "id": "skywalk", "pubkey": PUBKEY}
+    assert content["occurred_at"] == bridge.time_string(1700000500)
+    assert content["card"] == {
+        "approver": "skywalk", "approver_kind": "human",
+        "commit": "b" * 40,
+        "checks": [{"cmd": "python3 -m pytest -q", "rc": 0}],
+    }
+
+
+def test_approved_content_passes_d2_schema(tmp_path, hive):
+    import sys
+    from pathlib import Path
+
+    repo = Path(bridge.__file__).resolve().parents[1]
+    sys.path.insert(0, str(repo / "scripts"))
+    import validate_contract as vc
+
+    schema = json.loads((repo / "contracts" / "events.schema.json").read_text(encoding="utf-8"))
+    cfg = make_config(tmp_path, hive)
+    cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
+    ledger = bridge.Ledger(cfg.ledger_path)
+    seed_created(ledger)
+    ledger.set_approval("T-9001", "reaction:👍", "skywalk", PUBKEY, 1700000500)
+
+    planned, _ = bridge.plan(cfg, cards, {}, ledger, SIGNERS,
+                             result_loader=lambda tid: RESULT)
+    content = json.loads(planned[0].template["content"])
+    assert vc.validate(content, schema["$defs"]["approved"], schema, "content") == []
+
+
+def test_plan_skips_approval_without_result(tmp_path, hive):
+    cfg = make_config(tmp_path, hive)
+    cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
+    ledger = bridge.Ledger(cfg.ledger_path)
+    seed_created(ledger)
+    ledger.set_approval("T-9001", "reaction:👍", "skywalk", PUBKEY, 1700000500)
+
+    planned, skipped = bridge.plan(cfg, cards, {}, ledger, SIGNERS,
+                                   result_loader=lambda tid: None)
+    assert planned == []
+    assert any("approval_result_missing" in reason for _, reason in skipped)
+
+
+def test_approval_writeback_end_to_end(tmp_path, hive, monkeypatch):
+    published, written = [], []
+
+    class FakePublisher:
+        def __init__(self, config, signers=None):
+            self.pubkey = PUBKEY
+            self.signers = signers or SIGNERS
+
+        def publish(self, template, role="bridge"):
+            event_id = bridge.canonical_id(
+                self.signers[role]["pubkey"], template["created_at"], template["kind"],
+                template["tags"], template["content"])
+            published.append((role, json.loads(template["content"])))
+            return bridge.PublishResult(event_id=event_id, accepted=True, message="", rc=0)
+
+    class FakeWriter:
+        def post(self, tid, approver, text):
+            written.append((tid, approver, text))
+
+    monkeypatch.setattr(bridge, "BuzzCliPublisher", FakePublisher)
+    monkeypatch.setattr(bridge, "load_result", lambda cfg, tid: RESULT)
+    monkeypatch.setattr(bridge, "collect_approvals", lambda cfg, cards, ledger, signers: (
+        ledger.set_approval("T-9001", "reaction:👍", "skywalk", PUBKEY, 1700000500)
+        or ({"T-9001": ledger.approval("T-9001")}, [])))
+    monkeypatch.setenv("HIVE_DIR", str(hive))
+    monkeypatch.setenv("PROJECT", "hiveteam")
+    monkeypatch.setenv("BRIDGE_STATE_DIR", str(tmp_path / "state"))
+    set_signer_env(monkeypatch, tmp_path)
+    fake_channel(monkeypatch)
+    writer = FakeWriter()
+
+    cfg = make_config(tmp_path, hive)
+    seed = bridge.Ledger(cfg.ledger_path)
+    seed_created(seed)
+    seed.save()
+
+    assert bridge.run([], hive_writer=writer) == bridge.EXIT_OK
+    assert [role for role, _ in published] == ["human"], "线程根已存在，本轮只发人签 approved"
+    assert published[0][1]["event"] == "card.approved"
+    assert len(written) == 1
+    tid, approver, text = written[0]
+    assert tid == "T-9001" and approver == "skywalk"
+    assert "commit=" + "b" * 40 in text and "checks=1/1" in text
+
+    ledger = json.loads((tmp_path / "state" / "ledger.json").read_text(encoding="utf-8"))
+    assert ledger["cards"]["T-9001"]["approval"]["writeback"] == "done"
+
+    assert bridge.run([], hive_writer=writer) == bridge.EXIT_OK
+    assert len(published) == 1, "第二轮不应重发"
+    assert len(written) == 1, "回写已完成，不应重复回写"
+
+
+def test_writeback_failure_retries_without_republish(tmp_path, hive, monkeypatch):
+    published, attempts = [], []
+
+    class FakePublisher:
+        def __init__(self, config, signers=None):
+            self.pubkey = PUBKEY
+            self.signers = signers or SIGNERS
+
+        def publish(self, template, role="bridge"):
+            event_id = bridge.canonical_id(
+                self.signers[role]["pubkey"], template["created_at"], template["kind"],
+                template["tags"], template["content"])
+            published.append(event_id)
+            return bridge.PublishResult(event_id=event_id, accepted=True, message="", rc=0)
+
+    class FlakyWriter:
+        def post(self, tid, approver, text):
+            attempts.append(tid)
+            if len(attempts) == 1:
+                raise bridge.WritebackError("cluster down")
+
+    monkeypatch.setattr(bridge, "BuzzCliPublisher", FakePublisher)
+    monkeypatch.setattr(bridge, "load_result", lambda cfg, tid: RESULT)
+    monkeypatch.setattr(bridge, "collect_approvals", lambda cfg, cards, ledger, signers: (
+        ledger.set_approval("T-9001", "reaction:👍", "skywalk", PUBKEY, 1700000500)
+        or ({"T-9001": ledger.approval("T-9001")}, [])))
+    monkeypatch.setenv("HIVE_DIR", str(hive))
+    monkeypatch.setenv("PROJECT", "hiveteam")
+    monkeypatch.setenv("BRIDGE_STATE_DIR", str(tmp_path / "state"))
+    set_signer_env(monkeypatch, tmp_path)
+    fake_channel(monkeypatch)
+    writer = FlakyWriter()
+
+    cfg = make_config(tmp_path, hive)
+    seed = bridge.Ledger(cfg.ledger_path)
+    seed_created(seed)
+    seed.save()
+
+    assert bridge.run([], hive_writer=writer) == bridge.EXIT_RELAY
+    assert len(published) == 1, "事件已发出，失败只影响回写"
+    ledger = json.loads((tmp_path / "state" / "ledger.json").read_text(encoding="utf-8"))
+    assert ledger["cards"]["T-9001"]["approval"]["writeback"] == "failed"
+
+    assert bridge.run([], hive_writer=writer) == bridge.EXIT_OK
+    assert len(published) == 1, "第二轮只重试回写，不重发事件"
+    assert attempts == ["T-9001", "T-9001"]
+    ledger = json.loads((tmp_path / "state" / "ledger.json").read_text(encoding="utf-8"))
+    assert ledger["cards"]["T-9001"]["approval"]["writeback"] == "done"
