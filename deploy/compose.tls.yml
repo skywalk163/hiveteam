@@ -1,0 +1,46 @@
+# D5 TLS 反代叠加层：在 D4 的 compose.yml 之上收敛对外端口。
+#
+# 用法（ECS 上，quye.com A 记录已指向本机公网 IP、80/443 已放行）：
+#   docker compose -f deploy/compose.yml -f deploy/compose.tls.yml up -d
+#
+# 效果（对外只暴露 443，80 仅用于 HTTP-01 challenge 与 301 跳转）：
+#   - relay 的 `8443:3000` 直接映射被 `!reset []` 移除，公网再无明文 8443；
+#   - caddy 容器加入同一 buzz-net，反代 https://quye.com -> relay:3000；
+#   - 证书与账户数据落 buzz-caddy-data / buzz-caddy-config 卷。
+#
+# 依赖：Docker Compose v2.24.4+（`!reset` 标签）；低于此版本请用
+#   deploy/tls-go-live.sh 里的 `sed` 降级路径（先改 compose.yml 再起）。
+# 需要配合 .env 里的 BUZZ_DOMAIN=quye.com / RELAY_URL=wss://quye.com
+# 与 BUZZ_MEDIA_BASE_URL=https://quye.com/media（见 .env.example）。
+
+services:
+  # 移除 D4 的明文直暴露端口，只留容器内网 3000 给 Caddy 反代。
+  relay:
+    ports: !reset []
+
+  caddy:
+    image: caddy:2-alpine
+    depends_on:
+      relay:
+        condition: service_healthy
+    environment:
+      # Caddyfile 用 {$BUZZ_DOMAIN} 做站点地址；必须为 quye.com。
+      BUZZ_DOMAIN: ${BUZZ_DOMAIN:?set BUZZ_DOMAIN to quye.com}
+    ports:
+      - "${CADDY_HTTP_PORT:-80}:80"
+      - "${CADDY_HTTPS_PORT:-443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - buzz-caddy-data:/data
+      - buzz-caddy-config:/config
+    restart: unless-stopped
+    networks:
+      - buzz-net
+
+volumes:
+  buzz-caddy-data:
+    labels:
+      com.buzz.volume: caddy-data
+  buzz-caddy-config:
+    labels:
+      com.buzz.volume: caddy-config

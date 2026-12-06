@@ -1,0 +1,39 @@
+# D5 TLS 反代：quye.com -> Buzz relay
+#
+# 部署位置：比赛 ECS（Linux，quye.com A 记录指向该机公网 IP）。
+# Caddy 自动向 Let's Encrypt 申请/续期证书，监听 80（HTTP-01 challenge + 301 跳转）
+# 与 443（TLS 终结点）。对外只暴露这两个端口；relay 的 8443/3000 不再映射公网。
+#
+# 说明：
+# - 上游是 compose.yml 中的 relay 容器（同一 buzz-net 网络），容器名 relay:3000。
+# - WS（NIP-01 REQ/EVENT/CLOSE）走 HTTP/1.1 Upgrade，Caddy reverse_proxy 原生
+#   透传 Upgrade/Connection；这里显式 header_up 只为审计留痕，Host 保持 quye.com
+#   以满足 NIP-98（签名 u 必须等于最终 URL，反代不得改写）。
+# - SSE 用 flush_interval -1 关闭缓冲；encode 对 text/event-stream 天然不缓冲
+#   （见 Caddy encode 文档），不会滞留事件。
+
+{$BUZZ_DOMAIN} {
+	# encode 只压常规 HTTP；SSE/WS 流不被缓冲。
+	encode zstd gzip
+
+	# 所有路径（含 /_liveness、WS 订阅、SSE、Web 静态资源）统一反代到 relay。
+	# relay 自身提供 Buzz Web 端（BUZZ_WEB_DIR=/srv/buzz/web）与 /_liveness。
+	reverse_proxy relay:3000 {
+		# 保留 Host 供 NIP-98 / NIP-42 校验；反代不得改写成 relay:3000。
+		header_up Host {http.request.host}
+		header_up X-Forwarded-Host {http.request.host}
+		header_up X-Forwarded-Proto {http.request.scheme}
+
+		# WS Upgrade 透传（Caddy 默认已处理，显式声明便于审计）。
+		header_up Upgrade {http.request.header.Upgrade}
+		header_up Connection {http.request.header.Connection}
+
+		# SSE / 流式响应不缓冲；由 relay 自己控制 flush。
+		flush_interval -1
+
+		# 上游健康检查：relay 的 /_liveness 返回 200。
+		health_uri /_liveness
+		health_interval 10s
+		health_timeout 3s
+	}
+}
