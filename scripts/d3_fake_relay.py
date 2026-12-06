@@ -60,14 +60,10 @@ class Handler(BaseHTTPRequestHandler):
             duplicate = event_id in SEEN
             if not duplicate:
                 SEEN.add(event_id)
+                # 存**完整**事件（含 pubkey/sig），否则下游无法验签——
+                # T-0651 验收要用 D2 的 verifier 复核 D3 的签名，缺字段就验不了。
                 with open(ARGS.events_file, "a", encoding="utf-8") as fh:
-                    fh.write(json.dumps({
-                        "id": event_id,
-                        "kind": event.get("kind"),
-                        "created_at": event.get("created_at"),
-                        "tags": event.get("tags"),
-                        "content": event.get("content"),
-                    }, ensure_ascii=False) + "\n")
+                    fh.write(json.dumps(event, ensure_ascii=False) + "\n")
         message = "duplicate: already have this event" if duplicate else ""
         self._json(200, {"event_id": event_id, "accepted": True, "message": message})
 
