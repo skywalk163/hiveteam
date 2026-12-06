@@ -13,6 +13,15 @@ import hive_buzz_bridge as bridge
 
 SECRET = "11" * 32
 PUBKEY = bridge.pubkey_from_secret(SECRET)
+AGENT_SECRET = "22" * 32
+AGENT_PUBKEY = bridge.pubkey_from_secret(AGENT_SECRET)
+BRIDGE_SECRET = "33" * 32
+BRIDGE_PUBKEY = bridge.pubkey_from_secret(BRIDGE_SECRET)
+SIGNERS = {
+    bridge.ROLE_HUMAN: {"secret": SECRET, "pubkey": PUBKEY},
+    bridge.ROLE_AGENT: {"secret": AGENT_SECRET, "pubkey": AGENT_PUBKEY},
+    bridge.ROLE_BRIDGE: {"secret": BRIDGE_SECRET, "pubkey": BRIDGE_PUBKEY},
+}
 CHANNEL = "11111111-2222-4333-8444-555555555555"
 WORKTREE_ROOT = "/home/skywalk/.hive/wt"
 
@@ -56,21 +65,28 @@ def write_card(hive_dir, tid="T-9001", state="ready", title="测试卡片", proj
 
 
 def make_config(tmp_path, hive_dir, with_key=True):
-    key_path = tmp_path / "test.key"
+    human_key = tmp_path / "human.key"
+    agent_key = tmp_path / "agent.key"
+    bridge_key = tmp_path / "bridge.key"
     if with_key:
-        key_path.write_text(SECRET + "\n", encoding="utf-8")
+        human_key.write_text(SECRET + "\n", encoding="utf-8")
+        agent_key.write_text(AGENT_SECRET + "\n", encoding="utf-8")
+        bridge_key.write_text(BRIDGE_SECRET + "\n", encoding="utf-8")
     return bridge.Config(
         repo_root=str(tmp_path / "repo"),
         hive_dir=str(hive_dir),
         project="hiveteam",
         state_dir=str(tmp_path / "state"),
         relay_url="http://127.0.0.1:9",
-        nsec_file=str(key_path) if with_key else "",
+        nsec_file=str(bridge_key) if with_key else "",
         buzz_bin="buzz",
         python_bin="python3",
         channel_uuid=CHANNEL,
         channel_map={},
         bridge_id="hive-buzz-bridge",
+        human_key_file=str(human_key) if with_key else "",
+        agent_key_file=str(agent_key) if with_key else "",
+        bridge_key_file=str(bridge_key) if with_key else "",
     )
 
 
@@ -79,6 +95,13 @@ def hive(tmp_path):
     hive_dir = tmp_path / "hive"
     write_card(hive_dir)
     return hive_dir
+
+
+def set_signer_env(monkeypatch, tmp_path):
+    for role, secret in (("human", SECRET), ("agent", AGENT_SECRET), ("bridge", BRIDGE_SECRET)):
+        path = tmp_path / ("%s.key" % role)
+        path.write_text(secret + "\n", encoding="utf-8")
+        monkeypatch.setenv("D6_%s_KEY_FILE" % role.upper(), str(path))
 
 
 # --------------------------------------------------------------------------
@@ -114,7 +137,7 @@ def test_unmapped_state_is_skipped(tmp_path, hive):
     cfg = make_config(tmp_path, hive)
     cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
     ledger = bridge.Ledger(cfg.ledger_path)
-    planned, skipped = bridge.plan(cfg, cards, {}, ledger, PUBKEY)
+    planned, skipped = bridge.plan(cfg, cards, {}, ledger, SIGNERS)
     assert all(item.tid != "T-9002" for item in planned)
     assert any(tid == "T-9002" and "not_mapped" in reason for tid, reason in skipped)
 
@@ -126,7 +149,7 @@ def test_created_event_matches_contract(tmp_path, hive):
     cfg = make_config(tmp_path, hive)
     cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
     ledger = bridge.Ledger(cfg.ledger_path)
-    planned, _ = bridge.plan(cfg, cards, {}, ledger, PUBKEY)
+    planned, _ = bridge.plan(cfg, cards, {}, ledger, SIGNERS)
     assert len(planned) == 1
     item = planned[0]
     assert item.event == "card.created"
@@ -156,7 +179,7 @@ def test_comment_carries_root_and_e_tag(tmp_path, hive):
     cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
 
     # 第一轮：created
-    planned, _ = bridge.plan(cfg, cards, {}, ledger, PUBKEY)
+    planned, _ = bridge.plan(cfg, cards, {}, ledger, SIGNERS)
     item = planned[0]
     ledger.mark_published(item.tid, item.event, item.revision, item.idem,
                           "a" * 64, item.created_at, item.template)
@@ -169,7 +192,7 @@ def test_comment_carries_root_and_e_tag(tmp_path, hive):
         "claimed_at": "2026-12-06T02:20:00+00:00",
         "agent": "lightharness-fb98",
     }}
-    planned, _ = bridge.plan(cfg, cards, leases, ledger, PUBKEY)
+    planned, _ = bridge.plan(cfg, cards, leases, ledger, SIGNERS)
     assert len(planned) == 1
     item = planned[0]
     assert item.event == "card.claimed"
@@ -187,12 +210,12 @@ def test_claimed_without_lease_is_skipped(tmp_path, hive):
     cfg = make_config(tmp_path, hive)
     ledger = bridge.Ledger(cfg.ledger_path)
     cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
-    planned, _ = bridge.plan(cfg, cards, {}, ledger, PUBKEY)
+    planned, _ = bridge.plan(cfg, cards, {}, ledger, SIGNERS)
     ledger.mark_published(planned[0].tid, planned[0].event, planned[0].revision,
                           planned[0].idem, "a" * 64, planned[0].created_at,
                           planned[0].template)
     cards["T-9001"].state = "running"
-    planned, skipped = bridge.plan(cfg, cards, {}, ledger, PUBKEY)
+    planned, skipped = bridge.plan(cfg, cards, {}, ledger, SIGNERS)
     assert planned == []
     assert any("lease_unknown" in reason for _, reason in skipped)
 
@@ -202,7 +225,7 @@ def test_landed_payload_from_result(tmp_path, hive):
     cfg = make_config(tmp_path, hive)
     ledger = bridge.Ledger(cfg.ledger_path)
     cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
-    planned, _ = bridge.plan(cfg, cards, {}, ledger, PUBKEY)
+    planned, _ = bridge.plan(cfg, cards, {}, ledger, SIGNERS)
     ledger.mark_published("T-9001", "card.created", 1, "T-9001:card.created:1",
                           "a" * 64, planned[0].created_at, planned[0].template)
 
@@ -211,7 +234,7 @@ def test_landed_payload_from_result(tmp_path, hive):
         "status": "done", "finished_at": "2026-12-06T06:43:57+08:00",
         "verify": [{"cmd": "python3 -m pytest -q bridge/tests", "code": 0}],
     }
-    planned, _ = bridge.plan(cfg, cards, {}, ledger, PUBKEY, result_loader=lambda tid: result)
+    planned, _ = bridge.plan(cfg, cards, {}, ledger, SIGNERS, result_loader=lambda tid: result)
     assert len(planned) == 1
     content = json.loads(planned[0].template["content"])
     assert content["event"] == "card.landed"
@@ -226,12 +249,12 @@ def test_blocked_payload_reason_and_detail(tmp_path, hive):
     cfg = make_config(tmp_path, hive)
     ledger = bridge.Ledger(cfg.ledger_path)
     cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
-    planned, _ = bridge.plan(cfg, cards, {}, ledger, PUBKEY)
+    planned, _ = bridge.plan(cfg, cards, {}, ledger, SIGNERS)
     ledger.mark_published("T-9001", "card.created", 1, "T-9001:card.created:1",
                           "a" * 64, planned[0].created_at, planned[0].template)
     result = {"task": "T-9001", "status": "failed", "exit_code": 1,
               "summary": "卡在 relay 鉴权：401"}
-    planned, _ = bridge.plan(cfg, cards, {}, ledger, PUBKEY, result_loader=lambda tid: result)
+    planned, _ = bridge.plan(cfg, cards, {}, ledger, SIGNERS, result_loader=lambda tid: result)
     content = json.loads(planned[0].template["content"])
     assert content["event"] == "card.blocked"
     assert content["card"]["reason_code"] == "other"
@@ -259,7 +282,7 @@ def test_claimed_payload_uses_status_lease(tmp_path, hive):
     cfg = make_config(tmp_path, hive)
     ledger = bridge.Ledger(cfg.ledger_path)
     cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
-    planned, _ = bridge.plan(cfg, cards, {}, ledger, PUBKEY)
+    planned, _ = bridge.plan(cfg, cards, {}, ledger, SIGNERS)
     ledger.mark_published("T-9001", "card.created", 1, "T-9001:card.created:1",
                           "a" * 64, planned[0].created_at, planned[0].template)
     cards["T-9001"].state = "running"
@@ -269,7 +292,7 @@ def test_claimed_payload_uses_status_lease(tmp_path, hive):
         "claimed_at": "2026-12-06T07:12:26+08:00",
         "claim_agent": "lightharness-fb98",
     }])
-    planned, _ = bridge.plan(cfg, cards, leases, ledger, PUBKEY)
+    planned, _ = bridge.plan(cfg, cards, leases, ledger, SIGNERS)
     assert [item.event for item in planned] == ["card.claimed"]
     content = json.loads(planned[0].template["content"])
     assert content["card"]["lease_id"] == "e" * 32
@@ -281,7 +304,7 @@ def test_ordering_root_first_when_state_already_running(tmp_path, hive):
     cfg = make_config(tmp_path, hive)
     ledger = bridge.Ledger(cfg.ledger_path)
     cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
-    planned, skipped = bridge.plan(cfg, cards, {"T-9001": {"lease_id": "b" * 32}}, ledger, PUBKEY)
+    planned, skipped = bridge.plan(cfg, cards, {"T-9001": {"lease_id": "b" * 32}}, ledger, SIGNERS)
     assert [item.event for item in planned] == ["card.created"]
     assert any("root_first" in reason for _, reason in skipped)
 
@@ -295,7 +318,7 @@ def test_incomplete_card_meta_is_skipped(tmp_path, hive):
     cfg = make_config(tmp_path, hive)
     cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
     ledger = bridge.Ledger(cfg.ledger_path)
-    planned, skipped = bridge.plan(cfg, cards, {}, ledger, PUBKEY)
+    planned, skipped = bridge.plan(cfg, cards, {}, ledger, SIGNERS)
     assert planned == []
     assert any("card_meta_incomplete" in reason for _, reason in skipped)
 
@@ -317,12 +340,13 @@ def test_rerun_publishes_nothing_new(tmp_path, hive, monkeypatch):
     published = []
 
     class FakePublisher:
-        def __init__(self, config):
+        def __init__(self, config, signers=None):
             self.pubkey = PUBKEY
+            self.signers = signers or SIGNERS
 
-        def publish(self, template):
+        def publish(self, template, role="bridge"):
             event_id = bridge.canonical_id(
-                PUBKEY, template["created_at"], template["kind"],
+                self.signers[role]["pubkey"], template["created_at"], template["kind"],
                 template["tags"], template["content"])
             published.append((template, event_id))
             return bridge.PublishResult(event_id=event_id, accepted=True, message="", rc=0)
@@ -332,12 +356,12 @@ def test_rerun_publishes_nothing_new(tmp_path, hive, monkeypatch):
     env = {
         "HIVE_DIR": str(hive), "PROJECT": "hiveteam",
         "BRIDGE_STATE_DIR": str(tmp_path / "state"),
-        "BUZZ_CHANNEL_UUID": CHANNEL, "BUZZ_NSEC_FILE": str(tmp_path / "test.key"),
+        "BUZZ_CHANNEL_UUID": CHANNEL,
         "BUZZ_RELAY_URL": "http://127.0.0.1:9",
     }
-    (tmp_path / "test.key").write_text(SECRET + "\n", encoding="utf-8")
     for key, value in env.items():
         monkeypatch.setenv(key, value)
+    set_signer_env(monkeypatch, tmp_path)
 
     assert bridge.run([]) == bridge.EXIT_OK
     assert len(published) == 1
@@ -356,10 +380,11 @@ def test_duplicate_response_counts_as_success(tmp_path, hive, monkeypatch):
     cfg = make_config(tmp_path, hive)
 
     class DupPublisher:
-        def __init__(self, config):
+        def __init__(self, config, signers=None):
             self.pubkey = PUBKEY
+            self.signers = signers or SIGNERS
 
-        def publish(self, template):
+        def publish(self, template, role="bridge"):
             return bridge.PublishResult(event_id="d" * 64, accepted=True,
                                         message="duplicate: already have this event", rc=0)
 
@@ -368,8 +393,7 @@ def test_duplicate_response_counts_as_success(tmp_path, hive, monkeypatch):
     monkeypatch.setenv("PROJECT", "hiveteam")
     monkeypatch.setenv("BRIDGE_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("BUZZ_CHANNEL_UUID", CHANNEL)
-    monkeypatch.setenv("BUZZ_NSEC_FILE", str(tmp_path / "test.key"))
-    (tmp_path / "test.key").write_text(SECRET + "\n", encoding="utf-8")
+    set_signer_env(monkeypatch, tmp_path)
 
     assert bridge.run([]) == bridge.EXIT_OK
     ledger = json.loads((tmp_path / "state" / "ledger.json").read_text(encoding="utf-8"))
@@ -378,10 +402,11 @@ def test_duplicate_response_counts_as_success(tmp_path, hive, monkeypatch):
 
 def test_relay_unreachable_exits_3_and_marks_failed(tmp_path, hive, monkeypatch):
     class DeadPublisher:
-        def __init__(self, config):
+        def __init__(self, config, signers=None):
             self.pubkey = PUBKEY
+            self.signers = signers or SIGNERS
 
-        def publish(self, template):
+        def publish(self, template, role="bridge"):
             raise bridge.RelayUnreachable("connect: connection refused")
 
     monkeypatch.setattr(bridge, "BuzzCliPublisher", DeadPublisher)
@@ -389,8 +414,7 @@ def test_relay_unreachable_exits_3_and_marks_failed(tmp_path, hive, monkeypatch)
     monkeypatch.setenv("PROJECT", "hiveteam")
     monkeypatch.setenv("BRIDGE_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("BUZZ_CHANNEL_UUID", CHANNEL)
-    monkeypatch.setenv("BUZZ_NSEC_FILE", str(tmp_path / "test.key"))
-    (tmp_path / "test.key").write_text(SECRET + "\n", encoding="utf-8")
+    set_signer_env(monkeypatch, tmp_path)
 
     assert bridge.run([]) == bridge.EXIT_RELAY
     ledger = json.loads((tmp_path / "state" / "ledger.json").read_text(encoding="utf-8"))
@@ -406,14 +430,13 @@ def test_secret_is_never_logged(tmp_path, hive, monkeypatch, capsys):
     monkeypatch.setenv("PROJECT", "hiveteam")
     monkeypatch.setenv("BRIDGE_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("BUZZ_CHANNEL_UUID", CHANNEL)
-    monkeypatch.setenv("BUZZ_NSEC_FILE", str(tmp_path / "test.key"))
-    (tmp_path / "test.key").write_text(SECRET + "\n", encoding="utf-8")
+    set_signer_env(monkeypatch, tmp_path)
 
     assert bridge.run(["--dry-run"]) == bridge.EXIT_OK
     captured = capsys.readouterr()
     assert SECRET not in captured.err
     assert SECRET not in captured.out
-    assert PUBKEY[:16] in captured.err
+    assert PUBKEY[:12] in captured.err
     assert not (tmp_path / "state" / "ledger.json").exists(), "dry-run 不应落账本"
 
 
@@ -421,10 +444,9 @@ def test_dry_run_prints_events_and_requires_no_channel(tmp_path, hive, monkeypat
     monkeypatch.setenv("HIVE_DIR", str(hive))
     monkeypatch.setenv("PROJECT", "hiveteam")
     monkeypatch.setenv("BRIDGE_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.setenv("BUZZ_NSEC_FILE", str(tmp_path / "test.key"))
+    set_signer_env(monkeypatch, tmp_path)
     monkeypatch.delenv("BUZZ_CHANNEL_UUID", raising=False)
     monkeypatch.delenv("BUZZ_CHANNEL_MAP", raising=False)
-    (tmp_path / "test.key").write_text(SECRET + "\n", encoding="utf-8")
 
     assert bridge.run(["--dry-run"]) == bridge.EXIT_OK
     lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
@@ -439,10 +461,9 @@ def test_publish_mode_requires_channel(tmp_path, hive, monkeypatch):
     monkeypatch.setenv("HIVE_DIR", str(hive))
     monkeypatch.setenv("PROJECT", "hiveteam")
     monkeypatch.setenv("BRIDGE_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.setenv("BUZZ_NSEC_FILE", str(tmp_path / "test.key"))
+    set_signer_env(monkeypatch, tmp_path)
     monkeypatch.delenv("BUZZ_CHANNEL_UUID", raising=False)
     monkeypatch.delenv("BUZZ_CHANNEL_MAP", raising=False)
-    (tmp_path / "test.key").write_text(SECRET + "\n", encoding="utf-8")
     assert bridge.run([]) == bridge.EXIT_CONFIG
 
 
@@ -458,3 +479,123 @@ def test_secret_formats(raw):
             bridge.secret_hex(raw)
     else:
         assert bridge.secret_hex(raw) == SECRET
+
+
+# --------------------------------------------------------------------------
+# D8 分签：created 人钥、claimed agent 钥、landed/blocked bridge 钥
+# --------------------------------------------------------------------------
+def test_created_is_signed_by_human_not_bridge(tmp_path, hive):
+    cfg = make_config(tmp_path, hive)
+    cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
+    ledger = bridge.Ledger(cfg.ledger_path)
+    planned, _ = bridge.plan(cfg, cards, {}, ledger, SIGNERS)
+
+    item = planned[0]
+    content = json.loads(item.template["content"])
+    assert item.signer_role == bridge.ROLE_HUMAN
+    assert content["actor"]["kind"] == "human"
+    assert content["actor"]["pubkey"] == PUBKEY
+    assert ["p", PUBKEY] in item.template["tags"]
+    assert item.event_id == bridge.canonical_id(
+        PUBKEY, item.created_at, 45001, item.template["tags"], item.template["content"])
+    assert BRIDGE_PUBKEY not in [t[1] for t in item.template["tags"] if t[0] == "p"]
+
+
+def test_claimed_is_signed_by_agent(tmp_path, hive):
+    cfg = make_config(tmp_path, hive)
+    cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
+    ledger = bridge.Ledger(cfg.ledger_path)
+    planned, _ = bridge.plan(cfg, cards, {}, ledger, SIGNERS)
+    ledger.mark_published("T-9001", "card.created", 1, "T-9001:card.created:1",
+                          "a" * 64, planned[0].created_at, planned[0].template)
+
+    cards["T-9001"].state = "running"
+    leases = {"T-9001": {
+        "lease_id": "b" * 32,
+        "lease_until": "2026-12-06T13:04:00+00:00",
+        "claimed_at": "2026-12-06T02:20:00+00:00",
+        "agent": "doubao-win",
+    }}
+    planned, _ = bridge.plan(cfg, cards, leases, ledger, SIGNERS)
+    item = planned[0]
+    content = json.loads(item.template["content"])
+    assert item.event == "card.claimed"
+    assert item.signer_role == bridge.ROLE_AGENT
+    assert content["actor"]["kind"] == "agent"
+    assert content["actor"]["pubkey"] == AGENT_PUBKEY
+    assert content["actor"]["id"] == "doubao-win"
+    assert ["p", AGENT_PUBKEY] in item.template["tags"]
+
+
+def test_landed_is_signed_by_bridge(tmp_path, hive):
+    write_card(hive, state="done", title="完成卡")
+    cfg = make_config(tmp_path, hive)
+    cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
+    ledger = bridge.Ledger(cfg.ledger_path)
+    planned, _ = bridge.plan(cfg, cards, {}, ledger, SIGNERS)
+    ledger.mark_published("T-9001", "card.created", 1, "T-9001:card.created:1",
+                          "a" * 64, planned[0].created_at, planned[0].template)
+    result = {"task": "T-9001", "branch": "task/T-9001", "head": "c" * 40,
+              "status": "done", "finished_at": "2026-12-06T06:43:57+08:00",
+              "verify": [{"cmd": "python3 -m pytest -q bridge/tests", "code": 0}]}
+    planned, _ = bridge.plan(cfg, cards, {}, ledger, SIGNERS,
+                             result_loader=lambda tid: result)
+    content = json.loads(planned[0].template["content"])
+    assert content["actor"]["kind"] == "bridge"
+    assert content["actor"]["pubkey"] == BRIDGE_PUBKEY
+
+
+def test_missing_agent_key_refuses_single_key_fallback(tmp_path, hive, monkeypatch):
+    monkeypatch.setenv("HIVE_DIR", str(hive))
+    monkeypatch.setenv("PROJECT", "hiveteam")
+    monkeypatch.setenv("BRIDGE_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("BUZZ_CHANNEL_UUID", CHANNEL)
+    for role in ("human", "bridge"):
+        path = tmp_path / ("%s.key" % role)
+        path.write_text((SECRET if role == "human" else BRIDGE_SECRET) + "\n", encoding="utf-8")
+        monkeypatch.setenv("D6_%s_KEY_FILE" % role.upper(), str(path))
+    monkeypatch.delenv("D6_AGENT_KEY_FILE", raising=False)
+    monkeypatch.delenv("D6_AGENT_KEY", raising=False)
+
+    assert bridge.run([]) == bridge.EXIT_CONFIG
+
+
+def test_publisher_switches_secret_by_role(tmp_path, hive, monkeypatch):
+    cfg = make_config(tmp_path, hive)
+    publisher = bridge.BuzzCliPublisher(cfg, SIGNERS)
+    seen = {}
+
+    class Done:
+        returncode = 0
+        stdout = '{"event_id":"%s","accepted":true}' % ("a" * 64)
+        stderr = ""
+
+    def fake_run(cmd, **kwargs):
+        seen["key"] = kwargs["env"]["BUZZ_PRIVATE_KEY"]
+        return Done()
+
+    monkeypatch.setattr(bridge.subprocess, "run", fake_run)
+    template = {"kind": 45003, "content": "{}", "tags": [], "created_at": 1}
+    publisher.publish(template, bridge.ROLE_AGENT)
+    assert seen["key"] == AGENT_SECRET
+    publisher.publish(template, bridge.ROLE_BRIDGE)
+    assert seen["key"] == BRIDGE_SECRET
+
+
+def test_generated_content_passes_d2_schema(tmp_path, hive):
+    import sys
+    from pathlib import Path
+
+    repo = Path(bridge.__file__).resolve().parents[1]
+    sys.path.insert(0, str(repo / "scripts"))
+    import validate_contract as vc
+
+    schema = json.loads((repo / "contracts" / "events.schema.json").read_text(encoding="utf-8"))
+    cfg = make_config(tmp_path, hive)
+    cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
+    ledger = bridge.Ledger(cfg.ledger_path)
+    planned, _ = bridge.plan(cfg, cards, {}, ledger, SIGNERS)
+    content = json.loads(planned[0].template["content"])
+
+    assert vc.validate(content, schema["$defs"]["content"], schema, "content") == []
+    assert content["actor"]["kind"] == "human"
