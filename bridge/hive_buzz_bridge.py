@@ -9,8 +9,10 @@
 
 - 只读 hive。不 take / 不 submit / 不写卡，只调用 hive 的只读子命令。
 - 只发事件。不建频道、不加成员、不处理审批（D8 起再做）。
-- 一个 bridge 服务密钥签发全部事件，`actor.kind="bridge"`；这是与契约 §4.2
-  “created 由人签、claimed 由 agent 签”的已知偏差，D3 只读骨架不冒充人类/agent。
+- D8 起按契约 §4.2 分签：`card.created`/`card.approved` 用人钥，
+  `card.claimed` 用 agent 钥，`card.landed`/`card.blocked` 用 bridge 钥；
+  三类密钥读取 D6 的 `D6_<ROLE>_KEY(_FILE)`，缺对应密钥直接报错（exit 2），
+  **绝不降级为单钥**。
 - 私钥只进子进程环境，不进日志、不进账本。
 
 退出码：0 = 正常（含“无新事件”）；2 = 配置错误；3 = relay 不可达；4 = 契约校验失败。
@@ -30,8 +32,22 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 CONTRACT_VERSION = "hive.v0"
+
+# D8 分签：事件类型 → 签名者角色（契约 v0 §4.2）
+ROLE_HUMAN = "human"
+ROLE_AGENT = "agent"
+ROLE_BRIDGE = "bridge"
+ROLES = (ROLE_HUMAN, ROLE_AGENT, ROLE_BRIDGE)
+ROLE_FOR_EVENT = {
+    "card.created": ROLE_HUMAN,
+    "card.approved": ROLE_HUMAN,
+    "card.claimed": ROLE_AGENT,
+    "card.landed": ROLE_BRIDGE,
+    "card.blocked": ROLE_BRIDGE,
+}
+
 
 PLACEHOLDER_CHANNEL = "00000000-0000-4000-8000-000000000000"
 
@@ -496,6 +512,11 @@ class Config:
     channel_uuid: str
     channel_map: dict
     bridge_id: str
+    human_key_file: str = ""
+    agent_key_file: str = ""
+    bridge_key_file: str = ""
+    human_id: str = "skywalk"
+    agent_id: str = ""
     hive_timeout: int = 90
     status_timeout: int = 150
     publish_timeout: int = 60
@@ -553,13 +574,74 @@ class Config:
             channel_uuid=_env("BUZZ_CHANNEL_UUID"),
             channel_map=channel_map,
             bridge_id=_env("BUZZ_BRIDGE_ID", "hive-buzz-bridge"),
+            human_key_file=_env("D6_HUMAN_KEY_FILE"),
+            agent_key_file=_env("D6_AGENT_KEY_FILE"),
+            # 兼容 D3：老的 BUZZ_NSEC_FILE 就是 bridge 服务钥
+            bridge_key_file=_env("D6_BRIDGE_KEY_FILE") or _env("BUZZ_NSEC_FILE"),
+            human_id=_env("D6_HUMAN_ID", "skywalk") or "skywalk",
+            agent_id=_env("D6_AGENT_ID"),
         )
         if not dry_run:
-            if not cfg.nsec_file or not os.path.isfile(cfg.nsec_file):
-                raise ValueError("缺 BUZZ_NSEC_FILE（或文件不存在）")
             if not cfg.channel_uuid and not cfg.channel_map:
                 raise ValueError("缺 BUZZ_CHANNEL_UUID / BUZZ_CHANNEL_MAP（真实投递必须有频道）")
         return cfg
+
+
+# --------------------------------------------------------------------------
+# D8 分签：三类密钥
+# --------------------------------------------------------------------------
+def placeholder_pubkey(role: str) -> str:
+    """dry-run 缺钥时的占位 pubkey（合法 hex64，绝不会被当成真身份发布）。"""
+    return hashlib.sha256(("dry-run:%s" % role).encode("utf-8")).hexdigest()
+
+
+def role_key_path(cfg: "Config", role: str) -> str:
+    return {
+        ROLE_HUMAN: cfg.human_key_file,
+        ROLE_AGENT: cfg.agent_key_file,
+        ROLE_BRIDGE: cfg.bridge_key_file,
+    }.get(role, "")
+
+
+def _secret_text(role: str, path: str) -> str:
+    inline = _env("D6_%s_KEY" % role.upper())
+    if inline:
+        return inline
+    if path and os.path.isfile(path):
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().strip()
+    return ""
+
+
+def load_signers(cfg: "Config", dry_run: bool = False) -> dict:
+    """返回 {role: {"secret":…, "pubkey":…}}；真实投递缺钥直接报错，不降级。"""
+    signers = {}
+    missing = []
+    for role in ROLES:
+        raw = _secret_text(role, role_key_path(cfg, role))
+        if raw:
+            secret = secret_hex(raw)
+            register_secret(secret)
+            register_secret(raw)
+            signers[role] = {"secret": secret, "pubkey": pubkey_from_secret(secret)}
+        elif dry_run:
+            signers[role] = {"secret": "", "pubkey": placeholder_pubkey(role)}
+        else:
+            missing.append(role)
+    if missing:
+        raise ValueError(
+            "缺 %s 密钥（D6_<ROLE>_KEY / D6_<ROLE>_KEY_FILE；bridge 也接受 BUZZ_NSEC_FILE）；"
+            "D8 分签不允许降级为单钥" % "/".join(missing))
+    return signers
+
+
+def actor_id_for(role: str, cfg: "Config", card: "Card", lease: dict) -> str:
+    if role == ROLE_HUMAN:
+        return cfg.human_id or "skywalk"
+    if role == ROLE_AGENT:
+        return str((lease or {}).get("agent") or (lease or {}).get("owner")
+                   or card.owner or cfg.agent_id or "agent")
+    return cfg.bridge_id
 
 
 # --------------------------------------------------------------------------
@@ -651,6 +733,7 @@ class PlanItem:
     created_at: int
     template: dict
     event_id: str
+    signer_role: str = ROLE_BRIDGE
 
 
 def normalize_paths(paths) -> list:
@@ -662,7 +745,7 @@ def normalize_paths(paths) -> list:
     return out
 
 
-def plan(cfg: Config, cards: dict, leases: dict, ledger: Ledger, pubkey: str,
+def plan(cfg: Config, cards: dict, leases: dict, ledger: Ledger, signers: dict,
          result_loader=None, worktree_root="/home/skywalk/.hive/wt"):
     planned, skipped = [], []
     for tid in sorted(cards):
@@ -730,6 +813,11 @@ def plan(cfg: Config, cards: dict, leases: dict, ledger: Ledger, pubkey: str,
         occurred = occurred_epoch_for(event, card, lease, result or {}, entry["first_seen"])
         occurred = max(int(occurred), 1)
         idem = "%s:%s:%d" % (tid, event, revision)
+        role = ROLE_FOR_EVENT[event]
+        signer = signers.get(role)
+        if not signer:
+            raise ValueError("缺 %s 密钥，无法签 %s（%s）" % (role, event, tid))
+        signer_pubkey = signer["pubkey"]
         content = {
             "v": 0,
             "event": event,
@@ -740,7 +828,9 @@ def plan(cfg: Config, cards: dict, leases: dict, ledger: Ledger, pubkey: str,
             "occurred_at": time_string(occurred),
             "channel": "task-%s" % tid,
             "state": EVENT_STATE[event],
-            "actor": {"kind": "bridge", "id": cfg.bridge_id[:64], "pubkey": pubkey},
+            "actor": {"kind": role,
+                      "id": actor_id_for(role, cfg, card, lease)[:64],
+                      "pubkey": signer_pubkey},
             "card": payload,
         }
         content_text = json.dumps(content, ensure_ascii=False, separators=(",", ":"))
@@ -749,7 +839,7 @@ def plan(cfg: Config, cards: dict, leases: dict, ledger: Ledger, pubkey: str,
             ["h", channel],
             ["t", "hive.card." + event.split(".", 1)[1]],
             ["t", CONTRACT_VERSION],
-            ["p", pubkey],
+            ["p", signer_pubkey],
         ]
         if event != "card.created":
             tags.append(["e", root_id, "", "root"])
@@ -758,7 +848,8 @@ def plan(cfg: Config, cards: dict, leases: dict, ledger: Ledger, pubkey: str,
         planned.append(PlanItem(
             tid=tid, event=event, revision=revision, idem=idem, created_at=occurred,
             template=template,
-            event_id=canonical_id(pubkey, occurred, EVENT_KIND[event], tags, content_text),
+            event_id=canonical_id(signer_pubkey, occurred, EVENT_KIND[event], tags, content_text),
+            signer_role=role,
         ))
     # 同 tid 串行：本轮有 created 就不发该卡后续事件（契约 §5 顺序约束）
     root_new = {item.tid for item in planned if item.event == "card.created"}
@@ -795,18 +886,19 @@ class PublishResult:
 
 
 class BuzzCliPublisher:
-    def __init__(self, cfg: Config):
+    def __init__(self, cfg: Config, signers: dict | None = None):
         self.cfg = cfg
-        with open(cfg.nsec_file, encoding="utf-8") as fh:
-            raw = fh.read().strip()
-        self._secret = secret_hex(raw)
-        register_secret(self._secret)
-        register_secret(raw)
-        self.pubkey = pubkey_from_secret(self._secret)
+        self.signers = signers or load_signers(cfg)
+        # 兼容旧调用方：默认展示 bridge 身份
+        self.pubkey = self.signers[ROLE_BRIDGE]["pubkey"]
 
-    def publish(self, template: dict) -> PublishResult:
+    def publish(self, template: dict, role: str = ROLE_BRIDGE) -> PublishResult:
+        signer = self.signers.get(role) or {}
+        secret = signer.get("secret") or ""
+        if not secret:
+            raise PublishError("缺 %s 私钥，拒绝发布（不降级）" % role)
         env = os.environ.copy()
-        env["BUZZ_PRIVATE_KEY"] = self._secret
+        env["BUZZ_PRIVATE_KEY"] = secret
         env["BUZZ_RELAY_URL"] = self.cfg.relay_url
         cmd = [self.cfg.buzz_bin, "raw", "publish", "--event-json",
                json.dumps(template, ensure_ascii=False, separators=(",", ":"))]
@@ -840,25 +932,12 @@ class BuzzCliPublisher:
 class NullPublisher:
     """dry-run 用：不发，只给 pubkey（dry-run 允许没有密钥）。"""
 
-    def __init__(self, pubkey: str):
+    def __init__(self, pubkey: str, signers: dict | None = None):
         self.pubkey = pubkey
+        self.signers = signers or {}
 
-    def publish(self, template: dict):  # pragma: no cover - 正常不会走到
+    def publish(self, template: dict, role: str = ROLE_BRIDGE):  # pragma: no cover
         raise PublishError("dry-run 不发布")
-
-
-def dry_run_pubkey(cfg: Config) -> str:
-    if cfg.nsec_file and os.path.isfile(cfg.nsec_file):
-        try:
-            with open(cfg.nsec_file, encoding="utf-8") as fh:
-                raw = fh.read().strip()
-            secret = secret_hex(raw)
-            register_secret(secret)
-            register_secret(raw)
-            return pubkey_from_secret(secret)
-        except (OSError, ValueError) as exc:
-            log("dry-run 读私钥失败（用占位 pubkey）：%s" % exc)
-    return "0" * 64
 
 
 # --------------------------------------------------------------------------
@@ -904,10 +983,18 @@ def run(argv=None) -> int:
         log("配置错误：%s" % exc)
         return EXIT_CONFIG
 
-    publisher = NullPublisher(dry_run_pubkey(cfg)) if args.dry_run else BuzzCliPublisher(cfg)
-    pubkey = publisher.pubkey
-    log("bridge %s 启动：project=%s relay=%s signer=%s%s" % (
-        VERSION, cfg.project, cfg.relay_url, pubkey[:16], "（dry-run）" if args.dry_run else ""))
+    try:
+        signers = load_signers(cfg, dry_run=args.dry_run)
+    except ValueError as exc:
+        log("配置错误：%s" % exc)
+        return EXIT_CONFIG
+
+    publisher = (NullPublisher(signers[ROLE_BRIDGE]["pubkey"], signers)
+                 if args.dry_run else BuzzCliPublisher(cfg, signers))
+    log("bridge %s 启动：project=%s relay=%s signers=%s%s" % (
+        VERSION, cfg.project, cfg.relay_url,
+        ",".join("%s:%s" % (role, signers[role]["pubkey"][:12]) for role in ROLES),
+        "（dry-run）" if args.dry_run else ""))
 
     try:
         ledger = Ledger(cfg.ledger_path)
@@ -921,7 +1008,7 @@ def run(argv=None) -> int:
     worktree_root = _env("HIVE_WORKTREE_ROOT", "/home/skywalk/.hive/wt")
 
     planned, skipped = plan(
-        cfg, cards, leases, ledger, pubkey,
+        cfg, cards, leases, ledger, signers,
         result_loader=lambda tid: load_result(cfg, tid),
         worktree_root=worktree_root,
     )
@@ -955,7 +1042,7 @@ def run(argv=None) -> int:
     published = duplicates = 0
     for item in planned:
         try:
-            result = publisher.publish(item.template)
+            result = publisher.publish(item.template, item.signer_role)
         except RelayUnreachable as exc:
             log("发布失败（relay）：%s" % exc)
             ledger.mark_failed(item.tid, item.event, item.revision, item.idem, str(exc))
