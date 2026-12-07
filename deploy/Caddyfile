@@ -1,39 +1,75 @@
-# D5 TLS 反代：quye.com -> Buzz relay
+# 蜂巢公开栈 · Caddy 站点配置（D5 TLS 反代 + P3 看板挂载）
 #
-# 部署位置：比赛 ECS（Linux，quye.com A 记录指向该机公网 IP）。
+# 部署位置：比赛 ECS（Linux，hiveteam.quye.com 的 A 记录指向该机公网 IP）。
 # Caddy 自动向 Let's Encrypt 申请/续期证书，监听 80（HTTP-01 challenge + 301 跳转）
 # 与 443（TLS 终结点）。对外只暴露这两个端口；relay 的 8443/3000 不再映射公网。
+#
+# 路由表（自上而下，先匹配先赢）：
+#   /dashboard*   → 看板静态页（容器内 /srv/dashboard，来自仓库 web/）
+#   /api/*        → 看板只读 API（默认 dashboard-api:8099，T-0676 产出；未起时 502）
+#   其它全部      → relay:3000（Buzz Web / WS / SSE / /_liveness / NIP-11）
 #
 # 说明：
 # - 上游是 compose.yml 中的 relay 容器（同一 buzz-net 网络），容器名 relay:3000。
 # - WS（NIP-01 REQ/EVENT/CLOSE）走 HTTP/1.1 Upgrade，Caddy reverse_proxy 原生
-#   透传 Upgrade/Connection；这里显式 header_up 只为审计留痕，Host 保持 quye.com
+#   透传 Upgrade/Connection；这里显式 header_up 只为审计留痕，Host 保持域名
 #   以满足 NIP-98（签名 u 必须等于最终 URL，反代不得改写）。
 # - SSE 用 flush_interval -1 关闭缓冲；encode 对 text/event-stream 天然不缓冲
 #   （见 Caddy encode 文档），不会滞留事件。
+# - 看板与 relay **同域**：浏览器不必跨域，CORS 预检不参与，也不占第二个域名。
+
+{
+	# ACME 账户邮箱：由 deploy/golive.sh --email 经 compose.tls.yml 注入。
+	# 缺省值只保证「手工直接跑 caddy」时文件能过解析；真实部署必须由脚本给值。
+	email {$ACME_EMAIL:admin@example.invalid}
+}
 
 {$BUZZ_DOMAIN} {
 	# encode 只压常规 HTTP；SSE/WS 流不被缓冲。
 	encode zstd gzip
 
-	# 所有路径（含 /_liveness、WS 订阅、SSE、Web 静态资源）统一反代到 relay。
+	# ---- P3 看板静态页：/dashboard 与 /dashboard/ 都落到 dashboard.html ----
+	handle /dashboard* {
+		root * /srv/dashboard
+		# 先找同名文件，再试 .html 后缀，最后回落到单页入口。
+		try_files {path} {path}.html {path}/index.html /dashboard.html
+		file_server
+	}
+
+	# ---- P3 看板只读 API（/api/summary、/api/stream、/api/card/<tid>）----
+	handle /api/* {
+		reverse_proxy {$DASHBOARD_API_UPSTREAM:dashboard-api:8099} {
+			header_up Host {http.request.host}
+			header_up X-Forwarded-Proto {http.request.scheme}
+			# SSE 增量必须即时下发；拨号超时给短一点，别让看板页卡住。
+			flush_interval -1
+			transport http {
+				dial_timeout 3s
+			}
+		}
+	}
+
+	# ---- 其余全部路径反代到 relay ----
+	# 含 /_liveness、WS 订阅、SSE、NIP-11（Accept: application/nostr+json）、Web 静态资源。
 	# relay 自身提供 Buzz Web 端（BUZZ_WEB_DIR=/srv/buzz/web）与 /_liveness。
-	reverse_proxy relay:3000 {
-		# 保留 Host 供 NIP-98 / NIP-42 校验；反代不得改写成 relay:3000。
-		header_up Host {http.request.host}
-		header_up X-Forwarded-Host {http.request.host}
-		header_up X-Forwarded-Proto {http.request.scheme}
+	handle {
+		reverse_proxy relay:3000 {
+			# 保留 Host 供 NIP-98 / NIP-42 校验；反代不得改写成 relay:3000。
+			header_up Host {http.request.host}
+			header_up X-Forwarded-Host {http.request.host}
+			header_up X-Forwarded-Proto {http.request.scheme}
 
-		# WS Upgrade 透传（Caddy 默认已处理，显式声明便于审计）。
-		header_up Upgrade {http.request.header.Upgrade}
-		header_up Connection {http.request.header.Connection}
+			# WS Upgrade 透传（Caddy 默认已处理，显式声明便于审计）。
+			header_up Upgrade {http.request.header.Upgrade}
+			header_up Connection {http.request.header.Connection}
 
-		# SSE / 流式响应不缓冲；由 relay 自己控制 flush。
-		flush_interval -1
+			# SSE / 流式响应不缓冲；由 relay 自己控制 flush。
+			flush_interval -1
 
-		# 上游健康检查：relay 的 /_liveness 返回 200。
-		health_uri /_liveness
-		health_interval 10s
-		health_timeout 3s
+			# 上游健康检查：relay 的 /_liveness 返回 200。
+			health_uri /_liveness
+			health_interval 10s
+			health_timeout 3s
+		}
 	}
 }
