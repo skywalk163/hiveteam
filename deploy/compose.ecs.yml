@@ -1,0 +1,53 @@
+# D4/D5 ECS 落地覆盖层：把 Postgres 纳入 compose，并改用新版 PG。
+#
+# 为什么需要这一层（2026-12-07 ECS 实测）：
+#   D4 原设计把 Postgres 留在宿主机（fb98 用 ~/buzz/pgdata + :55432）。搬到
+#   Ubuntu 20.04 ECS 上时，apt 默认装的是 PostgreSQL 12；relay 的迁移 9
+#   (`events` 已是分区表) 在 PG 12 上直接失败：
+#       Database migration failed: ... "events" is a partitioned table at line 244
+#   换容器内 postgres:16 后迁移 1..N 全部通过。故 ECS 上用本层把 PG 收进 compose，
+#   版本与镜像同代、可复现，也不再污染宿主机。
+#
+# 用法（ECS 上）：
+#   docker compose -f deploy/compose.yml -f deploy/compose.ecs.yml up -d
+#   叠加 TLS 时再加一层：
+#   docker compose -f deploy/compose.yml -f deploy/compose.ecs.yml \
+#                  -f deploy/compose.tls.yml up -d
+#
+# 注意：
+# - 使用本层后，.env 的 POSTGRES_HOST/PORT 不再生效（DATABASE_URL 在此覆盖为
+#   postgres:5432 走 compose 内网）；宿主机 PG 可以不留。
+# - relay 期望的 pgcrypto / uuid-ossp 扩展由 buzz 用户自建；postgres:16 官方镜像
+#   默认给 POSTGRES_USER 超级用户权限，够用。
+
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
+    platform: linux/amd64
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-buzz}
+      POSTGRES_USER: ${POSTGRES_USER:-buzz}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - buzz-pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-buzz} -d ${POSTGRES_DB:-buzz}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    networks:
+      - buzz-net
+
+  relay:
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # 覆盖 compose.yml 里指向宿主的 DATABASE_URL。
+      DATABASE_URL: postgres://${POSTGRES_USER:-buzz}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-buzz}
+
+volumes:
+  buzz-pg-data:
+    labels:
+      com.buzz.volume: postgres

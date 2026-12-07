@@ -13,7 +13,7 @@
 #   relay       ghcr.nju.edu.cn/block/buzz:0.3.0   HTTP 3000 / health 8080 / metrics 9102
 #   redis       redis:7-alpine                     AOF 落 buzz-redis-data
 #   minio       pgsty/silo:<pin>                   S3 落 buzz-minio-data
-#   minio-init  pgsty/mc:<pin>                     建桶后退出（restart: "no"）
+#   minio-init  pgsty/silo:<pin>（内含 mc）        建桶后退出（restart: "no"）
 #
 # 说明：Postgres 不在 compose 内（fb98 基线用宿主机本地 Postgres :55432）。
 # relay 的 DATABASE_URL 由 .env 的 POSTGRES_HOST/PORT 指向；ECS 上可用同机
@@ -115,7 +115,11 @@ services:
       - buzz-net
 
   minio-init:
-    image: pgsty/mc:RELEASE.2026-09-16T00-00-00Z@sha256:cfc83108c3abb371f8fb84d99c1fdc88f8c237e022409b0081fb7c0a3be634dd
+    # 用 silo 镜像自带的 mc（/usr/bin/mc）代替独立的 pgsty/mc 镜像：
+    # pgsty/mc 在 Docker Hub / DaoCloud 镜像站都拉不到（Daocloud 明确回
+    # "this image is not in the allowlist"），而 silo 同 tag 同仓库、内含 mc，
+    # 已实测可直接 mc alias set / mb / anonymous set（2026-12-07 ECS 现场）。
+    image: ${MINIO_IMAGE:-pgsty/silo:RELEASE.2026-09-16T00-00-00Z}
     platform: linux/amd64
     depends_on:
       minio:

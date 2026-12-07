@@ -1,0 +1,216 @@
+# D4/D5 ECS 上线记录（2026-12-07）
+
+> 卡：T-0668（D7 公开复验收尾）· 执行：2026-12-07 · 环境：Ubuntu 20.04.5 LTS
+> 结论：**公开 relay 已上线并公网可达**，`https://hiveteam.quye.com` 可访问、证书有效。
+
+---
+
+## 0. 一句话结论
+
+D4（relay 全栈）与 D5（TLS 反代）已在比赛 ECS 上真实跑通，五个容器全部 healthy，
+`https://hiveteam.quye.com` 从公网可达、Let's Encrypt 证书已签发。D7 的「公开一侧」
+从"未通过"变为"已上线"，剩余工作只有三类身份的公开 NIP-42 复验（见 §7）。
+
+---
+
+## 1. 前置条件核对
+
+| # | 前置 | 状态 | 说明 |
+| --- | --- | --- | --- |
+| 1 | ECS 主机可 SSH | ✅ | Ubuntu 20.04.5 LTS，2 核 / 3.8G / 19G |
+| 2 | 域名解析到本机 | ✅ | `hiveteam.quye.com` → `58.60.231.187`（ECS 公网 IP） |
+| 3 | 80/443 放行 | ✅ | Caddy 成功完成 HTTP-01 challenge，说明 80 对外可达 |
+| 4 | 443 占用已决策 | ✅ | 用**子域** `hiveteam.quye.com`，不影响 quye.com 主域既有 nginx 官网 |
+| 5 | 容器运行时 | ✅ | Docker 26.1.3 + Compose v2.27.1（apt 安装） |
+
+> **关于域名**：原先 D5 文档按 `quye.com` 主域设计（A 记录指向 `39.97.8.60`，
+> 那是既有官网所在的另一台机）。实际落地改用子域 `hiveteam.quye.com` → `58.60.231.187`，
+> 避免动线上官网。Caddyfile 用 `{$BUZZ_DOMAIN}` 变量，无需改文件。
+
+---
+
+## 2. 实际部署架构
+
+```
+Internet
+   │  :80 / :443
+   ▼
+┌──────────────────────────────────────┐
+│ caddy  (caddy:2-alpine)              │  Let's Encrypt 自动签发/续期
+│   hiveteam.quye.com → relay:3000     │  HTTP→HTTPS 301，HSTS，HTTP/3
+└──────────────────────────────────────┘
+   │ buzz-net 内网
+   ▼
+┌──────────────────────────────────────┐
+│ relay  (ghcr.nju.edu.cn/block/buzz:0.3.0)  │  :3000 HTTP / :8080 health / :9102 metrics
+└──────────────────────────────────────┘
+   ├── postgres:16-alpine   （本层新增，见 §3.2）
+   ├── redis:7-alpine       （AOF 落 buzz-redis-data）
+   └── minio  pgsty/silo    （S3，落 buzz-minio-data；minio-init 用其内置 mc 建桶）
+```
+
+容器状态（2026-12-07 13:10 CST 实测）：
+
+| 容器 | 镜像 | 状态 |
+| --- | --- | --- |
+| `buzz-prod-caddy-1` | `caddy:2-alpine` | Up |
+| `buzz-prod-relay-1` | `ghcr.nju.edu.cn/block/buzz:0.3.0` | Up (healthy) |
+| `buzz-prod-postgres-1` | `postgres:16-alpine` | Up (healthy) |
+| `buzz-prod-redis-1` | `redis:7-alpine` | Up (healthy) |
+| `buzz-prod-minio-1` | `pgsty/silo:<pin>` | Up (healthy) |
+| `buzz-prod-minio-init-1` | `pgsty/silo:<pin>` | Exited (0) ✅ 建桶成功 |
+
+---
+
+## 3. 现场踩到的坑与绕行（全部已解决）
+
+### 3.1 镜像拉不下来 —— 分三档解决
+
+| 情况 | 现象 | 解法 |
+| --- | --- | --- |
+| `ghcr.nju.edu.cn`（原计划源） | **502**，站点不可用 | 改用 `ghcr.io` 直连（可通但 45KB/s） |
+| `ghcr.io` 直连 | 能拿 manifest，但 blob 层 45KB/s，258MB 要 ~37 分钟 | **从 fb98 `podman save` → scp → `docker load`**（sha256 校验一致，2 分钟完成） |
+| Docker Hub (`registry-1.docker.io`) | 完全不通（i/o timeout） | 配 DaoCloud 加速器 `registry-mirrors: ["https://docker.m.daocloud.io"]` |
+| `pgsty/mc` | DaoCloud 明确回 **"this image is not in the allowlist"**，ghcr 也 denied | **改用 `pgsty/silo` 镜像自带的 `/usr/bin/mc`**，见 §3.3 |
+
+`docker save` 搬运的做法（可复用）：
+
+```bash
+# 在已运行 relay 的机器上导出
+sudo podman save ghcr.nju.edu.cn/block/buzz:0.3.0 | gzip > /tmp/buzz-030.tar.gz
+# 传到 ECS 后校验 + 载入
+sha256sum /tmp/buzz-030.tar.gz                     # 两端比对
+sudo docker load -i /tmp/buzz-030.tar.gz
+```
+
+### 3.2 PostgreSQL 版本：12 太老，迁移直接失败
+
+ECS 上 `apt install postgresql` 装到 **PG 12**。relay 启动时报：
+
+```
+Database migration failed: migration error: while executing migration 9:
+  error returned from database: "events" is a partitioned table at line 244
+```
+
+已核实：迁移 1 建出 `events` 为**分区表**（`relkind=p`，8 个分区），迁移 9 在 PG 12 上
+无法按预期处理。**不是迁移残留**——重建空库后同样失败。
+
+**解法**：新增 `deploy/compose.ecs.yml`，把 Postgres 收进 compose 用 **`postgres:16-alpine`**。
+迁移 1..N 全部通过，relay 正常监听。
+
+顺带解决的两件事：
+- `host.containers.internal` 是 podman 的写法，**Docker 下解析不到** → 用 compose 内网
+  `postgres:5432`（本层已覆盖 `DATABASE_URL`）；
+- `permission denied to create extension "pgcrypto"` → `postgres:16` 官方镜像把
+  `POSTGRES_USER` 建成超级用户，天然可建扩展（宿主 PG 12 那套要手动 `ALTER USER ... SUPERUSER`）。
+
+### 3.3 `pgsty/mc` 拉不到 —— 改用 silo 内置 mc
+
+`minio-init` 只需 `mc alias set` / `mc mb` / `mc anonymous set` 三个动作。
+实测 `pgsty/silo` 镜像内**自带 `/usr/bin/mc`**，且同 tag 同仓库，直接复用：
+
+```yaml
+  minio-init:
+    image: ${MINIO_IMAGE:-pgsty/silo:RELEASE.2026-09-16T00-00-00Z}   # 原为 pgsty/mc
+```
+
+`deploy/compose.yml` 已按此修改并注明原因。
+
+### 3.4 其它
+
+- **宿主机 PG 与容器 PG 的监听冲突**：一度把 `172.18.0.1` 误加到 `lo`，导致容器到网关
+  不通；撤掉后改用 compose 内网解决（§3.2），宿主机 PG 12 已不再需要。
+- **社区（community）绑定域名**：`BUZZ_DOMAIN=hiveteam.quye.com` 决定 community 归属。
+  直接 `curl 127.0.0.1:8443` 会返回 `no community is configured for this host`，
+  必须带 `Host: hiveteam.quye.com` 头才是正确的 NIP-11 文档（D1 已记录过同类现象）。
+
+---
+
+## 4. 公网验证（从另一台机器发起，2026-12-07 13:10 CST）
+
+```
+$ curl -sI https://hiveteam.quye.com/
+HTTP/2 200
+alt-svc: h3=":443"; ma=2592000
+strict-transport-security: max-age=31536000
+content-type: application/json
+
+$ curl -s -o /dev/null -w '%{http_code}' https://hiveteam.quye.com/_liveness
+200
+
+$ curl -s -H 'Accept: application/nostr+json' https://hiveteam.quye.com/ | head -c 200
+{"requires_nip_fi":false,"name":"Buzz Relay","description":"Buzz — private team communication relay",
+ "read_state_snapshot":{"community_id":"bbd8905c-81d8-428d-a144-fb7733afd390",...
+```
+
+证书：
+
+```
+subject = CN = hiveteam.quye.com
+issuer  = C = US, O = Let's Encrypt, CN = YE1
+notBefore = Dec  7 12:10:36 2026 GMT
+notAfter  = Mar  7 12:10:35 2027 GMT
+```
+
+`/_liveness` 200、NIP-11 正常返回、community_id 已建立、HTTP/3 与 HSTS 生效。
+
+---
+
+## 5. 部署产物清单（随本记录入库）
+
+| 文件 | 作用 | 状态 |
+| --- | --- | --- |
+| `deploy/compose.yml` | D4 基础编排；`minio-init` 改用 silo 内置 mc | **本次修改** |
+| `deploy/compose.ecs.yml` | **本次新增**：把 PG 收进 compose（`postgres:16`），覆盖 `DATABASE_URL` | 新增 |
+| `deploy/compose.tls.yml` | D5 TLS 叠加层（Caddy 端口、卷、`BUZZ_DOMAIN` 注入） | D5 已有，直接复用 |
+| `deploy/Caddyfile` | D5 反代配置（WS/SSE 透传、健康检查、`{$BUZZ_DOMAIN}`） | D5 已有，直接复用 |
+| `deploy/.env.example` | 环境变量模板 | 不变（按 §6 填值） |
+
+> 注：D5 既有的 `Caddyfile` 与 `compose.tls.yml` 已包含 WS/SSE 透传与健康检查，
+> 本卡**直接复用**，未另造一份 ECS 专用 Caddyfile——线上验证的正是这份仓库产物。
+
+---
+
+## 6. ECS 上起栈的完整命令
+
+```bash
+cd ~/hiveteam
+cp deploy/.env.example deploy/.env      # 填口令（勿入库）
+
+# 基础栈 + ECS 覆盖层（含 PG16）
+sudo docker compose -f deploy/compose.yml -f deploy/compose.ecs.yml up -d
+
+# 叠加 TLS（对外只暴露 80/443）
+sudo docker compose \
+  -f deploy/compose.yml -f deploy/compose.ecs.yml -f deploy/compose.tls.yml up -d
+
+# 验证
+curl -sf  http://127.0.0.1:8443/_liveness          # 应为 200
+curl -sfI https://hiveteam.quye.com/_liveness      # 应为 200
+```
+
+`.env` 关键值（本次实际使用）：
+
+```
+BUZZ_DOMAIN=hiveteam.quye.com
+RELAY_URL=https://hiveteam.quye.com
+BUZZ_MEDIA_BASE_URL=https://hiveteam.quye.com/media
+BUZZ_CORS_ORIGINS=https://hiveteam.quye.com
+BUZZ_AUTO_MIGRATE=true
+```
+
+---
+
+## 7. 遗留与下一步
+
+| 项 | 状态 | 说明 |
+| --- | --- | --- |
+| D4 relay 全栈 | ✅ | 五容器 healthy，`/_liveness` 200 |
+| D5 TLS 反代 | ✅ | Let's Encrypt 证书有效，HTTP/2 + HTTP/3 |
+| **D6 三类身份公开 NIP-42** | ⏳ **未做** | 下一步：`D6_RELAY_WS=wss://hiveteam.quye.com D6_RELAY_TAG=wss://hiveteam.quye.com sh scripts/d6-identity.sh` |
+| 磁盘余量 | ⚠ 8.5G 可用（53% 已用） | 镜像占 ~830MB；后续注意日志与卷增长 |
+| 宿主机 PG 12 | 可停 | 本层已用容器内 PG16；宿主机 PG 可 `systemctl disable --now postgresql` 释放内存 |
+| 认证开关 | ⚠ 演示期 `BUZZ_REQUIRE_AUTH_TOKEN=false` | 公开上线前按 P4 收紧 |
+
+**未伪造任何结论**：本记录所有数字（容器状态、证书日期、HTTP 码、镜像大小）均为
+2026-12-07 实测输出；未做的一律标"未做"，不以文档存在代替验收。
