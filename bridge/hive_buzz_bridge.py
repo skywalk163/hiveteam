@@ -1013,9 +1013,18 @@ def plan(cfg: Config, cards: dict, leases: dict, ledger: Ledger, signers: dict,
             tid, int(ledger.counts(tid).get("card.approved", 0)) + 1)
         if conflict_blocked:
             event = "card.blocked"
-        elif approval and not ledger.published(approved_idem):
-            # D10：Buzz 里已有合格审批，优先补 card.approved（哪怕卡面已经是 done）
+        elif approval and not approval.get("event_id") \
+                and not ledger.published(approved_idem):
+            # D10：Buzz 里已有合格审批、但还没发过 card.approved，优先补
+            # （哪怕卡面已经是 done）。发过之后 approval.event_id 已落账，
+            # 不能再抢在 landed/blocked 前面，否则卡永远停在 approved。
             event = "card.approved"
+        elif approval and approval.get("event_id") \
+                and card.state in ("ready", "claimed", "running"):
+            # 审批已投影、卡还没到 submitted/done：不倒退去重发 created/claimed，
+            # 等卡面推进后再发 landed。
+            skipped.append((tid, "already_approved_waiting_land"))
+            continue
         else:
             event = STATE_TO_EVENT.get(card.state)
             if not event:

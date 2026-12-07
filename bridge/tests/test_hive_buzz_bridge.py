@@ -724,7 +724,8 @@ def test_channel_failure_exits_3(tmp_path, hive, monkeypatch):
 # D10 审批回写闭环
 # --------------------------------------------------------------------------
 ROOT_ID = "a" * 64
-RESULT = {"head": "b" * 40, "verify": [{"cmd": "python3 -m pytest -q", "code": 0}]}
+RESULT = {"branch": "task/T-9001", "head": "b" * 40,
+          "verify": [{"cmd": "python3 -m pytest -q", "code": 0}]}
 
 
 def seed_created(ledger, tid="T-9001", channel=CHANNEL, root=ROOT_ID):
@@ -1561,3 +1562,48 @@ def test_audit_mirror_reads_legacy_ledger_without_template(tmp_path):
     content = log[0]["content"]
     assert content["card"]["mirror_of"] == "9" * 64
     assert content["card"]["source_channel"] == "task-T-9001"
+
+
+def test_approved_event_does_not_block_landed(tmp_path, hive):
+    """D14 串测发现的缺口：approved 发过之后必须继续投影 landed。"""
+    cfg = make_config(tmp_path, hive)
+    write_card(hive, state="done", title="已批准待合入")
+    ledger = bridge.Ledger(cfg.ledger_path)
+    seed_created(ledger)
+    ledger.set_approval("T-9001", "reaction:👍", "skywalk", PUBKEY, 1700000010)
+    ledger.mark_published("T-9001", "card.approved", 1, "T-9001:card.approved:1",
+                          "d" * 64, 1700000010,
+                          {"tags": [["h", CHANNEL]], "content": "{}"})
+    ledger.mark_approved("T-9001", "d" * 64, "b" * 40,
+                         [{"cmd": "pytest", "rc": 0}])
+    cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
+
+    planned, skipped = bridge.plan(cfg, cards, {}, ledger, SIGNERS,
+                                   result_loader=lambda tid: RESULT)
+
+    assert [item.event for item in planned] == ["card.landed"], skipped
+
+
+def test_d14_full_chain_four_events_mirrored_in_order(tmp_path):
+    """D14 串测的离线部分：created/claimed/approved/landed 四类事件按序镜像。"""
+    cfg = channel_cfg(tmp_path)
+    ledger = bridge.Ledger(cfg.ledger_path)
+    ledger.set_audit_channel(AUDIT_UUID)
+    ledger.mark_audit_member(bridge.ROLE_HUMAN, PUBKEY)
+    sources = [
+        ("card.created", "1" * 64, 1700000100, "human"),
+        ("card.claimed", "2" * 64, 1700000200, "agent"),
+        ("card.approved", "3" * 64, 1700000300, "human"),
+        ("card.landed", "4" * 64, 1700000400, "bridge"),
+    ]
+    # 故意乱序写入，镜像必须按原发生时间排回 created→claimed→approved→landed
+    for event, event_id, occurred, kind in reversed(sources):
+        seed_event(ledger, event=event, event_id=event_id,
+                   occurred=occurred, actor_kind=kind)
+    log = []
+
+    assert bridge.mirror_audit(cfg, ledger, SIGNERS, AuditRecorder(log)) == 4
+    assert [row["content"]["card"]["source_event"] for row in log] == [
+        "card.created", "card.claimed", "card.approved", "card.landed"]
+    assert [row["content"]["card"]["mirror_of"] for row in log] == [
+        source[1] for source in sources]
