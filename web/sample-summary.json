@@ -1,0 +1,354 @@
+{
+  "_comment": "看板示例数据：结构与 /api/summary 对齐，用于离线演示与前后端联调。数字取自 2026-12-07 23:48 的真实 hive 状态快照，卡片只保留最近的一部分。",
+  "generated_at": "2026-12-07T23:48:10+08:00",
+  "source": "sample",
+  "counts": {
+    "ready": 5,
+    "assigned": 4,
+    "running": 3,
+    "submitted": 2,
+    "done": 531,
+    "shelved": 7,
+    "blocked": 1,
+    "closed": 2,
+    "total": 555
+  },
+  "today": {
+    "date": "2026-12-07",
+    "done": 11
+  },
+  "cards": [
+    {
+      "id": "T-0671",
+      "title": "LightPrism 正文塌缩定位：480 token 只产出 51 字符",
+      "state": "running",
+      "owner": "scnet-win",
+      "priority": "P1",
+      "repo": "lightprism",
+      "series": "lightprism-r226",
+      "updated_at": "2026-12-07T23:24:40+08:00"
+    },
+    {
+      "id": "T-0672",
+      "title": "P3-L2 看板前端：单文件 HTML 看板（中文，SSE 实时+轮询降级）",
+      "state": "running",
+      "owner": "doubao-win",
+      "priority": "P1",
+      "repo": "hiveteam",
+      "series": "hiveteam-d15d21",
+      "updated_at": "2026-12-07T23:41:05+08:00"
+    },
+    {
+      "id": "T-0673",
+      "title": "P3-L3 演示剧本：Task-as-Room 现场演示脚本 + 应急预案 + 口播稿",
+      "state": "running",
+      "owner": "trae-win",
+      "priority": "P1",
+      "repo": "hiveteam",
+      "series": "hiveteam-d15d21",
+      "updated_at": "2026-12-07T23:12:18+08:00"
+    },
+    {
+      "id": "T-0674",
+      "title": "P3-L4 中文母语栈：一页展示 + 诚实叙事（区分已实现/规划中）",
+      "state": "ready",
+      "owner": "",
+      "priority": "P1",
+      "repo": "hiveteam",
+      "series": "hiveteam-d15d21",
+      "updated_at": ""
+    },
+    {
+      "id": "T-0675",
+      "title": "P3 一键部署与运维：golive.sh + 看板挂 Caddy 反代",
+      "state": "ready",
+      "owner": "",
+      "priority": "P1",
+      "repo": "hiveteam",
+      "series": "hiveteam-d15d21",
+      "updated_at": ""
+    },
+    {
+      "id": "T-0676",
+      "title": "P3-L2 看板后端：hive 状态聚合只读 API + SSE 推送",
+      "state": "ready",
+      "owner": "",
+      "priority": "P1",
+      "repo": "hiveteam",
+      "series": "hiveteam-d15d21",
+      "updated_at": ""
+    },
+    {
+      "id": "T-0677",
+      "title": "P3 看板联调：前后端对接 + 同域部署 + 端到端自测",
+      "state": "ready",
+      "owner": "",
+      "priority": "P1",
+      "repo": "hiveteam",
+      "series": "hiveteam-d15d21",
+      "updated_at": ""
+    },
+    {
+      "id": "T-0678",
+      "title": "P3 验收：端到端串测 + 5 分钟非技术观众体验验证",
+      "state": "ready",
+      "owner": "",
+      "priority": "P1",
+      "repo": "hiveteam",
+      "series": "hiveteam-d15d21",
+      "updated_at": ""
+    },
+    {
+      "id": "T-0679",
+      "title": "P4 看板权限：公开只读 → 组织内可见的分级访问",
+      "state": "assigned",
+      "owner": "workbuddy",
+      "priority": "P2",
+      "repo": "hiveteam",
+      "series": "hiveteam-d15d21",
+      "updated_at": "2026-12-07T23:05:00+08:00"
+    },
+    {
+      "id": "T-0680",
+      "title": "看板埋点：匿名访问量与演示场次统计（只读，不采集个人信息）",
+      "state": "assigned",
+      "owner": "workbuddy-win11",
+      "priority": "P3",
+      "repo": "hiveteam",
+      "series": "hiveteam-d15d21",
+      "updated_at": "2026-12-07T22:58:00+08:00"
+    },
+    {
+      "id": "T-0681",
+      "title": "light 语言包：补 20 个常用标准库函数的中文错误提示",
+      "state": "assigned",
+      "owner": "deepseek-win",
+      "priority": "P2",
+      "repo": "light",
+      "series": "light-r226",
+      "updated_at": "2026-12-07T22:40:00+08:00"
+    },
+    {
+      "id": "T-0682",
+      "title": "LightPrism 数据配比复核：代码/中文注释比例对结构率的影响",
+      "state": "assigned",
+      "owner": "scnet-win",
+      "priority": "P2",
+      "repo": "lightprism",
+      "series": "lightprism-r226",
+      "updated_at": "2026-12-07T22:31:00+08:00"
+    },
+    {
+      "id": "T-0669",
+      "title": "D15 看板设计稿：五列流水线 + agent 身份的视觉规范",
+      "state": "submitted",
+      "owner": "loomy",
+      "priority": "P1",
+      "repo": "hiveteam",
+      "series": "hiveteam-d15d21",
+      "updated_at": "2026-12-07T23:02:00+08:00"
+    },
+    {
+      "id": "T-0670",
+      "title": "看板数据契约：summary 字段冻结与向后兼容约定",
+      "state": "submitted",
+      "owner": "workbuddy",
+      "priority": "P1",
+      "repo": "hiveteam",
+      "series": "hiveteam-d15d21",
+      "updated_at": "2026-12-07T22:47:00+08:00"
+    },
+    {
+      "id": "T-0630",
+      "title": "LightPrism 闭合监督：</CODE> 不进监督致自由解码永不闭合",
+      "state": "done",
+      "owner": "scnet-win",
+      "priority": "P1",
+      "repo": "lightprism",
+      "series": "lightprism-r226",
+      "updated_at": "2026-12-07T22:55:04+08:00",
+      "finished_at": "2026-12-07T22:55:04+08:00"
+    },
+    {
+      "id": "T-0667",
+      "title": "D14 P2 验收串测：现场发卡 5 分钟内频道出完整证据链",
+      "state": "done",
+      "owner": "doubao-win",
+      "priority": "P2",
+      "repo": "hiveteam",
+      "series": "hiveteam-d7d14",
+      "updated_at": "2026-12-07T18:15:55+08:00",
+      "finished_at": "2026-12-07T18:15:55+08:00"
+    },
+    {
+      "id": "T-0666",
+      "title": "D13 审计镜像：全 card.* 事件镜像到 immutable 审计频道，可回溯",
+      "state": "done",
+      "owner": "doubao-win",
+      "priority": "P2",
+      "repo": "hiveteam",
+      "series": "hiveteam-d7d14",
+      "updated_at": "2026-12-07T17:27:37+08:00",
+      "finished_at": "2026-12-07T17:27:37+08:00"
+    },
+    {
+      "id": "T-0665",
+      "title": "D12 bridge 常驻化：守护循环+增量投影，替换手工 --once",
+      "state": "done",
+      "owner": "doubao-win",
+      "priority": "P2",
+      "repo": "hiveteam",
+      "series": "hiveteam-d7d14",
+      "updated_at": "2026-12-07T15:52:07+08:00",
+      "finished_at": "2026-12-07T15:52:07+08:00"
+    },
+    {
+      "id": "T-0668",
+      "title": "ECS 到位后公开 relay 收尾：D7 公开复验 + 补 tls-go-live.sh",
+      "state": "done",
+      "owner": "doubao-win",
+      "priority": "P1",
+      "repo": "hiveteam",
+      "series": "hiveteam-d7d14",
+      "updated_at": "2026-12-07T15:09:19+08:00",
+      "finished_at": "2026-12-07T15:09:19+08:00"
+    },
+    {
+      "id": "T-0664",
+      "title": "D11 双向同步：agent 在频道认领→回写 hive take",
+      "state": "done",
+      "owner": "deepseek-win",
+      "priority": "P2",
+      "repo": "hiveteam",
+      "series": "hiveteam-d7d14",
+      "updated_at": "2026-12-07T14:21:24+08:00",
+      "finished_at": "2026-12-07T14:21:24+08:00"
+    },
+    {
+      "id": "T-0663",
+      "title": "D10 审批回写闭环：Buzz 批卡→card.approved→回写 hive",
+      "state": "done",
+      "owner": "doubao-win",
+      "priority": "P2",
+      "repo": "hiveteam",
+      "series": "hiveteam-d7d14",
+      "updated_at": "2026-12-07T01:15:00+08:00",
+      "finished_at": "2026-12-07T01:15:00+08:00"
+    },
+    {
+      "id": "T-0662",
+      "title": "D9 频道生命周期：9007 建私有频道+9000 加成员，去手工 UUID",
+      "state": "done",
+      "owner": "doubao-win",
+      "priority": "P2",
+      "repo": "hiveteam",
+      "series": "hiveteam-d7d14",
+      "updated_at": "2026-12-07T00:45:02+08:00",
+      "finished_at": "2026-12-07T00:45:02+08:00"
+    },
+    {
+      "id": "T-0661",
+      "title": "D8 双密钥签名：人钥建根/agent 钥认领，替换单 bridge 钥",
+      "state": "done",
+      "owner": "doubao-win",
+      "priority": "P2",
+      "repo": "hiveteam",
+      "series": "hiveteam-d7d14",
+      "updated_at": "2026-12-06T23:59:57+08:00",
+      "finished_at": "2026-12-06T23:59:57+08:00"
+    },
+    {
+      "id": "T-0659",
+      "title": "D6 身份体系：三类独立密钥 + 公开 relay 认证 + 轮换预案",
+      "state": "done",
+      "owner": "lightharness-fb98",
+      "priority": "P1",
+      "repo": "hiveteam",
+      "series": "hiveteam-d7d14",
+      "updated_at": "2026-12-06T15:39:02+08:00",
+      "finished_at": "2026-12-06T15:39:02+08:00"
+    },
+    {
+      "id": "T-0658",
+      "title": "D5 TLS 反代：Caddy + quye.com，对外只暴露 443",
+      "state": "done",
+      "owner": "deepseek-win",
+      "priority": "P1",
+      "repo": "hiveteam",
+      "series": "hiveteam-d7d14",
+      "updated_at": "2026-12-06T15:53:20+08:00",
+      "finished_at": "2026-12-06T15:53:20+08:00"
+    },
+    {
+      "id": "T-0653",
+      "title": "accept.sh 跨平台可移植：按 d1d3-环境欠账 设计落地 d1_common.sh",
+      "state": "done",
+      "owner": "lightharness-fb98",
+      "priority": "P2",
+      "repo": "hiveteam",
+      "series": "hiveteam-d5d14",
+      "updated_at": "2026-12-06T11:23:29+08:00",
+      "finished_at": "2026-12-06T11:23:29+08:00"
+    }
+  ],
+  "agents": [
+    {"id": "doubao-win", "done": 50, "running": 1, "last_active": "2026-12-07T23:41:05+08:00"},
+    {"id": "workbuddy", "done": 42, "running": 1, "last_active": "2026-12-07T23:05:00+08:00"},
+    {"id": "workbuddy-win11", "done": 39, "running": 1, "last_active": "2026-12-07T22:58:00+08:00"},
+    {"id": "workbuddyai-win", "done": 29, "running": 0, "last_active": "2026-12-07T21:34:00+08:00"},
+    {"id": "deepseek-win", "done": 22, "running": 1, "last_active": "2026-12-07T22:40:00+08:00"},
+    {"id": "fb88-dsh", "done": 16, "running": 0, "last_active": "2026-12-07T20:12:00+08:00"},
+    {"id": "loomy", "done": 10, "running": 1, "last_active": "2026-12-07T23:02:00+08:00"},
+    {"id": "trae-win", "done": 8, "running": 1, "last_active": "2026-12-07T23:12:18+08:00"},
+    {"id": "scnet-win", "done": 7, "running": 2, "last_active": "2026-12-07T23:24:40+08:00"},
+    {"id": "raccoon-win", "done": 9, "running": 0, "last_active": "2026-12-07T19:48:00+08:00"},
+    {"id": "teleagent-win", "done": 6, "running": 0, "last_active": "2026-12-07T18:52:00+08:00"},
+    {"id": "lightharness-fb98", "done": 6, "running": 0, "last_active": "2026-12-06T15:39:02+08:00"}
+  ],
+  "series": [
+    {"name": "hiveteam-d15d21", "total": 8, "done": 2},
+    {"name": "hiveteam-d7d14", "total": 8, "done": 8},
+    {"name": "lightprism-r226", "total": 12, "done": 10},
+    {"name": "light-r226", "total": 9, "done": 3}
+  ],
+  "sync": {
+    "hive": {
+      "state": "up-to-date",
+      "behind": false,
+      "head_sha": "8acb8472b8a9cc269a26a59e173b2788f91ca1b3",
+      "remote_sha": "8acb8472b8a9cc269a26a59e173b2788f91ca1b3",
+      "sync_error": ""
+    },
+    "hiveteam": {
+      "state": "up-to-date",
+      "behind": false,
+      "head_sha": "4e03802a1f5a2c9e6b7d2a44f0d7a1d3c9e8b210",
+      "remote_sha": "4e03802a1f5a2c9e6b7d2a44f0d7a1d3c9e8b210",
+      "sync_error": ""
+    },
+    "light": {
+      "state": "behind",
+      "behind": true,
+      "behind_by": 2,
+      "head_sha": "a71c09e3b6f24d8c1a0b5e7d93f2c4a86b1d0e5f",
+      "remote_sha": "a71c09e3b6f24d8c1a0b5e7d93f2c4a86b1d0e5f",
+      "sync_error": ""
+    }
+  },
+  "events": [
+    {"ts": "2026-12-07T23:41:05+08:00", "tid": "T-0672", "title": "P3-L2 看板前端：单文件 HTML 看板（中文，SSE 实时+轮询降级）", "from": "assigned", "to": "running", "agent": "doubao-win"},
+    {"ts": "2026-12-07T23:24:40+08:00", "tid": "T-0671", "title": "LightPrism 正文塌缩定位：480 token 只产出 51 字符", "from": "assigned", "to": "running", "agent": "scnet-win"},
+    {"ts": "2026-12-07T23:12:18+08:00", "tid": "T-0673", "title": "P3-L3 演示剧本：Task-as-Room 现场演示脚本 + 应急预案 + 口播稿", "from": "assigned", "to": "running", "agent": "trae-win"},
+    {"ts": "2026-12-07T23:02:00+08:00", "tid": "T-0669", "title": "D15 看板设计稿：五列流水线 + agent 身份的视觉规范", "from": "running", "to": "submitted", "agent": "loomy"},
+    {"ts": "2026-12-07T22:58:00+08:00", "tid": "T-0680", "title": "看板埋点：匿名访问量与演示场次统计（只读）", "from": "ready", "to": "assigned", "agent": "workbuddy-win11"},
+    {"ts": "2026-12-07T22:55:04+08:00", "tid": "T-0630", "title": "LightPrism 闭合监督：</CODE> 不进监督致自由解码永不闭合", "from": "submitted", "to": "done", "agent": "scnet-win"},
+    {"ts": "2026-12-07T22:47:00+08:00", "tid": "T-0670", "title": "看板数据契约：summary 字段冻结与向后兼容约定", "from": "running", "to": "submitted", "agent": "workbuddy"},
+    {"ts": "2026-12-07T22:40:00+08:00", "tid": "T-0681", "title": "light 语言包：补 20 个常用标准库函数的中文错误提示", "from": "ready", "to": "assigned", "agent": "deepseek-win"},
+    {"ts": "2026-12-07T18:15:55+08:00", "tid": "T-0667", "title": "D14 P2 验收串测：现场发卡 5 分钟内频道出完整证据链", "from": "submitted", "to": "done", "agent": "doubao-win"},
+    {"ts": "2026-12-07T17:27:37+08:00", "tid": "T-0666", "title": "D13 审计镜像：全 card.* 事件镜像到 immutable 审计频道", "from": "submitted", "to": "done", "agent": "doubao-win"},
+    {"ts": "2026-12-07T15:52:07+08:00", "tid": "T-0665", "title": "D12 bridge 常驻化：守护循环+增量投影，替换手工 --once", "from": "submitted", "to": "done", "agent": "doubao-win"},
+    {"ts": "2026-12-07T15:09:19+08:00", "tid": "T-0668", "title": "ECS 到位后公开 relay 收尾：D7 公开复验 + 补 tls-go-live.sh", "from": "submitted", "to": "done", "agent": "doubao-win"},
+    {"ts": "2026-12-07T14:21:24+08:00", "tid": "T-0664", "title": "D11 双向同步：agent 在频道认领→回写 hive take", "from": "submitted", "to": "done", "agent": "deepseek-win"},
+    {"ts": "2026-12-07T13:40:00+08:00", "tid": "T-0678", "title": "P3 验收：端到端串测 + 5 分钟非技术观众体验验证", "from": "blocked", "to": "ready", "agent": ""}
+  ]
+}
