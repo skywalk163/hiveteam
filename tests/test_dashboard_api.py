@@ -1,0 +1,598 @@
+"""T-0676 验收：看板只读聚合 API + SSE 的自检。
+
+这些用例全部离线：聚合用内存卡片，HTTP 用 `127.0.0.1:0` 随机端口起一个
+真实服务再打请求，不读真 hive、不依赖浏览器，因此 Windows / Linux / FreeBSD
+都能直接跑：
+
+    python -m pytest -q tests/test_dashboard_api.py
+
+覆盖点：
+  * 聚合口径（counts / today / cards / agents / series / sync / events）
+  * 单卡详情含 result / verify
+  * 缓存语义（TTL 内不重复取数；取数失败保留上一份好快照）
+  * HTTP 契约（/api/summary、/api/card/<tid>、/api/stream、/api/healthz、CORS）
+  * 只读铁律（AST 里没有写类子命令；子进程 argv 只有 status --json）
+"""
+
+from __future__ import annotations
+
+import ast
+import http.client
+import json
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "dashboard_api.py"
+STATUS_SAMPLE = ROOT / "web" / "sample-summary.json"
+
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import dashboard_api as api  # noqa: E402
+
+TZ8 = timezone(timedelta(hours=8))
+TODAY = datetime.now(TZ8).strftime("%Y-%m-%d")
+YESTERDAY = (datetime.now(TZ8) - timedelta(days=1)).strftime("%Y-%m-%d")
+
+
+def _iso(day: str, clock: str) -> str:
+    return f"{day}T{clock}+08:00"
+
+
+def _sync(repo: str, *, state="up-to-date", behind=False, head="a" * 40, remote=None,
+          error=""):
+    return {
+        "state": state,
+        "behind": behind,
+        "head_sha": head,
+        "remote_sha": remote or head,
+        "sync_error": error,
+        "repo_path": f"G:\\dswork\\duan-light-merge\\{repo}" if repo else "",
+        "last_sync_ts": 1796660152.0,
+        "last_sync_at": _iso(YESTERDAY, "23:00:00"),
+        "clean": True,
+    }
+
+
+@pytest.fixture()
+def cards():
+    """8 张卡，覆盖五列 + 搁置/阻塞，带 series、sync_health、result、verify。"""
+    return [
+        {
+            "id": "T-0001", "title": "昨天的已完成卡", "state": "done", "owner": "agent-a",
+            "priority": "P1", "repo": "hiveteam", "series": "series-x",
+            "claimed_at": _iso(YESTERDAY, "09:00:00"),
+            "finished_at": _iso(YESTERDAY, "10:00:00"),
+            "result": "done", "result_status": "done",
+            "summary": "改了 scripts 里的一个脚本",
+            "verify": [{"cmd": "pytest -q tests/test_x.py", "code": 0, "tail": ["1 passed"]}],
+            "sync_health": _sync("hive"),
+        },
+        {
+            "id": "T-0002", "title": "今天凌晨完成的卡", "state": "done", "owner": "agent-a",
+            "priority": "P1", "repo": "hiveteam", "series": "series-x",
+            "claimed_at": _iso(TODAY, "00:01:00"),
+            "finished_at": _iso(TODAY, "00:05:00"),
+            "result": "done", "verify": [], "sync_health": _sync("hive"),
+        },
+        {
+            "id": "T-0003", "title": "正在跑的卡", "state": "running", "owner": "agent-a",
+            "priority": "P2", "repo": "hiveteam", "series": "series-y",
+            "claimed_at": _iso(TODAY, "00:10:00"),
+            "sync_health": _sync("hive"),
+        },
+        {
+            "id": "T-0004", "title": "待领取的卡", "state": "ready", "owner": "",
+            "priority": "P2", "repo": "hiveteam", "series": "series-y",
+            "sync_health": _sync("hive"),
+        },
+        {
+            "id": "T-0005", "title": "等验收的卡", "state": "submitted", "owner": "agent-b",
+            "priority": "P1", "repo": "light", "series": "series-x",
+            "claimed_at": _iso(TODAY, "00:02:00"),
+            "sync_health": _sync("light", state="behind", behind=True, head="b" * 40),
+        },
+        {
+            "id": "T-0006", "title": "搁置的卡", "state": "shelved", "owner": "agent-b",
+            "priority": "P3", "repo": "hiveteam", "series": "",
+            "shelved_at": _iso(YESTERDAY, "12:00:00"), "shelved_from": "ready",
+            "sync_health": _sync("hive"),
+        },
+        {
+            "id": "T-0007", "title": "阻塞的卡", "state": "blocked", "owner": "",
+            "priority": "P3", "repo": "light", "series": "",
+            "sync_health": _sync("light", state="behind", behind=True, head="b" * 40),
+        },
+        {
+            "id": "T-0008", "title": "更早的已完成卡", "state": "done", "owner": "agent-c",
+            "priority": "P2", "repo": "hive", "series": "",
+            "finished_at": _iso("2026-01-01", "08:00:00"),
+            "sync_health": _sync("hive"),
+        },
+    ]
+
+
+@pytest.fixture()
+def summary(cards):
+    return api.aggregate(cards, generated_at=_iso(TODAY, "01:00:00"))
+
+
+@pytest.fixture()
+def server(cards):
+    dashboard = api.Dashboard(
+        api.StaticStatus(cards), ttl=60.0, cache_file=None, source_label="test",
+    )
+    dashboard.refresh(force=True)
+    srv = api.make_server(
+        dashboard,
+        host="127.0.0.1",
+        port=0,
+        allowed_origins=api.DEFAULT_ORIGINS,
+        stream_interval=0.15,
+        first_wait=1.0,
+    )
+    thread = threading.Thread(
+        target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
+    thread.start()
+    try:
+        yield srv
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=3)
+
+
+def _get(srv, path, headers=None):
+    conn = http.client.HTTPConnection(*srv.server_address, timeout=5)
+    try:
+        conn.request("GET", path, headers=headers or {})
+        resp = conn.getresponse()
+        body = resp.read()
+        return resp.status, dict(resp.getheaders()), body
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------- 聚合口径
+def test_counts_group_by_state(summary):
+    counts = summary["counts"]
+    assert counts["ready"] == 1
+    assert counts["running"] == 1
+    assert counts["submitted"] == 1
+    assert counts["done"] == 3
+    assert counts["shelved"] == 1
+    assert counts["blocked"] == 1
+    assert counts["closed"] == 0
+    assert counts["total"] == 8
+
+
+def test_today_uses_beijing_day(summary):
+    today = summary["today"]
+    assert today["date"] == TODAY
+    assert today["done"] == 1  # 只有 T-0002 是今天完成的
+    assert summary["today_done"] == 1
+
+
+def test_cards_keep_pipeline_states_and_trim_done(cards):
+    out = api.aggregate(cards, generated_at=_iso(TODAY, "01:00:00"), max_done_cards=1)
+    done = [c for c in out["cards"] if c["state"] == "done"]
+    assert [c["id"] for c in done] == ["T-0002"]  # 只留最近一张 done
+    assert out["counts"]["done"] == 3  # 总量不受裁剪影响
+    assert out["cards_truncated"] is True
+    hot = {c["id"] for c in out["cards"] if c["state"] != "done"}
+    assert hot == {"T-0003", "T-0004", "T-0005", "T-0006", "T-0007"}
+
+
+def test_card_view_fields(summary):
+    card = next(c for c in summary["cards"] if c["id"] == "T-0003")
+    assert set(card) >= {"id", "title", "state", "owner", "priority", "repo",
+                         "series", "updated_at"}
+    assert card["owner"] == "agent-a"
+    assert card["updated_at"] == _iso(TODAY, "00:10:00")
+
+
+def test_agents_rollup(summary):
+    agents = {a["id"]: a for a in summary["agents"]}
+    assert agents["agent-a"]["done"] == 2
+    assert agents["agent-a"]["running"] == 1
+    assert agents["agent-a"]["total"] == 3
+    assert agents["agent-a"]["last_active"] == _iso(TODAY, "00:10:00")
+    assert agents["agent-b"]["submitted"] == 1
+    assert agents["agent-c"]["done"] == 1
+    # 按完成数降序
+    assert [a["id"] for a in summary["agents"]][0] == "agent-a"
+
+
+def test_series_progress(summary):
+    series = {s["name"]: s for s in summary["series"]}
+    assert series["series-x"]["total"] == 3
+    assert series["series-x"]["done"] == 2
+    assert series["series-x"]["percent"] == 67
+    assert series["series-y"]["total"] == 2
+    assert series["series-y"]["done"] == 0
+    assert "" not in series  # 没 series 的卡不聚合成一个空名系列
+
+
+def test_sync_health_per_repo(summary):
+    sync = summary["sync"]
+    assert set(sync) == {"hive", "light"}
+    assert sync["hive"]["state"] == "up-to-date"
+    assert sync["hive"]["behind"] is False
+    assert sync["light"]["behind"] is True
+    assert sync["light"]["head_sha"] == "b" * 40
+    assert sync["hive"]["remote_sha"]
+
+
+def test_events_derived_sorted_and_limited(cards):
+    out = api.aggregate(cards, generated_at=_iso(TODAY, "01:00:00"), max_events=4)
+    events = out["events"]
+    assert len(events) == 4
+    stamps = [e["ts"] for e in events]
+    assert stamps == sorted(stamps, reverse=True)
+    assert set(events[0]) == {"ts", "tid", "title", "from", "to", "agent"}
+    running = [e for e in out["events"] + events if e["tid"] == "T-0003"][0]
+    assert (running["from"], running["to"]) == ("assigned", "running")
+    done_today = [e for e in api.aggregate(cards)["events"] if e["tid"] == "T-0002"][0]
+    assert done_today["to"] == "done"
+    assert done_today["ts"] == _iso(TODAY, "00:05:00")
+
+
+def test_summary_is_json_serializable(summary):
+    text = json.dumps(summary, ensure_ascii=False)
+    assert "agent-a" in text
+    assert json.loads(text)["counts"]["total"] == 8
+
+
+def test_aggregate_is_fast_on_555_cards():
+    """500+ 卡时聚合本身要够快（慢的是 hive 取数，不是聚合）。"""
+    cards = []
+    for i in range(600):
+        state = ["ready", "running", "submitted", "done"][i % 4]
+        cards.append({
+            "id": f"T-{i:04d}", "title": f"卡 {i}", "state": state,
+            "owner": f"agent-{i % 7}", "priority": "P1", "repo": "hiveteam",
+            "series": f"s-{i % 5}",
+            "claimed_at": _iso(TODAY, "00:00:00"),
+            "finished_at": _iso(TODAY, "00:30:00") if state == "done" else "",
+            "sync_health": _sync("hive"),
+        })
+    started = time.monotonic()
+    out = api.aggregate(cards, max_events=60)
+    elapsed = time.monotonic() - started
+    assert out["counts"]["total"] == 600
+    assert elapsed < 0.5, f"聚合 600 卡用了 {elapsed:.2f}s，太慢"
+
+
+# ---------------------------------------------------------------- 缓存语义
+class _CountingSource:
+    def __init__(self, cards, fail_after=None):
+        self.cards = cards
+        self.calls = 0
+        self.fail_after = fail_after
+
+    def __call__(self):
+        self.calls += 1
+        if self.fail_after is not None and self.calls > self.fail_after:
+            raise api.SourceError("取数炸了")
+        return list(self.cards)
+
+
+def test_ttl_cache_avoids_second_fetch(cards):
+    source = _CountingSource(cards)
+    dashboard = api.Dashboard(source, ttl=60.0, cache_file=None)
+    first = dashboard.get()
+    second = dashboard.get()
+    assert first is second
+    assert source.calls == 1
+    again = dashboard.refresh(force=True)
+    assert again is not first
+    assert source.calls == 2
+
+
+def test_failed_refresh_keeps_last_snapshot(cards):
+    source = _CountingSource(cards, fail_after=1)
+    dashboard = api.Dashboard(source, ttl=0.0, cache_file=None)
+    good = dashboard.refresh(force=True)
+    assert good.summary["counts"]["total"] == 8
+    stale = dashboard.get()  # ttl=0 → 必然触发刷新，但取数失败
+    assert stale is good
+    assert "取数炸了" in dashboard.last_error()
+
+
+def test_card_detail_has_result_and_verify(cards):
+    dashboard = api.Dashboard(api.StaticStatus(cards), ttl=60.0)
+    dashboard.refresh(force=True)
+    detail = dashboard.card("T-0001")
+    assert detail["result"] == "done"
+    assert detail["verify"][0]["cmd"].startswith("pytest")
+    assert detail["updated_at"] == _iso(YESTERDAY, "10:00:00")
+    assert dashboard.card("T-9999") is None
+
+
+def test_status_file_source_reads_list_and_dict(tmp_path, cards):
+    as_list = tmp_path / "list.json"
+    as_list.write_text(json.dumps(cards, ensure_ascii=False), encoding="utf-8")
+    assert len(api.StatusFile(as_list)()) == 8
+    as_dict = tmp_path / "dict.json"
+    as_dict.write_text(json.dumps({"tasks": cards}, ensure_ascii=False), encoding="utf-8")
+    assert len(api.StatusFile(as_dict)()) == 8
+
+
+# ---------------------------------------------------------------- HTTP 契约
+def test_summary_endpoint(server):
+    status, headers, body = _get(
+        server, "/api/summary", {"Origin": "https://hiveteam.quye.com"}
+    )
+    assert status == 200
+    assert headers["Content-Type"].startswith("application/json")
+    assert headers["Access-Control-Allow-Origin"] == "https://hiveteam.quye.com"
+    data = json.loads(body.decode("utf-8"))
+    for key in ("generated_at", "counts", "today", "cards", "agents", "series",
+                "sync", "events"):
+        assert key in data
+    assert data["counts"]["total"] == 8
+    assert data["meta"]["stale"] is False
+
+
+def test_summary_endpoint_localhost_origin_allowed(server):
+    status, headers, _ = _get(
+        server, "/api/summary", {"Origin": "http://localhost:8080"}
+    )
+    assert status == 200
+    assert headers["Access-Control-Allow-Origin"] == "http://localhost:8080"
+
+
+def test_unlisted_origin_gets_no_cors_header(server):
+    status, headers, _ = _get(server, "/api/summary", {"Origin": "https://evil.example"})
+    assert status == 200
+    assert "Access-Control-Allow-Origin" not in headers
+
+
+def test_options_preflight(server):
+    conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+    try:
+        conn.request("OPTIONS", "/api/summary",
+                     headers={"Origin": "https://hiveteam.quye.com",
+                              "Access-Control-Request-Method": "GET"})
+        resp = conn.getresponse()
+        resp.read()
+        assert resp.status == 204
+        assert resp.getheader("Access-Control-Allow-Origin") == "https://hiveteam.quye.com"
+        assert "GET" in resp.getheader("Access-Control-Allow-Methods")
+    finally:
+        conn.close()
+
+
+def test_card_endpoint(server):
+    status, _, body = _get(server, "/api/card/T-0001")
+    assert status == 200
+    data = json.loads(body.decode("utf-8"))
+    assert data["id"] == "T-0001"
+    assert data["verify"][0]["code"] == 0
+
+
+def test_card_endpoint_404_and_400(server):
+    status, _, body = _get(server, "/api/card/T-9999")
+    assert status == 404
+    assert json.loads(body.decode("utf-8"))["error"] == "card_not_found"
+    status, _, body = _get(server, "/api/card/..%2Fetc")
+    assert status == 400
+    assert json.loads(body.decode("utf-8"))["error"] == "bad_tid"
+
+
+def test_healthz(server):
+    status, _, body = _get(server, "/api/healthz")
+    assert status == 200
+    data = json.loads(body.decode("utf-8"))
+    assert data["ok"] is True
+    assert data["snapshot"] is True
+
+
+def test_unknown_path_404(server):
+    status, headers, body = _get(server, "/api/nope")
+    assert status == 404
+    assert json.loads(body.decode("utf-8"))["code"] == 404
+    assert headers["Content-Type"].startswith("application/json")
+
+
+def _read_sse_frames(srv, count, deadline_s=5.0):
+    """连上 /api/stream，取下 count 个 data 帧（跳过注释/空行）。"""
+    conn = http.client.HTTPConnection(*srv.server_address, timeout=5)
+    frames = []
+    try:
+        conn.request("GET", "/api/stream")
+        resp = conn.getresponse()
+        assert resp.status == 200
+        assert resp.getheader("Content-Type").startswith("text/event-stream")
+        deadline = time.monotonic() + deadline_s
+        while len(frames) < count and time.monotonic() < deadline:
+            line = resp.readline()
+            if not line:
+                break
+            text = line.decode("utf-8").strip()
+            if text.startswith("data:"):
+                frames.append(json.loads(text[len("data:"):].strip()))
+        return frames
+    finally:
+        conn.close()
+
+
+def test_stream_pushes_summary_then_heartbeat(server):
+    frames = _read_sse_frames(server, 2)
+    assert len(frames) == 2, f"只收到 {len(frames)} 帧"
+    assert "summary" in frames[0]
+    assert frames[0]["summary"]["counts"]["total"] == 8
+    assert frames[1]["type"] == "heartbeat"
+    assert "counts" not in frames[1]  # 心跳不能带聚合字段，否则前端会当成新快照
+
+
+def test_stream_waits_without_snapshot_then_pushes(cards):
+    """冷启动：SSE 先给心跳，等首份快照到了再推 summary。"""
+    dashboard = api.Dashboard(api.StaticStatus(cards), ttl=60.0)
+    srv = api.make_server(dashboard, host="127.0.0.1", port=0,
+                          allowed_origins=api.DEFAULT_ORIGINS,
+                          stream_interval=0.1, first_wait=0.0)
+    thread = threading.Thread(target=srv.serve_forever,
+                              kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    try:
+        conn = http.client.HTTPConnection(*srv.server_address, timeout=5)
+        conn.request("GET", "/api/stream")
+        resp = conn.getresponse()
+        first = resp.readline()
+        while first and not first.decode("utf-8").startswith("data:"):
+            first = resp.readline()
+        assert json.loads(first.decode("utf-8").strip()[5:])["type"] == "heartbeat"
+        dashboard.refresh(force=True)
+        deadline = time.monotonic() + 5
+        got = None
+        while time.monotonic() < deadline:
+            line = resp.readline()
+            if not line:
+                break
+            text = line.decode("utf-8").strip()
+            if text.startswith("data:"):
+                payload = json.loads(text[5:])
+                if "summary" in payload:
+                    got = payload
+                    break
+        assert got is not None
+        assert got["summary"]["counts"]["total"] == 8
+        conn.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=3)
+
+
+# ---------------------------------------------------------------- 只读铁律
+FORBIDDEN_SUBCOMMANDS = {"take", "submit", "land", "close"}
+
+
+def _module_source() -> str:
+    return SCRIPT.read_text(encoding="utf-8")
+
+
+def test_no_write_subcommand_strings_in_code():
+    """代码里不出现写类子命令字符串（AST 精确比对，避免被 close_connection 误伤）。"""
+    tree = ast.parse(_module_source())
+    offenders = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if node.value.strip().lower() in FORBIDDEN_SUBCOMMANDS:
+                offenders.append((node.lineno, node.value))
+    assert not offenders, f"出现了写类子命令字符串：{offenders}"
+
+
+def test_status_command_only_runs_status(monkeypatch, tmp_path):
+    captured = {}
+
+    class _Done:
+        returncode = 0
+        stdout = b'[{"id": "T-1", "state": "ready", "title": "x"}]'
+        stderr = b""
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["env"] = kwargs.get("env") or {}
+        return _Done()
+
+    monkeypatch.setattr(api.subprocess, "run", fake_run)
+    (tmp_path / "hive.py").write_text("# stub", encoding="utf-8")
+    source = api.StatusCommand(tmp_path, python="python3")
+    cards = source()
+    assert len(cards) == 1
+    argv = captured["cmd"]
+    assert argv[-2:] == ["status", "--json"]
+    assert not (set(a.lower() for a in argv[1:]) & FORBIDDEN_SUBCOMMANDS)
+    # 默认给子进程钉住“不自动同步”，看板不碰协调仓的写
+    assert captured["env"].get("HIVE_SYNC_NO_AUTOSYNC") == "1"
+
+
+def test_status_command_reports_nonzero(monkeypatch, tmp_path):
+    class _Fail:
+        returncode = 3
+        stdout = b""
+        stderr = "锁被占用".encode("utf-8")
+
+    monkeypatch.setattr(api.subprocess, "run", lambda *a, **k: _Fail())
+    (tmp_path / "hive.py").write_text("# stub", encoding="utf-8")
+    with pytest.raises(api.SourceError) as excinfo:
+        api.StatusCommand(tmp_path)()
+    assert "rc=3" in str(excinfo.value)
+
+
+def test_missing_hive_script_is_source_error(tmp_path):
+    with pytest.raises(api.SourceError):
+        api.StatusCommand(tmp_path)()
+
+
+# ---------------------------------------------------------------- 命令行
+def test_cli_once_json_from_status_file(tmp_path, cards):
+    snapshot = tmp_path / "status.json"
+    snapshot.write_text(json.dumps(cards, ensure_ascii=False), encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPT), "--once", "--json",
+         "--status-file", str(snapshot), "--no-cache"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+        env={**dict(__import__("os").environ), "PYTHONIOENCODING": "utf-8"},
+    )
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
+    data = json.loads(proc.stdout.decode("utf-8"))
+    assert data["counts"]["total"] == 8
+    assert data["counts"]["done"] == 3
+    assert data["source"] == "status-file"
+
+
+def test_cli_reports_failure_rc(tmp_path):
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPT), "--once", "--json",
+         "--status-file", str(tmp_path / "不存在.json"), "--no-cache"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+        env={**dict(__import__("os").environ), "PYTHONIOENCODING": "utf-8"},
+    )
+    assert proc.returncode == 1
+    assert "取数失败" in proc.stderr.decode("utf-8", "replace")
+
+
+def test_cli_accepts_deploy_flags(tmp_path):
+    """T-0675 的容器启动行：--serve --host 0.0.0.0 --port 8099 必须能解析。"""
+    args = api.build_parser([]).parse_args(
+        ["--serve", "--host", "0.0.0.0", "--port", "8099"]
+    )
+    assert args.serve is True
+    assert args.host == "0.0.0.0"
+    assert args.port == 8099
+
+
+def test_cache_file_roundtrip(tmp_path, cards):
+    cache = tmp_path / "cache" / "summary.json"
+    source = _CountingSource(cards)
+    first = api.Dashboard(source, ttl=60.0, cache_file=cache)
+    first.refresh(force=True)
+    assert cache.is_file()
+
+    second = api.Dashboard(_CountingSource(cards), ttl=60.0, cache_file=cache)
+    snap = second.load_cache()
+    assert snap is not None
+    assert snap.summary["counts"]["total"] == 8
+    assert snap.from_cache is True
+    # 盘上缓存只有摘要：详情标 detail_truncated，而不是假装完整
+    detail = second.card("T-0001")
+    assert detail["detail_truncated"] is True
+
+
+def test_sample_summary_matches_contract():
+    """web/sample-summary.json（T-0672 前端契约）的关键字段，聚合结果要有同名同形。"""
+    sample = json.loads(STATUS_SAMPLE.read_text(encoding="utf-8"))
+    needed = {"generated_at", "counts", "today", "cards", "agents", "series",
+              "sync", "events"}
+    assert needed <= set(sample)
+    assert {"ready", "assigned", "running", "submitted", "done", "total"} <= set(sample["counts"])
