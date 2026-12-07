@@ -1,0 +1,1114 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""T-0676 看板只读后端：把 hive 状态聚合成看板 JSON，并用 SSE 推送。
+
+设计要点
+--------
+* **零依赖**：只用标准库（`http.server` / `json` / `subprocess`），和 bridge 一致，
+  不引入 Flask / aiohttp。
+* **只读**：进程里唯一会执行的外部命令是 `hive.py status --json`（读路径）。
+  任何会改协调仓的子命令一律不调用，代码里也不出现这些子命令的字符串；
+  为了让协调仓不被看板拖入写操作，默认还给子进程加 `HIVE_SYNC_NO_AUTOSYNC=1`，
+  由 hive 自己的常驻进程负责同步，看板只投影本机 refs。
+* **取数慢就缓存**：`hive status --json` 在 Windows / 555 卡上实测 65~71 秒
+  （见 docs/l2-看板只读API.md 的实测表），远超看板轮询间隔，所以：
+    - 进程内只有一份快照，请求永远读缓存，不会排队等子进程；
+    - 后台线程按 `--refresh` 周期刷新，失败指数退避并保留上一份好快照；
+    - 可选 `--cache-file` 落盘，重启后先读盘再后台刷新，冷启动也能秒回。
+* **接口**（与 web/dashboard.html、web/sample-summary.json 的字段对齐）：
+    GET /api/summary       聚合快照（counts / today / cards / agents / series / sync / events）
+    GET /api/stream        SSE：连上先推一份 summary，之后有变化推 summary、无变化推心跳
+    GET /api/card/<tid>    单卡详情（含 result / verify / summary）
+    GET /api/healthz       存活探针（永远 200，给容器 healthcheck 兜底）
+
+典型用法
+--------
+    python3 scripts/dashboard_api.py --once --json          # 打一份快照到 stdout，rc=0
+    python3 scripts/dashboard_api.py --serve --port 8099    # 起 HTTP 服务（8099 与 T-0675 对齐）
+    python3 scripts/dashboard_api.py --serve --status-file snap.json   # 离线/联调用本地快照
+"""
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import functools
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote, urlparse
+
+__all__ = [
+    "STATES",
+    "DASHBOARD_STATES",
+    "SourceError",
+    "aggregate",
+    "normalize_status_payload",
+    "StatusCommand",
+    "StatusFile",
+    "StaticStatus",
+    "Dashboard",
+    "Snapshot",
+    "make_server",
+    "build_parser",
+    "main",
+]
+
+# 看板五列（流水线），其余状态归到“其他状态”一行。
+DASHBOARD_STATES = ("ready", "assigned", "running", "submitted", "done")
+STATES = DASHBOARD_STATES + ("shelved", "blocked", "closed")
+
+TID_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,63}$")
+DEFAULT_PORT = 8099
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_TTL = 60.0
+DEFAULT_REFRESH = 90.0
+DEFAULT_STREAM_INTERVAL = 3.0
+DEFAULT_MAX_EVENTS = 60
+DEFAULT_MAX_DONE_CARDS = 120
+DEFAULT_TIMEOUT = 240.0
+
+STREAM_RETRY_MS = 3000
+
+
+# --------------------------------------------------------------------------
+# 时间工具：hive 输出的时间戳是带 +08:00 的 ISO 串
+# --------------------------------------------------------------------------
+def _parse_iso(value) -> "datetime | None":
+    """把 hive 的 ISO 时间串解析成 aware datetime；解析不了就返回 None。"""
+    if not value or not isinstance(value, str):
+        return None
+    return _parse_iso_cached(value)
+
+
+@functools.lru_cache(maxsize=16384)
+def _parse_iso_cached(text: str) -> "datetime | None":
+    """同一批时间串在 500+ 卡里反复出现，解析结果缓存住（聚合从 ~150ms 降到 ~30ms）。"""
+    text = text.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _iso(dt: "datetime") -> str:
+    return dt.isoformat(timespec="seconds")
+
+
+def _iso_ts(value) -> float:
+    dt = _parse_iso(value)
+    return dt.timestamp() if dt else 0.0
+
+
+def _latest(values) -> str:
+    """在多条时间串里取最晚的一条（返回原串，空值忽略）。"""
+    best, best_ts = "", 0.0
+    for raw in values:
+        ts = _iso_ts(raw)
+        if ts > best_ts:
+            best, best_ts = raw, ts
+    return best
+
+
+def _activity(card: dict) -> str:
+    """一张卡“最近动过”的时间：状态迁移字段里最晚的那个。"""
+    return _latest(
+        [
+            card.get("finished_at"),
+            card.get("claimed_at"),
+            card.get("shelved_at"),
+            card.get("dispatched_at"),
+            card.get("pushed_at"),
+        ]
+    )
+
+
+# --------------------------------------------------------------------------
+# 取数源：子进程 / 快照文件 / 内存
+# --------------------------------------------------------------------------
+class SourceError(RuntimeError):
+    """取数失败（子进程非零、超时、JSON 不合法等）。"""
+
+
+def normalize_status_payload(raw):
+    """接受 `status --json` 的几种顶层形态，统一成卡片列表。
+
+    - 数组：默认形态（向后兼容）；
+    - {tasks: [...]}：`--board` / `--sync-health` 的形态；
+    - {cards: [...]}：示例快照。
+    """
+    if isinstance(raw, list):
+        items = raw
+    elif isinstance(raw, dict):
+        for key in ("tasks", "cards", "items"):
+            if isinstance(raw.get(key), list):
+                items = raw[key]
+                break
+        else:
+            raise SourceError("状态 JSON 里找不到 cards/tasks 列表")
+    else:
+        raise SourceError("状态 JSON 顶层既不是数组也不是对象")
+    cards = [c for c in items if isinstance(c, dict)]
+    if not cards:
+        raise SourceError("状态 JSON 里没有任何卡片")
+    return cards
+
+
+class StatusCommand:
+    """跑 `hive.py status --json` 读一份状态（唯一的写路径之外的外部调用）。"""
+
+    def __init__(self, hive_dir, python=None, timeout=DEFAULT_TIMEOUT,
+                 allow_autosync=False):
+        self.hive_dir = Path(hive_dir)
+        self.python = python or sys.executable or "python3"
+        self.timeout = float(timeout)
+        self.allow_autosync = bool(allow_autosync)
+        self.calls = 0
+
+    def __call__(self):
+        script = self.hive_dir / "hive.py"
+        if not script.is_file():
+            raise SourceError(f"找不到 hive.py：{script}")
+        env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUNBUFFERED"] = "1"
+        if not self.allow_autosync:
+            # 只读纪律：看板不改协调仓，同步交给 hive 的常驻进程。
+            env["HIVE_SYNC_NO_AUTOSYNC"] = "1"
+        cmd = [self.python, str(script), "status", "--json"]
+        self.calls += 1
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=str(self.hive_dir),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=self.timeout,
+                env=env,
+            )
+        except subprocess.TimeoutExpired:
+            raise SourceError(f"取数超时（>{self.timeout:.0f}s）：{' '.join(cmd)}")
+        except OSError as exc:
+            raise SourceError(f"取数启动失败：{exc}")
+        if proc.returncode != 0:
+            tail = (proc.stderr or b"").decode("utf-8", "replace").strip().splitlines()[-3:]
+            raise SourceError(f"hive status rc={proc.returncode}：{' / '.join(tail)}")
+        try:
+            raw = json.loads((proc.stdout or b"").decode("utf-8", "replace"))
+        except ValueError as exc:
+            raise SourceError(f"状态 JSON 解析失败：{exc}")
+        return normalize_status_payload(raw)
+
+
+class StatusFile:
+    """从本地 JSON 文件读快照（离线演示、前后端联调、测试用）。"""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.calls = 0
+
+    def __call__(self):
+        self.calls += 1
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except OSError as exc:
+            raise SourceError(f"读快照失败：{exc}")
+        except ValueError as exc:
+            raise SourceError(f"快照 JSON 不合法：{exc}")
+        return normalize_status_payload(raw)
+
+
+class StaticStatus:
+    """内存里的固定卡片列表（测试用）。"""
+
+    def __init__(self, cards):
+        self.cards = list(cards)
+        self.calls = 0
+
+    def __call__(self):
+        self.calls += 1
+        return list(self.cards)
+
+
+# --------------------------------------------------------------------------
+# 聚合：hive 卡片 → 看板 JSON（字段与 web/sample-summary.json 对齐）
+# --------------------------------------------------------------------------
+def _card_view(card: dict) -> dict:
+    return {
+        "id": str(card.get("id") or ""),
+        "title": str(card.get("title") or ""),
+        "state": str(card.get("state") or "unknown").strip().lower(),
+        "owner": str(card.get("owner") or ""),
+        "priority": str(card.get("priority") or ""),
+        "repo": str(card.get("repo") or ""),
+        "series": str(card.get("series") or ""),
+        "updated_at": _activity(card),
+        "finished_at": str(card.get("finished_at") or ""),
+    }
+
+
+def _card_detail(card: dict) -> dict:
+    """单卡详情：原卡面全字段 + 派生字段，前端要的 result/verify 都在里面。"""
+    detail = dict(card)
+    detail["state"] = str(card.get("state") or "unknown").strip().lower()
+    detail["updated_at"] = _activity(card)
+    detail.setdefault("series", "")
+    detail.setdefault("owner", "")
+    return detail
+
+
+def _repo_key(sync: dict) -> str:
+    path = str(sync.get("repo_path") or "").rstrip("/\\")
+    if path:
+        return os.path.basename(path).replace("\\", "/").split("/")[-1] or "hive"
+    return "hive"
+
+
+def _transitions(rows) -> list:
+    """从卡面时间戳反推状态迁移：dispatched→assigned→running→submitted→done。
+
+    这些时间戳是 `status --json` 已经给出的，不需要额外读 hive 内部表。
+    `rows` 是 (card, state, activity) 三元组，state 已归一化。
+    """
+    events = []
+    for card, state, _activity_at in rows:
+        tid = str(card.get("id") or "")
+        if not tid:
+            continue
+        title = str(card.get("title") or "")
+        owner = str(card.get("owner") or card.get("result_agent") or card.get("claim_agent") or "")
+
+        dispatched_at = card.get("dispatched_at") or ""
+        if dispatched_at:
+            events.append({"ts": dispatched_at, "tid": tid, "title": title,
+                           "from": "ready", "to": "assigned", "agent": owner})
+
+        claimed_at = card.get("claimed_at") or ""
+        if claimed_at and state in ("running", "submitted", "done", "closed", "shelved"):
+            events.append({"ts": claimed_at, "tid": tid, "title": title,
+                           "from": "assigned", "to": "running", "agent": owner})
+
+        shelved_at = card.get("shelved_at") or ""
+        if shelved_at:
+            origin = str(card.get("shelved_from") or "ready").strip().lower() or "ready"
+            events.append({"ts": shelved_at, "tid": tid, "title": title,
+                           "from": origin, "to": "shelved", "agent": owner})
+
+        finished_at = card.get("finished_at") or ""
+        if finished_at:
+            final = state if state in ("done", "closed") else "done"
+            events.append({"ts": finished_at, "tid": tid, "title": title,
+                           "from": "submitted", "to": final, "agent": owner})
+
+    seen = set()
+    unique = []
+    for ev in events:
+        key = (ev["ts"], ev["tid"], ev["from"], ev["to"])
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(ev)
+    unique.sort(key=lambda e: (_iso_ts(e["ts"]), e["tid"]), reverse=True)
+    return unique
+
+
+def aggregate(cards, *, generated_at=None, tz_offset=8, max_events=DEFAULT_MAX_EVENTS,
+              max_done_cards=DEFAULT_MAX_DONE_CARDS, source="hive-status",
+              meta=None) -> dict:
+    """把卡片列表聚合成看板一次快照。
+
+    纯函数：不读文件、不起进程，便于单测；`generated_at` 不给就取当前时间。
+    """
+    tz = timezone(timedelta(hours=tz_offset))
+    now = _parse_iso(generated_at) if generated_at else datetime.now(tz)
+    if now is None:
+        now = datetime.now(tz)
+    stamp = _iso(now)
+
+    # 一次遍历把派生值算好（state / 最近活动时间），后面几个汇总都复用，
+    # 免得同一张卡的时间串被解析四五遍（555 卡下差一倍）。
+    rows = []
+    for card in cards:
+        rows.append((
+            card,
+            str(card.get("state") or "unknown").strip().lower(),
+            _activity(card),
+        ))
+
+    counts = {state: 0 for state in STATES}
+    unknown_states = {}
+    for _card, state, _when in rows:
+        if state in counts:
+            counts[state] += 1
+        else:
+            unknown_states[state] = unknown_states.get(state, 0) + 1
+    counts.update(unknown_states)
+    counts["total"] = len(rows)
+
+    # 卡片：非 done 全给（流水线要摆），done 只留最近一批（总量仍按 counts 报）。
+    views = [_card_view(card) for card, _state, _when in rows]
+    hot = [v for v in views if v["state"] != "done"]
+    done = [v for v in views if v["state"] == "done"]
+    done.sort(key=lambda v: (_iso_ts(v["updated_at"] or v["finished_at"]), v["id"]), reverse=True)
+    kept_done = done[:max(0, int(max_done_cards))]
+    shipping = hot + kept_done
+    shipping.sort(key=lambda v: (_iso_ts(v["updated_at"]), v["id"]), reverse=True)
+
+    # agent 身份：谁在做、做了几张、最近活动
+    agents = {}
+    for card, state, seen_at in rows:
+        who = str(card.get("owner") or card.get("result_agent") or card.get("claim_agent") or "").strip()
+        if not who:
+            continue
+        row = agents.get(who)
+        if row is None:
+            row = agents[who] = {"id": who, "done": 0, "running": 0, "submitted": 0,
+                                 "total": 0, "last_active": ""}
+        row["total"] += 1
+        if state == "done":
+            row["done"] += 1
+        elif state in ("assigned", "running"):
+            row["running"] += 1
+        elif state == "submitted":
+            row["submitted"] += 1
+        if _iso_ts(seen_at) > _iso_ts(row["last_active"]):
+            row["last_active"] = seen_at
+    agent_list = sorted(
+        agents.values(),
+        key=lambda a: (a["done"], a["running"], _iso_ts(a["last_active"])),
+        reverse=True,
+    )
+
+    # 系列进度：按 series 字段聚合
+    series = {}
+    for card, state, _when in rows:
+        name = str(card.get("series") or "").strip()
+        if not name:
+            continue
+        row = series.get(name)
+        if row is None:
+            row = series[name] = {"name": name, "total": 0, "done": 0, "running": 0,
+                                  "states": {}}
+        row["total"] += 1
+        row["states"][state] = row["states"].get(state, 0) + 1
+        if state == "done":
+            row["done"] += 1
+        elif state in ("assigned", "running"):
+            row["running"] += 1
+    for row in series.values():
+        total = row["total"] or 1
+        row["percent"] = int(round(row["done"] * 100.0 / total))
+    series_list = sorted(series.values(), key=lambda s: (s["total"], s["done"], s["name"]), reverse=True)
+
+    # 三远端同步：每张卡都带一份 sync_health，按 repo_path 去重取最新
+    sync = {}
+    for card, _state, _when in rows:
+        health = card.get("sync_health")
+        if not isinstance(health, dict) or not health:
+            continue
+        key = _repo_key(health)
+        prev = sync.get(key)
+        if prev is None or (health.get("last_sync_ts") or 0) >= (prev.get("last_sync_ts") or 0):
+            sync[key] = health
+    sync_out = {}
+    for key, health in sync.items():
+        behind = bool(health.get("behind"))
+        behind_by = health.get("behind_by")
+        if behind_by in (None, ""):
+            behind_by = health.get("behind_count")
+        if behind_by in (None, ""):
+            behind_by = 0 if not behind else None
+        sync_out[key] = {
+            "state": str(health.get("state") or ("behind" if behind else "unknown")),
+            "behind": behind,
+            "behind_by": behind_by,
+            "head_sha": str(health.get("head_sha") or ""),
+            "remote_sha": str(health.get("remote_sha") or ""),
+            "sync_error": str(health.get("sync_error") or ""),
+            "last_sync_at": str(health.get("last_sync_at") or ""),
+            "repo_path": str(health.get("repo_path") or ""),
+            "clean": health.get("clean"),
+        }
+
+    # 今日完成：按北京时间的自然日切
+    today_key = now.astimezone(tz).strftime("%Y-%m-%d")
+    today_done = 0
+    for card, state, activity in rows:
+        if state != "done":
+            continue
+        when = _parse_iso(card.get("finished_at") or activity)
+        if when and when.astimezone(tz).strftime("%Y-%m-%d") == today_key:
+            today_done += 1
+
+    transitions = _transitions(rows)
+    events = transitions[: max(0, int(max_events))]
+
+    summary = {
+        "generated_at": stamp,
+        "source": source,
+        "counts": counts,
+        "today": {"date": today_key, "done": today_done},
+        "today_done": today_done,
+        "cards": shipping,
+        "cards_truncated": len(kept_done) < len(done),
+        "agents": agent_list,
+        "series": series_list,
+        "sync": sync_out,
+        "events": events,
+        "meta": dict(meta or {}),
+    }
+    summary["meta"].setdefault("cards", len(cards))
+    summary["meta"].setdefault("done_cards_kept", len(kept_done))
+    summary["meta"].setdefault("generated_at", stamp)
+    return summary
+
+
+# --------------------------------------------------------------------------
+# 快照容器：缓存、刷新互斥、SSE 唤醒
+# --------------------------------------------------------------------------
+class Snapshot:
+    __slots__ = ("summary", "cards_by_id", "fetched_at", "fetch_ms",
+                 "generation", "from_cache", "ttl")
+
+    def __init__(self, summary, cards_by_id, fetched_at, fetch_ms, generation,
+                 from_cache=False, ttl=0.0):
+        self.summary = summary
+        self.cards_by_id = cards_by_id
+        self.fetched_at = fetched_at
+        self.fetch_ms = fetch_ms
+        self.generation = generation
+        self.from_cache = from_cache
+        self.ttl = ttl
+
+    @property
+    def age_s(self) -> float:
+        return max(0.0, time.time() - self.fetched_at)
+
+    @property
+    def stale(self) -> bool:
+        return self.age_s > self.ttl
+
+    def payload(self):
+        """给 HTTP 用的副本：meta 里补上实时年龄，不动共享对象。"""
+        meta = dict(self.summary.get("meta") or {})
+        meta["age_s"] = round(self.age_s, 1)
+        meta["fetch_ms"] = self.fetch_ms
+        meta["stale"] = self.stale
+        meta["from_cache"] = self.from_cache
+        out = dict(self.summary)
+        out["meta"] = meta
+        return out
+
+
+class Dashboard:
+    """唯一持有快照的地方：请求读缓存，后台线程刷新。"""
+
+    def __init__(self, source, *, ttl=DEFAULT_TTL, tz_offset=8,
+                 max_events=DEFAULT_MAX_EVENTS, max_done_cards=DEFAULT_MAX_DONE_CARDS,
+                 cache_file=None, source_label="hive-status", log=None):
+        self._source = source
+        self._ttl = float(ttl)
+        self._tz_offset = int(tz_offset)
+        self._max_events = int(max_events)
+        self._max_done_cards = int(max_done_cards)
+        self._source_label = source_label
+        self._cache_file = Path(cache_file) if cache_file else None
+        self._log = log or (lambda *a, **k: None)
+
+        self._lock = threading.RLock()
+        self._cond = threading.Condition(self._lock)
+        self._refresh_lock = threading.Lock()
+        self._snapshot = None
+        self._generation = 0
+        self._last_error = ""
+        self._attempted_at = 0.0
+        self._fetches = 0
+
+    # -- 读接口 -----------------------------------------------------------
+    @property
+    def ttl(self) -> float:
+        return self._ttl
+
+    def cached(self):
+        with self._lock:
+            return self._snapshot
+
+    def last_error(self) -> str:
+        with self._lock:
+            return self._last_error
+
+    def peek(self, wait=0.0):
+        """HTTP 用：只读缓存，过期就后台补一口，绝不让请求等子进程。
+
+        `wait` 只在冷启动（一次快照都没有）时派上用场：最多等这么久，
+        等不到就返回 None，由调用方回 503 让客户端稍后重试。
+        """
+        snap = self.cached()
+        if snap is not None:
+            if snap.stale:
+                self._kick_refresh()
+            return snap
+        self._kick_refresh()
+        if wait and wait > 0:
+            deadline = time.monotonic() + float(wait)
+            with self._cond:
+                while self._snapshot is None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    self._cond.wait(remaining)
+                return self._snapshot
+        return self._snapshot
+
+    def get(self, *, refresh_if_stale=True):
+        """要一份“够新”的快照：缓存新鲜就返回，否则同步刷新一次。"""
+        snap = self.cached()
+        if snap is not None and (not refresh_if_stale or not snap.stale):
+            return snap
+        if snap is None:
+            return self.refresh(force=True)
+        return self.refresh_if_stale() or snap
+
+    def card(self, tid):
+        snap = self.cached()
+        if snap is None:
+            snap = self.get()
+        if snap is None:
+            return None
+        card = snap.cards_by_id.get(tid)
+        if card is not None and snap.from_cache and "verify" not in card:
+            # 落盘缓存只存卡片摘要（省体积），详情要等下一次真取数。
+            card = dict(card)
+            card["detail_truncated"] = True
+        return card
+
+    def wait(self, generation, timeout):
+        """SSE 用：等一次新快照，超时返回当前（可能为 None）。"""
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        with self._cond:
+            while self._generation == generation:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._cond.wait(remaining)
+            return self._snapshot, self._generation
+
+    # -- 刷新 -------------------------------------------------------------
+    def refresh(self, *, force=True):
+        """同步刷新（`--once` 与后台线程用）。取数失败时保留上一份好快照。"""
+        with self._refresh_lock:
+            if not force:
+                with self._lock:
+                    snap = self._snapshot
+                if snap is not None and not snap.stale:
+                    return snap
+            return self._fetch_and_store()
+
+    def refresh_if_stale(self):
+        """只在快照过期时才取数；有人在取就直接返回现有快照（不排队）。"""
+        with self._lock:
+            snap = self._snapshot
+        if snap is not None and not snap.stale:
+            return snap
+        if not self._refresh_lock.acquire(blocking=False):
+            return self._snapshot
+        try:
+            with self._lock:
+                snap = self._snapshot
+            if snap is not None and not snap.stale:
+                return snap
+            return self._fetch_and_store()
+        finally:
+            self._refresh_lock.release()
+
+    def _kick_refresh(self):
+        if self._refresh_lock.locked():
+            return
+        thread = threading.Thread(target=self._refresh_quiet, name="dashboard-kick", daemon=True)
+        thread.start()
+
+    def _refresh_quiet(self):
+        try:
+            self.refresh_if_stale()
+        except Exception as exc:  # 后台线程不能把异常抛回请求路径
+            self._log(f"后台补数失败：{exc}")
+
+    def _fetch_and_store(self):
+        started = time.monotonic()
+        self._attempted_at = time.time()
+        with self._lock:
+            snap = self._snapshot
+        try:
+            cards = self._source()
+        except Exception as exc:  # 取数失败：保留上一份好快照
+            message = f"{type(exc).__name__}: {exc}"
+            with self._lock:
+                self._last_error = message
+                self._cond.notify_all()
+            self._log(f"刷新失败：{message}")
+            if snap is None:
+                raise SourceError(message)
+            return snap
+        fetch_ms = int(round((time.monotonic() - started) * 1000))
+        summary = aggregate(
+            cards,
+            tz_offset=self._tz_offset,
+            max_events=self._max_events,
+            max_done_cards=self._max_done_cards,
+            source=self._source_label,
+            meta={"fetch_ms": fetch_ms, "fetched_at": _iso(datetime.now(timezone.utc))},
+        )
+        with self._lock:
+            self._generation += 1
+            snap = Snapshot(
+                summary=summary,
+                cards_by_id={
+                    str(c.get("id") or ""): _card_detail(c)
+                    for c in cards if c.get("id")
+                },
+                fetched_at=time.time(),
+                fetch_ms=fetch_ms,
+                generation=self._generation,
+                from_cache=False,
+                ttl=self._ttl,
+            )
+            self._snapshot = snap
+            self._last_error = ""
+            self._fetches += 1
+            self._cond.notify_all()
+        self._persist(snap)
+        self._log(f"刷新完成：{len(cards)} 张卡 / {fetch_ms} ms")
+        return snap
+
+    # -- 落盘缓存（冷启动快） ---------------------------------------------
+    def _persist(self, snap):
+        if self._cache_file is None:
+            return
+        try:
+            self._cache_file.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "saved_at": _iso(datetime.now(timezone.utc)),
+                "fetched_at": snap.fetched_at,
+                "fetch_ms": snap.fetch_ms,
+                "summary": snap.payload(),
+            }
+            fd, tmp = tempfile.mkstemp(prefix=".dashboard-", suffix=".json",
+                                       dir=str(self._cache_file.parent))
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False)
+            os.replace(tmp, str(self._cache_file))
+        except OSError as exc:
+            self._log(f"写缓存失败（忽略）：{exc}")
+
+    def load_cache(self):
+        """启动时先读盘；仅当盘上快照还在 TTL 内才算数。"""
+        if self._cache_file is None or not self._cache_file.is_file():
+            return None
+        try:
+            payload = json.loads(self._cache_file.read_text(encoding="utf-8"))
+            summary = payload["summary"]
+            fetched_at = float(payload.get("fetched_at") or 0.0)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self._log(f"读缓存失败（忽略）：{exc}")
+            return None
+        if time.time() - fetched_at > self._ttl:
+            self._log("盘上快照已过期，等后台刷新")
+            return None
+        cards = []
+        for view in summary.get("cards") or []:
+            if isinstance(view, dict):
+                cards.append(view)
+        with self._lock:
+            self._generation += 1
+            self._snapshot = Snapshot(
+                summary=summary,
+                cards_by_id={str(c.get("id") or ""): c for c in cards if c.get("id")},
+                fetched_at=fetched_at,
+                fetch_ms=int(payload.get("fetch_ms") or 0),
+                generation=self._generation,
+                from_cache=True,
+                ttl=self._ttl,
+            )
+            self._cond.notify_all()
+        self._log("已从缓存恢复快照")
+        return self._snapshot
+
+
+class Refresher(threading.Thread):
+    """后台刷新：按间隔刷新，连续失败则指数退避（最长 8 倍间隔 / 15 分钟）。"""
+
+    def __init__(self, dashboard, interval=DEFAULT_REFRESH, log=None):
+        super().__init__(name="dashboard-refresher", daemon=True)
+        self.dashboard = dashboard
+        self.interval = max(1.0, float(interval))
+        self._stop = threading.Event()
+        self._log = log or (lambda *a, **k: None)
+
+    def stop(self):
+        self._stop.set()
+
+    def run(self):
+        delay = 0.0  # 起来先刷一次
+        failures = 0
+        while not self._stop.is_set():
+            if delay:
+                if self._stop.wait(delay):
+                    break
+            try:
+                self.dashboard.refresh(force=True)
+                failures = 0
+                delay = self.interval
+            except Exception as exc:
+                failures += 1
+                delay = min(self.interval * (2 ** min(failures, 4)), 900.0)
+                self._log(f"第 {failures} 次刷新失败，{delay:.0f}s 后重试：{exc}")
+
+
+# --------------------------------------------------------------------------
+# HTTP 层
+# --------------------------------------------------------------------------
+def _json_bytes(obj) -> bytes:
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+class DashboardHandler(BaseHTTPRequestHandler):
+    server_version = "hive-dashboard/1.0"
+    protocol_version = "HTTP/1.1"
+
+    # -- 公共 -------------------------------------------------------------
+    def log_message(self, fmt, *args):  # 默认日志太吵，走 server.verbose
+        if getattr(self.server, "verbose", False):
+            sys.stderr.write("[dashboard] %s - %s\n" % (self.address_string(), fmt % args))
+
+    def _cors_origin(self):
+        origin = self.headers.get("Origin") or ""
+        if not origin:
+            return ""
+        for pattern in getattr(self.server, "allowed_origins", ()) or ():
+            if pattern == "*":
+                return "*"
+            if fnmatch.fnmatchcase(origin, pattern):
+                return origin
+        return ""
+
+    def _send_common_headers(self, origin):
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Cache-Control, Last-Event-ID")
+            self.send_header("Access-Control-Max-Age", "600")
+            if origin != "*":
+                self.send_header("Vary", "Origin")
+
+    def _send_json(self, obj, code=200):
+        body = _json_bytes(obj)
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self._send_common_headers(self._cors_origin())
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _send_error_json(self, code, error, detail="", **extra):
+        payload = {"error": error, "code": code}
+        if detail:
+            payload["detail"] = detail
+        payload.update(extra)
+        self._send_json(payload, code=code)
+
+    # -- 路由 -------------------------------------------------------------
+    def do_OPTIONS(self):  # noqa: N802 - stdlib 约定
+        self.send_response(204)
+        self._send_common_headers(self._cors_origin())
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_HEAD(self):  # noqa: N802
+        self.do_GET()
+
+    def do_GET(self):  # noqa: N802
+        parsed = urlparse(self.path)
+        path = unquote(parsed.path or "/")
+        if len(path) > 1 and path.endswith("/"):
+            path = path.rstrip("/")
+
+        if path in ("/api", ""):
+            self._send_json({"service": "hive-dashboard", "endpoints": [
+                "/api/summary", "/api/stream", "/api/card/<tid>", "/api/healthz"]})
+            return
+        if path == "/api/healthz":
+            snap = self.server.dashboard.cached()
+            self._send_json({
+                "ok": True,
+                "snapshot": snap is not None,
+                "age_s": round(snap.age_s, 1) if snap else None,
+                "last_error": self.server.dashboard.last_error(),
+            })
+            return
+        if path == "/api/summary":
+            self._handle_summary()
+            return
+        if path == "/api/stream":
+            self._handle_stream()
+            return
+        if path.startswith("/api/card/"):
+            self._handle_card(path[len("/api/card/"):])
+            return
+        self._send_error_json(404, "not_found", f"没有这个接口：{path}",
+                              endpoints=["/api/summary", "/api/stream",
+                                         "/api/card/<tid>", "/api/healthz"])
+
+    # -- 具体接口 ---------------------------------------------------------
+    def _handle_summary(self):
+        dashboard = self.server.dashboard
+        snap = dashboard.peek(wait=getattr(self.server, "first_wait", 0.0))
+        if snap is None:
+            self._send_error_json(503, "warming", dashboard.last_error() or "首份快照还没取到",
+                                  hint="稍后重试；/api/healthz 可看取数状态")
+            return
+        self._send_json(snap.payload())
+
+    def _handle_card(self, tid):
+        tid = (tid or "").strip()
+        if not TID_PATTERN.match(tid):
+            self._send_error_json(400, "bad_tid", "任务 id 形如 T-0676")
+            return
+        dashboard = self.server.dashboard
+        snap = dashboard.peek(wait=getattr(self.server, "first_wait", 0.0))
+        if snap is None:
+            self._send_error_json(503, "warming", dashboard.last_error() or "首份快照还没取到")
+            return
+        card = dashboard.card(tid)
+        if card is None:
+            self._send_error_json(404, "card_not_found", f"没有这张卡：{tid}")
+            return
+        self._send_json(card)
+
+    def _handle_stream(self):
+        dashboard = self.server.dashboard
+        interval = float(getattr(self.server, "stream_interval", DEFAULT_STREAM_INTERVAL) or 3.0)
+        origin = self._cors_origin()
+
+        self.close_connection = True  # 流靠关连接结束，不设 Content-Length
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store, no-transform")
+        self.send_header("X-Accel-Buffering", "no")
+        self._send_common_headers(origin)
+        self.end_headers()
+
+        write = self.wfile.write
+
+        def emit(payload):
+            write(b"data: " + _json_bytes(payload) + b"\n\n")
+            self.wfile.flush()
+
+        try:
+            write(f"retry: {STREAM_RETRY_MS}\n\n".encode("utf-8"))
+            self.wfile.flush()
+            sent = -1
+            while True:
+                snap, generation = dashboard.wait(sent, interval)
+                if snap is not None and generation != sent:
+                    emit({"summary": snap.payload()})
+                    sent = generation
+                else:
+                    emit({
+                        "type": "heartbeat",
+                        "ts": _iso(datetime.now(timezone.utc)),
+                        "age_s": round(snap.age_s, 1) if snap else None,
+                        "snapshot": snap is not None,
+                    })
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+
+
+def make_server(dashboard, *, host=DEFAULT_HOST, port=DEFAULT_PORT,
+                allowed_origins=None, stream_interval=DEFAULT_STREAM_INTERVAL,
+                first_wait=0.0, verbose=False):
+    server = ThreadingHTTPServer((host, int(port)), DashboardHandler)
+    server.daemon_threads = True
+    server.dashboard = dashboard
+    server.allowed_origins = tuple(allowed_origins or ())
+    server.stream_interval = float(stream_interval)
+    server.first_wait = float(first_wait)
+    server.verbose = bool(verbose)
+    return server
+
+
+# --------------------------------------------------------------------------
+# 命令行
+# --------------------------------------------------------------------------
+def _default_hive_dir() -> Path:
+    """找协调仓：$HIVE_DIR 优先；否则从脚本往上几层找带 hive.py 的 hive/ 目录。
+
+    worktree 布局下脚本在 .worktrees/<agent>/<tid>/scripts/ 里，协调仓在更上层，
+    所以不能只看“脚本同级”。
+    """
+    env = os.environ.get("HIVE_DIR")
+    if env:
+        return Path(env)
+    here = Path(__file__).resolve()
+    roots = [here.parents[i] for i in range(1, min(6, len(here.parents)))]
+    roots.append(Path.cwd())
+    for root in roots:
+        candidate = root / "hive"
+        if (candidate / "hive.py").is_file():
+            return candidate
+        if (root / "hive.py").is_file():
+            return root
+    return here.parents[1].parent / "hive"
+
+
+def _default_cache_file() -> Path:
+    env = os.environ.get("DASHBOARD_CACHE_FILE")
+    if env:
+        return Path(env)
+    return Path(tempfile.gettempdir()) / "hive-dashboard-summary.json"
+
+
+def build_parser(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="dashboard_api.py",
+        description="hive 看板只读聚合 API + SSE（T-0676）",
+    )
+    parser.add_argument("--serve", action="store_true", help="起 HTTP 服务（默认行为）")
+    parser.add_argument("--once", action="store_true", help="只取一次数，打印后退出")
+    parser.add_argument("--json", action="store_true", help="--once 时输出 JSON（默认就是）")
+    parser.add_argument("--pretty", action="store_true", help="--once 时缩进输出")
+    parser.add_argument("--host", default=os.environ.get("DASHBOARD_API_HOST", DEFAULT_HOST))
+    parser.add_argument("--port", type=int,
+                        default=int(os.environ.get("DASHBOARD_API_PORT", DEFAULT_PORT)))
+    parser.add_argument("--hive-dir", default=str(_default_hive_dir()),
+                        help="协调仓路径（默认 $HIVE_DIR 或仓库同级的 hive/）")
+    parser.add_argument("--python", default=os.environ.get("DASHBOARD_PYTHON") or sys.executable,
+                        help="跑 hive.py 的解释器")
+    parser.add_argument("--status-file", default="",
+                        help="改用本地状态 JSON（离线演示/联调），不再起子进程")
+    parser.add_argument("--cache-file", default=str(_default_cache_file()),
+                        help="快照落盘路径；传空串关闭（DASHBOARD_CACHE_FILE）")
+    parser.add_argument("--ttl", type=float, default=DEFAULT_TTL,
+                        help=f"快照保鲜秒数，超过就同步刷新（默认 {DEFAULT_TTL:.0f}）")
+    parser.add_argument("--refresh", type=float, default=DEFAULT_REFRESH,
+                        help=f"后台刷新间隔秒数（默认 {DEFAULT_REFRESH:.0f}）")
+    parser.add_argument("--stream-interval", type=float, default=DEFAULT_STREAM_INTERVAL,
+                        help=f"SSE 心跳间隔秒数（默认 {DEFAULT_STREAM_INTERVAL:.0f}）")
+    parser.add_argument("--max-events", type=int, default=DEFAULT_MAX_EVENTS)
+    parser.add_argument("--max-done-cards", type=int, default=DEFAULT_MAX_DONE_CARDS)
+    parser.add_argument("--first-wait", type=float,
+                        default=float(os.environ.get("DASHBOARD_FIRST_WAIT", 5.0)),
+                        help="冷启动时一个请求最多等首份快照几秒（默认 5，超时回 503）")
+    parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT,
+                        help="单次取数超时秒数")
+    parser.add_argument("--tz-offset", type=int, default=8, help="“今天”按哪个时区切（默认 +8）")
+    parser.add_argument("--allow-origin", action="append", default=None,
+                        help="允许跨域的来源，可重复；支持 * 与 http://localhost:*（默认见下）")
+    parser.add_argument("--allow-autosync", action="store_true",
+                        help="允许 hive 自己 autosync（默认关闭，看板不改协调仓）")
+    parser.add_argument("--no-cache", action="store_true", help="等价 --cache-file ''")
+    parser.add_argument("-v", "--verbose", action="store_true")
+    return parser
+
+
+DEFAULT_ORIGINS = (
+    "https://hiveteam.quye.com",
+    "https://quye.com",
+    "http://localhost:*",
+    "http://127.0.0.1:*",
+)
+
+
+def _build_source(args):
+    if args.status_file:
+        return StatusFile(args.status_file), "status-file"
+    return StatusCommand(
+        args.hive_dir,
+        python=args.python,
+        timeout=args.timeout,
+        allow_autosync=args.allow_autosync,
+    ), "hive-status"
+
+
+def main(argv=None) -> int:
+    try:  # Windows 控制台默认 GBK，中文 JSON 得自己钉住
+        sys.stdout.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError):
+        pass
+
+    args = build_parser(argv).parse_args(argv)
+    log = (lambda msg: sys.stderr.write(f"[dashboard] {msg}\n")) if args.verbose else (lambda msg: None)
+
+    source, label = _build_source(args)
+    cache_file = "" if args.no_cache else (args.cache_file or "")
+    dashboard = Dashboard(
+        source,
+        ttl=args.ttl,
+        tz_offset=args.tz_offset,
+        max_events=args.max_events,
+        max_done_cards=args.max_done_cards,
+        cache_file=cache_file or None,
+        source_label=label,
+        log=log,
+    )
+
+    if args.once or not args.serve:
+        try:
+            snap = dashboard.refresh(force=True)
+        except SourceError as exc:
+            sys.stderr.write(f"[dashboard] 取数失败：{exc}\n")
+            return 1
+        payload = snap.payload()
+        sys.stdout.write(json.dumps(payload, ensure_ascii=False,
+                                    indent=2 if args.pretty else None))
+        sys.stdout.write("\n")
+        return 0
+
+    origins = tuple(args.allow_origin) if args.allow_origin else DEFAULT_ORIGINS
+    dashboard.load_cache()
+    server = make_server(
+        dashboard,
+        host=args.host,
+        port=args.port,
+        allowed_origins=origins,
+        stream_interval=args.stream_interval,
+        first_wait=args.first_wait,
+        verbose=args.verbose,
+    )
+    refresher = Refresher(dashboard, interval=args.refresh, log=log)
+    refresher.start()
+    host, port = server.server_address[:2]
+    sys.stderr.write(
+        f"[dashboard] 只读看板 API 已起：http://{host}:{port} "
+        f"(ttl={args.ttl:.0f}s refresh={args.refresh:.0f}s source={label})\n"
+    )
+    sys.stderr.flush()
+    try:
+        server.serve_forever(poll_interval=0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        refresher.stop()
+        server.shutdown()
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
