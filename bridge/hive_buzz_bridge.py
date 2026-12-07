@@ -18,6 +18,9 @@
   不是状态事件），只认 agent 钥公钥，然后以该 agent 名义调
   `hive take <tid> --agent <agent>` 回写 hive；抢不到/租约冲突时不写 hive，
   改发 `card.blocked` 说明原因。详见 `docs/d11-认领回写.md`。
+- D12 起常驻：`--watch` 按 `--interval`（默认 30s）循环调 `run_cycle`，每轮重读
+  卡片/租约、靠账本 idem 只投变化的事件；单轮 relay/hive 失败不退出进程，
+  收到 SIGINT/SIGTERM/SIGHUP 跑完当前轮再退（exit 0）。`--once`/默认仍是单轮。
 - D8 起按契约 §4.2 分签：`card.created`/`card.approved` 用人钥，
   `card.claimed` 用 agent 钥，`card.landed`/`card.blocked` 用 bridge 钥；
   三类密钥读取 D6 的 `D6_<ROLE>_KEY(_FILE)`，缺对应密钥直接报错（exit 2），
@@ -34,6 +37,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1602,42 +1606,9 @@ def verify_content(cfg: Config, template: dict) -> str:
     return "；".join(errors[:3])
 
 
-def run(argv=None, hive_writer=None, take_writer=None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="hive_buzz_bridge",
-        description="hive 卡片 ↔ Buzz 频道双向同步（契约 v0）",
-    )
-    parser.add_argument("--dry-run", action="store_true", help="只打印将发的事件，不发布")
-    parser.add_argument("--once", action="store_true", help="跑一轮就退出（默认行为）")
-    parser.add_argument("--strict", action="store_true", help="契约校验失败则以 exit 4 退出")
-    parser.add_argument("--version", action="version", version=VERSION)
-    args = parser.parse_args(argv)
-
-    try:
-        cfg = Config.from_env(dry_run=args.dry_run)
-    except ValueError as exc:
-        log("配置错误：%s" % exc)
-        return EXIT_CONFIG
-
-    try:
-        signers = load_signers(cfg, dry_run=args.dry_run)
-    except ValueError as exc:
-        log("配置错误：%s" % exc)
-        return EXIT_CONFIG
-
-    publisher = (NullPublisher(signers[ROLE_BRIDGE]["pubkey"], signers)
-                 if args.dry_run else BuzzCliPublisher(cfg, signers))
-    log("bridge %s 启动：project=%s relay=%s signers=%s%s" % (
-        VERSION, cfg.project, cfg.relay_url,
-        ",".join("%s:%s" % (role, signers[role]["pubkey"][:12]) for role in ROLES),
-        "（dry-run）" if args.dry_run else ""))
-
-    try:
-        ledger = Ledger(cfg.ledger_path)
-    except ValueError as exc:
-        log(str(exc))
-        return EXIT_CONFIG
-
+def run_cycle(cfg: Config, signers: dict, publisher, ledger: "Ledger", args,
+              hive_writer=None, take_writer=None) -> int:
+    """跑一轮投影（原 `--once` 的全部逻辑）。常驻模式按间隔反复调用它。"""
     cards = load_cards(cfg)
     leases = load_leases(cfg, cards)
     log("读到 %d 张卡、%d 条 lease" % (len(cards), len(leases)))
@@ -1791,6 +1762,120 @@ def run(argv=None, hive_writer=None, take_writer=None) -> int:
     if args.strict and contract_errors:
         return EXIT_CONTRACT
     return EXIT_OK
+
+
+def watch_forever(cfg: Config, signers: dict, publisher, ledger: "Ledger", args,
+                  hive_writer=None, take_writer=None) -> int:
+    """常驻守护：按间隔反复跑 run_cycle，单轮失败不退出。
+
+    - 每轮重新读卡/租约（`run_cycle` 内部做），账本按 idem 去重 → 只投影变化的卡；
+    - relay/hive 抖动只影响本轮，记日志后下一轮继续（进程级崩溃交给 systemd
+      `Restart=always` / cron `@reboot`）；
+    - SIGINT/SIGTERM/SIGHUP 置停止标记，当前轮跑完再退，退出码 0。
+    """
+    stop = {"flag": False, "reason": ""}
+    previous = {}
+
+    def _handle(signum, _frame):
+        stop["flag"] = True
+        stop["reason"] = "signal %s" % signum
+
+    for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            previous[sig] = signal.getsignal(sig)
+            signal.signal(sig, _handle)
+        except (ValueError, OSError):  # 非主线程/平台不支持
+            pass
+
+    interval = max(0, int(getattr(args, "interval", 30) or 0))
+    max_cycles = max(0, int(getattr(args, "max_cycles", 0) or 0))
+    cycle = 0
+    try:
+        while not stop["flag"]:
+            cycle += 1
+            started = time.time()
+            try:
+                code = run_cycle(cfg, signers, publisher, ledger, args,
+                                 hive_writer=hive_writer, take_writer=take_writer)
+            except Exception as exc:  # 守护进程不允许被单轮异常打死
+                code = EXIT_RELAY
+                log("第 %d 轮异常（已捕获，继续常驻）：%s: %s"
+                    % (cycle, type(exc).__name__, redact(str(exc))[:300]))
+                try:
+                    ledger.save()
+                except OSError as save_exc:
+                    log("账本保存失败（忽略）：%s" % save_exc)
+            log("第 %d 轮结束：exit=%d，用时 %.1fs；下一轮 %ds 后"
+                % (cycle, code, time.time() - started, interval))
+            if max_cycles and cycle >= max_cycles:
+                break
+            if stop["flag"]:
+                break
+            if interval:
+                time.sleep(interval)
+    finally:
+        for sig, handler in previous.items():
+            try:
+                signal.signal(sig, handler)
+            except (ValueError, OSError):
+                pass
+    log("bridge 常驻退出（%s），共 %d 轮" % (stop["reason"] or "max-cycles", cycle))
+    return EXIT_OK
+
+
+def run(argv=None, hive_writer=None, take_writer=None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="hive_buzz_bridge",
+        description="hive 卡片 ↔ Buzz 频道双向同步（契约 v0）",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="只打印将发的事件，不发布")
+    parser.add_argument("--once", action="store_true", help="跑一轮就退出（默认行为）")
+    parser.add_argument("--watch", action="store_true",
+                        help="常驻守护：按 --interval 循环投影（D12）")
+    parser.add_argument("--interval", type=int,
+                        default=int(_env("BRIDGE_INTERVAL", "30") or 30),
+                        help="常驻模式下一轮的间隔秒数（默认 30，0=不停顿）")
+    parser.add_argument("--max-cycles", dest="max_cycles", type=int, default=0,
+                        help="常驻模式最多跑几轮（0=无限，测试用）")
+    parser.add_argument("--strict", action="store_true", help="契约校验失败则以 exit 4 退出")
+    parser.add_argument("--version", action="version", version=VERSION)
+    args = parser.parse_args(argv)
+
+    try:
+        cfg = Config.from_env(dry_run=args.dry_run)
+    except ValueError as exc:
+        log("配置错误：%s" % exc)
+        return EXIT_CONFIG
+
+    try:
+        signers = load_signers(cfg, dry_run=args.dry_run)
+    except ValueError as exc:
+        log("配置错误：%s" % exc)
+        return EXIT_CONFIG
+
+    publisher = (NullPublisher(signers[ROLE_BRIDGE]["pubkey"], signers)
+                 if args.dry_run else BuzzCliPublisher(cfg, signers))
+    log("bridge %s 启动：project=%s relay=%s signers=%s%s" % (
+        VERSION, cfg.project, cfg.relay_url,
+        ",".join("%s:%s" % (role, signers[role]["pubkey"][:12]) for role in ROLES),
+        "（dry-run）" if args.dry_run else ""))
+
+    try:
+        ledger = Ledger(cfg.ledger_path)
+    except ValueError as exc:
+        log(str(exc))
+        return EXIT_CONFIG
+
+    if args.watch:
+        log("常驻模式：interval=%ss，max_cycles=%s"
+            % (args.interval, args.max_cycles or "∞"))
+        return watch_forever(cfg, signers, publisher, ledger, args,
+                             hive_writer=hive_writer, take_writer=take_writer)
+    return run_cycle(cfg, signers, publisher, ledger, args,
+                     hive_writer=hive_writer, take_writer=take_writer)
 
 
 def main():

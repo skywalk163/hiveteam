@@ -1288,3 +1288,97 @@ def test_claim_end_to_end_conflict_publishes_blocked_not_claimed(tmp_path, hive,
     assert bridge.run([]) == bridge.EXIT_OK
     blocked_events = [c for _, c in published if c["event"] == "card.blocked"]
     assert len(blocked_events) == 1, "冲突事件已发过，不应重发"
+
+
+# --------------------------------------------------------------------------
+# D12 常驻化：守护循环 + 增量投影
+# --------------------------------------------------------------------------
+class RecordingPublisher:
+    def __init__(self, log):
+        self.log = log
+        self.pubkey = PUBKEY
+        self.signers = SIGNERS
+
+    def publish(self, template, role="bridge"):
+        content = json.loads(template["content"])
+        self.log.append(content["event"])
+        event_id = bridge.canonical_id(
+            self.signers[role]["pubkey"], template["created_at"], template["kind"],
+            template["tags"], template["content"])
+        return bridge.PublishResult(event_id=event_id, accepted=True, message="", rc=0)
+
+
+def prepare_run(monkeypatch, hive, tmp_path):
+    monkeypatch.setenv("HIVE_DIR", str(hive))
+    monkeypatch.setenv("PROJECT", "hiveteam")
+    monkeypatch.setenv("BRIDGE_STATE_DIR", str(tmp_path / "state"))
+    set_signer_env(monkeypatch, tmp_path)
+    fake_channel(monkeypatch)
+
+
+def test_watch_runs_multiple_cycles_and_stops(tmp_path, hive, monkeypatch, capsys):
+    events = []
+    monkeypatch.setattr(bridge, "BuzzCliPublisher",
+                        lambda cfg, signers=None: RecordingPublisher(events))
+    monkeypatch.setattr(bridge, "load_result", lambda cfg, tid: None)
+    prepare_run(monkeypatch, hive, tmp_path)
+
+    assert bridge.run(["--watch", "--interval", "0", "--max-cycles", "2"]) == bridge.EXIT_OK
+
+    assert events == ["card.created"], "第二轮没有新变化，不应重复投影"
+    err = capsys.readouterr().err
+    assert "第 1 轮结束" in err and "第 2 轮结束" in err
+    assert "常驻退出" in err
+
+
+def test_incremental_projection_only_changed_card(tmp_path, hive, monkeypatch):
+    events = []
+    monkeypatch.setattr(bridge, "BuzzCliPublisher",
+                        lambda cfg, signers=None: RecordingPublisher(events))
+    monkeypatch.setattr(bridge, "load_result", lambda cfg, tid: None)
+    prepare_run(monkeypatch, hive, tmp_path)
+    write_card(hive, tid="T-9002", state="ready", title="第二张卡")
+
+    assert bridge.run([]) == bridge.EXIT_OK
+    assert sorted(events) == ["card.created", "card.created"]
+
+    events.clear()
+    write_card(hive, tid="T-9002", state="failed", title="第二张卡")
+
+    assert bridge.run([]) == bridge.EXIT_OK
+    assert events == ["card.blocked"], "只有状态变化的 T-9002 出新事件"
+    ledger = json.loads((tmp_path / "state" / "ledger.json").read_text(encoding="utf-8"))
+    assert ledger["cards"]["T-9001"]["counts"] == {"card.created": 1}
+    assert ledger["cards"]["T-9002"]["counts"] == {"card.created": 1, "card.blocked": 1}
+
+
+def test_watch_survives_relay_failure(tmp_path, hive, monkeypatch):
+    attempts = []
+
+    class DeadPublisher:
+        def __init__(self, cfg, signers=None):
+            self.pubkey = PUBKEY
+            self.signers = SIGNERS
+
+        def publish(self, template, role="bridge"):
+            attempts.append(json.loads(template["content"])["event"])
+            raise bridge.RelayUnreachable("connect: connection refused")
+
+    monkeypatch.setattr(bridge, "BuzzCliPublisher", DeadPublisher)
+    monkeypatch.setattr(bridge, "load_result", lambda cfg, tid: None)
+    prepare_run(monkeypatch, hive, tmp_path)
+
+    assert bridge.run(["--watch", "--interval", "0", "--max-cycles", "2"]) == bridge.EXIT_OK
+    assert attempts == ["card.created", "card.created"], "每轮都重试，进程不退出"
+
+
+def test_watch_hive_cli_missing_falls_back_to_md(tmp_path, hive, monkeypatch):
+    """hive.py 不存在（hive CLI 不可用）时仍按卡面 md 投影，不编造状态。"""
+    events = []
+    monkeypatch.setattr(bridge, "BuzzCliPublisher",
+                        lambda cfg, signers=None: RecordingPublisher(events))
+    prepare_run(monkeypatch, hive, tmp_path)
+    assert not (tmp_path / "hive" / "hive.py").exists()
+
+    assert bridge.run(["--watch", "--interval", "0", "--max-cycles", "1"]) == bridge.EXIT_OK
+    assert events == ["card.created"]
