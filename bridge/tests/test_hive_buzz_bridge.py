@@ -87,6 +87,7 @@ def make_config(tmp_path, hive_dir, with_key=True):
         human_key_file=str(human_key) if with_key else "",
         agent_key_file=str(agent_key) if with_key else "",
         bridge_key_file=str(bridge_key) if with_key else "",
+        agent_id="lightharness-fb98",
     )
 
 
@@ -945,3 +946,345 @@ def test_writeback_failure_retries_without_republish(tmp_path, hive, monkeypatch
     assert attempts == ["T-9001", "T-9001"]
     ledger = json.loads((tmp_path / "state" / "ledger.json").read_text(encoding="utf-8"))
     assert ledger["cards"]["T-9001"]["approval"]["writeback"] == "done"
+
+
+# --------------------------------------------------------------------------
+# D11 认领回写闭环：频道认领 → hive take → card.claimed（agent 签）
+# --------------------------------------------------------------------------
+CLAIM_MSG_ID = "c" * 64
+
+
+def claim_row(text="claim T-9001", pubkey=AGENT_PUBKEY, tid_msg=CLAIM_MSG_ID,
+              created_at=1700000600):
+    return {"id": tid_msg, "pubkey": pubkey, "content": text,
+            "created_at": created_at, "kind": 9}
+
+
+def test_claim_request_tid_parsing():
+    assert bridge.claim_request_tid("claim T-9001") == "T-9001"
+    assert bridge.claim_request_tid("  CLAIM t-9001  ") == "T-9001"
+    assert bridge.claim_request_tid('{"action":"claim","tid":"T-9001"}') == "T-9001"
+    assert bridge.claim_request_tid('{"action":"take","tid":"T-9001"}') == "T-9001"
+    assert bridge.claim_request_tid("claim") == ""
+    assert bridge.claim_request_tid("claim T-90") == ""
+    assert bridge.claim_request_tid("我要 claim 这张卡") == ""
+    assert bridge.claim_request_tid('{"action":"claim","tid":"nope"}') == ""
+    assert bridge.claim_request_tid(None) == ""
+
+
+def test_collect_claim_request_from_agent_key(tmp_path, hive):
+    cfg = make_config(tmp_path, hive)
+    cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
+    ledger = bridge.Ledger(cfg.ledger_path)
+    seed_created(ledger)
+
+    claims, rejected = bridge.collect_claim_requests(
+        cfg, cards, ledger, SIGNERS, fetch=lambda uuid: [claim_row()])
+
+    assert list(claims) == ["T-9001"]
+    assert rejected == []
+    entry = ledger.claim("T-9001")
+    assert entry["pubkey"] == AGENT_PUBKEY
+    assert entry["event_id"] == CLAIM_MSG_ID
+    assert entry["writeback"] == "pending"
+    assert entry["agent"] == "lightharness-fb98", "身份取 D6_AGENT_ID / BUZZ_AGENT_MAP，不取消息正文"
+
+
+def test_collect_claim_uses_pubkey_agent_map(tmp_path, hive):
+    cfg = make_config(tmp_path, hive)
+    cfg.agent_id = ""
+    cfg.agent_map = {AGENT_PUBKEY: "scnet-win"}
+    cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
+    ledger = bridge.Ledger(cfg.ledger_path)
+    seed_created(ledger)
+
+    claims, _ = bridge.collect_claim_requests(
+        cfg, cards, ledger, SIGNERS, fetch=lambda uuid: [claim_row()])
+
+    assert list(claims) == ["T-9001"]
+    assert ledger.claim("T-9001")["agent"] == "scnet-win"
+
+
+def test_collect_claim_rejects_when_agent_identity_unmapped(tmp_path, hive):
+    cfg = make_config(tmp_path, hive)
+    cfg.agent_id = ""
+    cfg.agent_map = {}
+    cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
+    ledger = bridge.Ledger(cfg.ledger_path)
+    seed_created(ledger)
+
+    claims, rejected = bridge.collect_claim_requests(
+        cfg, cards, ledger, SIGNERS, fetch=lambda uuid: [claim_row()])
+
+    assert claims == {}
+    assert rejected == [("T-9001", AGENT_PUBKEY, "claim_agent_unmapped")]
+    assert ledger.claim("T-9001") == {}, "身份映射不上时不能拿别人的名字去 take"
+
+
+def test_collect_claim_request_rejects_non_agent_key(tmp_path, hive):
+    cfg = make_config(tmp_path, hive)
+    cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
+    ledger = bridge.Ledger(cfg.ledger_path)
+    seed_created(ledger)
+
+    claims, rejected = bridge.collect_claim_requests(
+        cfg, cards, ledger, SIGNERS, fetch=lambda uuid: [claim_row(pubkey=PUBKEY)])
+
+    assert claims == {}
+    assert rejected == [("T-9001", PUBKEY, "claim_from_non_agent")]
+    assert ledger.claim("T-9001") == {}, "非 agent 钥的认领不能记账"
+
+
+def test_collect_claim_request_ignores_unrelated_messages(tmp_path, hive):
+    cfg = make_config(tmp_path, hive)
+    cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
+    ledger = bridge.Ledger(cfg.ledger_path)
+    seed_created(ledger)
+
+    rows = [claim_row(text="大家好"), claim_row(text="claim T-9002"),
+            claim_row(text="claim T-9001", tid_msg="d" * 64)]
+    claims, rejected = bridge.collect_claim_requests(
+        cfg, cards, ledger, SIGNERS, fetch=lambda uuid: rows)
+
+    assert list(claims) == ["T-9001"]
+    assert rejected == []
+    assert ledger.claim("T-9001")["event_id"] == "d" * 64
+
+
+def test_take_claims_calls_hive_take_with_agent_identity(tmp_path, hive):
+    cfg = make_config(tmp_path, hive)
+    ledger = bridge.Ledger(cfg.ledger_path)
+    ledger.set_claim("T-9001", CLAIM_MSG_ID, "lightharness-fb98", AGENT_PUBKEY, 1700000600)
+    seen = []
+
+    class FakeTake:
+        def take(self, tid, agent):
+            seen.append((tid, agent))
+            return bridge.TakeResult(ok=True)
+
+    assert bridge.take_claims(cfg, {}, ledger, SIGNERS, writer=FakeTake()) is True
+    assert seen == [("T-9001", "lightharness-fb98")]
+    assert ledger.claim("T-9001")["writeback"] == "done"
+
+
+def test_take_conflict_marks_blocked_and_emits_card_blocked(tmp_path, hive):
+    cfg = make_config(tmp_path, hive)
+    cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
+    ledger = bridge.Ledger(cfg.ledger_path)
+    seed_created(ledger)
+    ledger.set_claim("T-9001", CLAIM_MSG_ID, "lightharness-fb98", AGENT_PUBKEY, 1700000600)
+
+    class ConflictTake:
+        def take(self, tid, agent):
+            raise bridge.ClaimWritebackError("hive take 冲突：T-9001 已被 doubao-win 领取",
+                                             conflict=True)
+
+    assert bridge.take_claims(cfg, cards, ledger, SIGNERS, writer=ConflictTake()) is True
+    entry = ledger.claim("T-9001")
+    assert entry["writeback"] == "blocked"
+    assert "已被 doubao-win 领取" in entry["detail"]
+
+    planned, _ = bridge.plan(cfg, cards, {}, ledger, SIGNERS)
+    assert [p.event for p in planned] == ["card.blocked"], "冲突要发 card.blocked"
+    item = planned[0]
+    assert item.claim_conflict is True
+    assert item.signer_role == bridge.ROLE_BRIDGE
+    content = json.loads(item.template["content"])
+    assert content["state"] == "blocked"
+    assert "已被 doubao-win 领取" in content["card"]["detail"]
+    assert content["occurred_at"] == bridge.time_string(1700000600)
+
+
+def test_claim_conflict_blocked_content_passes_d2_schema(tmp_path, hive):
+    import sys
+    from pathlib import Path
+
+    repo = Path(bridge.__file__).resolve().parents[1]
+    sys.path.insert(0, str(repo / "scripts"))
+    import validate_contract as vc
+
+    schema = json.loads((repo / "contracts" / "events.schema.json").read_text(encoding="utf-8"))
+    cfg = make_config(tmp_path, hive)
+    cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
+    ledger = bridge.Ledger(cfg.ledger_path)
+    seed_created(ledger)
+    ledger.set_claim("T-9001", CLAIM_MSG_ID, "lightharness-fb98", AGENT_PUBKEY, 1700000600)
+    ledger.mark_claim_writeback("T-9001", "blocked", "hive take 冲突：已被 doubao-win 领取")
+
+    planned, _ = bridge.plan(cfg, cards, {}, ledger, SIGNERS)
+    content = json.loads(planned[0].template["content"])
+    assert vc.validate(content, schema["$defs"]["content"], schema, "content") == []
+
+
+def test_claimed_content_passes_d2_schema(tmp_path, hive):
+    import sys
+    from pathlib import Path
+
+    repo = Path(bridge.__file__).resolve().parents[1]
+    sys.path.insert(0, str(repo / "scripts"))
+    import validate_contract as vc
+
+    schema = json.loads((repo / "contracts" / "events.schema.json").read_text(encoding="utf-8"))
+    cfg = make_config(tmp_path, hive)
+    cards = bridge.load_cards_from_md(os.path.join(hive, "tasks", "hiveteam"))
+    ledger = bridge.Ledger(cfg.ledger_path)
+    seed_created(ledger)
+    ledger.set_claim("T-9001", CLAIM_MSG_ID, "lightharness-fb98", AGENT_PUBKEY, 1700000600)
+    ledger.mark_claim_writeback("T-9001", "done")
+    cards["T-9001"].state = "running"
+    leases = {"T-9001": {"lease_id": "e" * 32,
+                         "lease_until": "2026-12-07T13:04:00+00:00",
+                         "claimed_at": "2026-12-07T11:00:00+00:00",
+                         "agent": "lightharness-fb98"}}
+
+    planned, _ = bridge.plan(cfg, cards, leases, ledger, SIGNERS)
+    content = json.loads(planned[0].template["content"])
+    assert content["event"] == "card.claimed"
+    assert vc.validate(content, schema["$defs"]["content"], schema, "content") == []
+
+
+def test_take_transient_failure_returns_false_for_retry(tmp_path, hive):
+    cfg = make_config(tmp_path, hive)
+    ledger = bridge.Ledger(cfg.ledger_path)
+    ledger.set_claim("T-9001", CLAIM_MSG_ID, "lightharness-fb98", AGENT_PUBKEY, 1700000600)
+
+    class DownTake:
+        def take(self, tid, agent):
+            raise bridge.ClaimWritebackError("hive take 失败：rc=1 集群不可用")
+
+    assert bridge.take_claims(cfg, {}, ledger, SIGNERS, writer=DownTake()) is False
+    assert ledger.claim("T-9001")["writeback"] == "failed"
+    assert ("T-9001", ledger.claim("T-9001")) in ledger.pending_claims()
+
+
+def test_claim_end_to_end_publishes_agent_signed_claimed(tmp_path, hive, monkeypatch):
+    published, taken = [], []
+
+    class FakePublisher:
+        def __init__(self, config, signers=None):
+            self.pubkey = PUBKEY
+            self.signers = signers or SIGNERS
+
+        def publish(self, template, role="bridge"):
+            event_id = bridge.canonical_id(
+                self.signers[role]["pubkey"], template["created_at"], template["kind"],
+                template["tags"], template["content"])
+            published.append((role, json.loads(template["content"])))
+            return bridge.PublishResult(event_id=event_id, accepted=True, message="", rc=0)
+
+    class FakeTake:
+        def take(self, tid, agent):
+            taken.append((tid, agent))
+            return bridge.TakeResult(ok=True)
+
+    monkeypatch.setattr(bridge, "BuzzCliPublisher", FakePublisher)
+    monkeypatch.setattr(bridge, "collect_approvals", lambda *a, **k: ({}, []))
+    monkeypatch.setattr(bridge, "collect_claim_requests",
+                        lambda cfg, cards, ledger, signers: (
+                            ledger.set_claim("T-9001", CLAIM_MSG_ID, "lightharness-fb98",
+                                             AGENT_PUBKEY, 1700000600)
+                            or ({"T-9001": ledger.claim("T-9001")}, [])))
+    monkeypatch.setattr(bridge, "HiveTakeWriter", lambda cfg: FakeTake())
+    monkeypatch.setenv("HIVE_DIR", str(hive))
+    monkeypatch.setenv("PROJECT", "hiveteam")
+    monkeypatch.setenv("BRIDGE_STATE_DIR", str(tmp_path / "state"))
+    set_signer_env(monkeypatch, tmp_path)
+    fake_channel(monkeypatch)
+
+    cfg = make_config(tmp_path, hive)
+    seed = bridge.Ledger(cfg.ledger_path)
+    seed_created(seed)
+    seed.save()
+
+    # 认领回写成功后，hive 侧状态变成 running 且有租约
+    lease = {"lease_id": "e" * 32, "lease_until": "2026-12-07T13:04:00+00:00",
+             "claimed_at": "2026-12-07T11:00:00+00:00", "agent": "lightharness-fb98"}
+    real_load_cards = bridge.load_cards
+    real_load_leases = bridge.load_leases
+
+    def cards_after_take(config):
+        cards = real_load_cards(config)
+        if taken:
+            cards["T-9001"].state = "running"
+        return cards
+
+    def leases_after_take(config, cards=None):
+        got = real_load_leases(config, cards)
+        if taken:
+            got["T-9001"] = lease
+        return got
+
+    monkeypatch.setattr(bridge, "load_cards", cards_after_take)
+    monkeypatch.setattr(bridge, "load_leases", leases_after_take)
+
+    assert bridge.run([]) == bridge.EXIT_OK
+    assert taken == [("T-9001", "lightharness-fb98")], "必须以 agent 名义 hive take"
+    claimed = [c for role, c in published if c["event"] == "card.claimed"]
+    assert len(claimed) == 1, published
+    assert claimed[0]["actor"]["kind"] == "agent"
+    assert claimed[0]["actor"]["id"] == "lightharness-fb98"
+    assert claimed[0]["actor"]["pubkey"] == AGENT_PUBKEY
+    roles = [role for role, c in published if c["event"] == "card.claimed"]
+    assert roles == ["agent"], "card.claimed 必须 agent 钥签"
+
+    ledger = json.loads((tmp_path / "state" / "ledger.json").read_text(encoding="utf-8"))
+    assert ledger["cards"]["T-9001"]["claim"]["writeback"] == "done"
+    assert ledger["events"]["T-9001:card.claimed:1"]["status"] == "published"
+
+
+def test_claim_end_to_end_conflict_publishes_blocked_not_claimed(tmp_path, hive, monkeypatch):
+    published = []
+
+    class FakePublisher:
+        def __init__(self, config, signers=None):
+            self.pubkey = PUBKEY
+            self.signers = signers or SIGNERS
+
+        def publish(self, template, role="bridge"):
+            event_id = bridge.canonical_id(
+                self.signers[role]["pubkey"], template["created_at"], template["kind"],
+                template["tags"], template["content"])
+            published.append((role, json.loads(template["content"])))
+            return bridge.PublishResult(event_id=event_id, accepted=True, message="", rc=0)
+
+    class ConflictTake:
+        def take(self, tid, agent):
+            raise bridge.ClaimWritebackError("hive take 冲突：T-9001 已被别人领取",
+                                             conflict=True)
+
+    monkeypatch.setattr(bridge, "BuzzCliPublisher", FakePublisher)
+    monkeypatch.setattr(bridge, "collect_approvals", lambda *a, **k: ({}, []))
+    monkeypatch.setattr(bridge, "collect_claim_requests",
+                        lambda cfg, cards, ledger, signers: (
+                            ledger.set_claim("T-9001", CLAIM_MSG_ID, "lightharness-fb98",
+                                             AGENT_PUBKEY, 1700000600)
+                            or ({"T-9001": ledger.claim("T-9001")}, [])))
+    monkeypatch.setattr(bridge, "HiveTakeWriter", lambda cfg: ConflictTake())
+    monkeypatch.setenv("HIVE_DIR", str(hive))
+    monkeypatch.setenv("PROJECT", "hiveteam")
+    monkeypatch.setenv("BRIDGE_STATE_DIR", str(tmp_path / "state"))
+    set_signer_env(monkeypatch, tmp_path)
+    fake_channel(monkeypatch)
+
+    cfg = make_config(tmp_path, hive)
+    seed = bridge.Ledger(cfg.ledger_path)
+    seed_created(seed)
+    seed.save()
+
+    assert bridge.run([]) == bridge.EXIT_OK
+    events = [c["event"] for role, c in published]
+    assert "card.claimed" not in events, "认领失败不能发 card.claimed"
+    assert "card.blocked" in events, events
+    blocked = [c for role, c in published if c["event"] == "card.blocked"][0]
+    assert "已被别人领取" in blocked["card"]["detail"]
+    assert blocked["actor"]["kind"] == "bridge"
+
+    ledger = json.loads((tmp_path / "state" / "ledger.json").read_text(encoding="utf-8"))
+    assert ledger["cards"]["T-9001"]["claim"]["writeback"] == "blocked"
+    assert ledger["cards"]["T-9001"]["claim"]["blocked_event_id"], "要记下 blocked 事件 id"
+
+    # 第二轮不重发 card.blocked（认领冲突是终态；卡面仍 ready 时投影器会按状态
+    # 补 created 的新 revision，这是 D3 既有口径，不在本卡范围内）
+    assert bridge.run([]) == bridge.EXIT_OK
+    blocked_events = [c for _, c in published if c["event"] == "card.blocked"]
+    assert len(blocked_events) == 1, "冲突事件已发过，不应重发"

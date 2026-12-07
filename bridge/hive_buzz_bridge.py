@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""D3 bridge：hive 卡片 → Buzz 签名事件，D10 起审批回写闭环（契约 v0）。
+"""D3 bridge：hive 卡片 → Buzz 签名事件，D10/D11 起双向闭环（契约 v0）。
 
 读 hive 的卡片状态，按 `docs/事件映射契约.md` 拼事件，用 `buzz raw publish
 --event-json` 发到 Buzz 频道；本地账本按 `idem` 去重。
 
 边界（详见 bridge/README.md、docs/d3-只读投影.md）：
 
-- 卡片状态只读 hive（task list / lease / status / result），不 take / 不 submit。
+- 卡片状态只读 hive（task list / lease / status / result）；唯一的写操作是
+  D11 的 `hive take <tid> --agent <agent>`（agent 在频道里认领时以该 agent 名义领取）。
 - D9 起管理频道生命周期：每张新卡首次投影前建 `task-<tid>` 私有频道（stream/private），
   人钥为 owner，认领后补 agent 成员；频道 uuid 落账本，重复投影不重建。
 - D10 起审批闭环：轮询线程根上的 emoji 反应，只认人钥公钥投的审批（👍/+ 等）；
   发 `card.approved`（人钥签，带 approver/commit/checks），再用 `hive chat post`
   把审批回写到卡的留言线程。审批校验不过不动 hive；重复审批不重复回写。
+- D11 起认领闭环：轮询频道里的认领请求（`claim T-xxxx`，agent 钥签的文本消息，
+  不是状态事件），只认 agent 钥公钥，然后以该 agent 名义调
+  `hive take <tid> --agent <agent>` 回写 hive；抢不到/租约冲突时不写 hive，
+  改发 `card.blocked` 说明原因。详见 `docs/d11-认领回写.md`。
 - D8 起按契约 §4.2 分签：`card.created`/`card.approved` 用人钥，
   `card.claimed` 用 agent 钥，`card.landed`/`card.blocked` 用 bridge 钥；
   三类密钥读取 D6 的 `D6_<ROLE>_KEY(_FILE)`，缺对应密钥直接报错（exit 2），
@@ -36,11 +41,17 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 CONTRACT_VERSION = "hive.v0"
 
 # D10 审批：只认这些人钥投的 emoji（Buzz reactions 用 emoji 字符，不是名字）
 APPROVAL_MARKS = ("👍", "+", "✅", "✔️", "✔")
+
+# D11 认领：agent 在频道里发的认领请求用 kind:9 文本消息承载（不是状态事件），
+# 前缀 + tid 是唯一识别口径；真正的状态迁移仍由 bridge 用 agent 钥签的
+# `card.claimed` 承载（契约 §1：kind:7/9 不得代替状态事件）。
+CLAIM_PREFIX = "claim"
+CLAIM_RE = re.compile(r"^\s*claim\s+(T-[0-9]{4})\s*$", re.IGNORECASE)
 
 # D8 分签：事件类型 → 签名者角色（契约 v0 §4.2）
 ROLE_HUMAN = "human"
@@ -90,6 +101,10 @@ STATE_TO_EVENT = {
     "failed": "card.blocked",
 }
 TID_RE = re.compile(r"^T-[0-9]{4}$")
+
+# 契约 §6 的 reason_code 枚举（blocked 事件用）
+BLOCKED_REASON_CODES = ("relay_unreachable", "rejected", "auth",
+                        "upstream_kind_missing", "path_violation", "other")
 
 EXIT_OK = 0
 EXIT_CONFIG = 2
@@ -335,17 +350,18 @@ def _run_hive(cfg, args, timeout):
     cmd = [cfg.python_bin, cfg.hive_py, "--dir", cfg.hive_dir] + list(args)
     try:
         proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout,
+            cmd, capture_output=True, timeout=timeout,
             env=cfg.hive_env(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         log("hive 调用失败 %r：%s" % (args, exc))
         return None
     if proc.returncode != 0:
-        log("hive %r rc=%d：%s" % (args, proc.returncode, (proc.stderr or "").strip()[:300]))
+        log("hive %r rc=%d：%s" % (args, proc.returncode,
+                                  (proc.stderr or b"").decode("utf-8", "replace").strip()[:300]))
         return None
     try:
-        return json.loads(proc.stdout)
+        return json.loads((proc.stdout or b"").decode("utf-8", "replace"))
     except ValueError:
         log("hive %r 输出不是 JSON" % (args,))
         return None
@@ -504,6 +520,46 @@ class Ledger:
                 out.append((tid, entry))
         return out
 
+    # -- D11 认领 ----------------------------------------------------------
+    def claim(self, tid: str) -> dict:
+        card = self.card(tid)
+        entry = card.get("claim")
+        if not isinstance(entry, dict):
+            entry = card["claim"] = {}
+        return entry
+
+    def set_claim(self, tid: str, event_id: str, agent: str, pubkey: str,
+                  occurred: int) -> None:
+        """记下“频道里有人认领了”的事实，但还没回写 hive。"""
+        entry = self.claim(tid)
+        entry.update({
+            "event_id": str(event_id), "agent": str(agent),
+            "pubkey": str(pubkey), "occurred": int(occurred),
+            "writeback": "pending",
+        })
+
+    def mark_claim_writeback(self, tid: str, status: str, detail: str = "") -> None:
+        entry = self.claim(tid)
+        entry["writeback"] = str(status)
+        entry["writeback_at"] = int(time.time())
+        if detail:
+            entry["detail"] = str(detail)[:500]
+
+    def pending_claims(self) -> list:
+        out = []
+        for tid, card in sorted(self.data.get("cards", {}).items()):
+            entry = card.get("claim") or {}
+            if entry.get("event_id") and entry.get("writeback") in ("pending", "failed"):
+                out.append((tid, entry))
+        return out
+
+    def mark_claim_blocked(self, tid: str, event_id: str) -> None:
+        """冲突的 card.blocked 已发出，记下 event_id 避免下一轮重发。"""
+        entry = self.claim(tid)
+        entry["blocked_event_id"] = str(event_id)
+        entry["writeback"] = "blocked"
+        entry["writeback_at"] = int(time.time())
+
     def has_member(self, tid: str, role: str) -> bool:
         return bool(self.card(tid).get("members", {}).get(role))
 
@@ -593,6 +649,8 @@ class Config:
     bridge_key_file: str = ""
     human_id: str = "skywalk"
     agent_id: str = ""
+    #: agent 公钥 → hive agent 名（D11 身份映射；见 agent_id_for_pubkey）
+    agent_map: dict = field(default_factory=dict)
     channel_type: str = "stream"
     channel_visibility: str = "private"
     hive_timeout: int = 90
@@ -613,6 +671,10 @@ class Config:
 
     def hive_env(self) -> dict:
         env = os.environ.copy()
+        # hive.py 的 JSON 输出里有中文/符号（`↔` 等）。子进程按父进程 locale
+        # 编码写 stdout，在 Windows 的 GBK 控制台下会抛 UnicodeEncodeError 变成
+        # 空输出；强制 UTF-8 让 bridge 在两种平台上拿到同一份字节。
+        env.setdefault("PYTHONIOENCODING", "utf-8")
         return env
 
     def channel_for(self, tid: str) -> str:
@@ -640,6 +702,15 @@ class Config:
                 raise ValueError("BUZZ_CHANNEL_MAP 不是合法 JSON：%s" % exc)
             if isinstance(parsed, dict):
                 channel_map = {str(k): str(v) for k, v in parsed.items()}
+        agent_map = {}
+        raw_agents = _env("BUZZ_AGENT_MAP")
+        if raw_agents:
+            try:
+                parsed_agents = json.loads(raw_agents)
+            except ValueError as exc:
+                raise ValueError("BUZZ_AGENT_MAP 不是合法 JSON：%s" % exc)
+            if isinstance(parsed_agents, dict):
+                agent_map = {str(k).lower(): str(v) for k, v in parsed_agents.items()}
         cfg = cls(
             repo_root=repo_root,
             hive_dir=os.path.abspath(hive_dir),
@@ -658,6 +729,7 @@ class Config:
             bridge_key_file=_env("D6_BRIDGE_KEY_FILE") or _env("BUZZ_NSEC_FILE"),
             human_id=_env("D6_HUMAN_ID", "skywalk") or "skywalk",
             agent_id=_env("D6_AGENT_ID"),
+            agent_map=agent_map,
             channel_type=_env("BUZZ_CHANNEL_TYPE", CHANNEL_TYPE) or CHANNEL_TYPE,
             channel_visibility=_env("BUZZ_CHANNEL_VISIBILITY", CHANNEL_VISIBILITY) or CHANNEL_VISIBILITY,
         )
@@ -721,6 +793,22 @@ def actor_id_for(role: str, cfg: "Config", card: "Card", lease: dict) -> str:
     return cfg.bridge_id
 
 
+def agent_id_for_pubkey(cfg: "Config", pubkey: str) -> str:
+    """agent 公钥 → hive agent 名（D11 身份映射）。
+
+    三级来源，前一级为空才落到下一级：
+      1. `BUZZ_AGENT_MAP`（JSON `{"<hex64>": "<agent 名>"}`）——多 agent 部署的唯一正确做法；
+      2. `D6_AGENT_ID`——单 agent 部署的默认身份；
+      3. 空串——调用方必须当成「映射不上」处理，**绝不猜名字**。
+    """
+    key = str(pubkey or "").strip().lower()
+    if key:
+        mapped = (cfg.agent_map or {}).get(key)
+        if mapped:
+            return str(mapped)
+    return str(cfg.agent_id or "")
+
+
 # --------------------------------------------------------------------------
 # 事件构造
 # --------------------------------------------------------------------------
@@ -780,35 +868,45 @@ def approved_card_payload(approval: dict, result: dict) -> dict:
     }
 
 
-def blocked_card_payload(card: Card, result: dict | None, since: int) -> dict:
-    detail = ""
-    if isinstance(result, dict):
+def blocked_card_payload(card: Card, result: dict | None, since: int,
+                         detail: str = "", reason_code: str = "other") -> dict:
+    text = str(detail or "")
+    if not text and isinstance(result, dict):
         for line in str(result.get("summary") or "").splitlines():
             if line.strip():
-                detail = line.strip()
+                text = line.strip()
                 break
-        if not detail and result.get("exit_code") is not None:
-            detail = "hive result status=%s exit_code=%s" % (
+        if not text and result.get("exit_code") is not None:
+            text = "hive result status=%s exit_code=%s" % (
                 result.get("status"), result.get("exit_code"))
-    if not detail:
-        detail = "hive 卡片状态为 %s" % card.state
+    if not text:
+        text = "hive 卡片状态为 %s" % card.state
     return {
-        "reason_code": "other",
-        "detail": detail[:1500],
+        "reason_code": reason_code if reason_code in BLOCKED_REASON_CODES else "other",
+        "detail": text[:1500],
         "since": time_string(since),
     }
 
 
 def occurred_epoch_for(event: str, card: Card, lease: dict, result: dict, first_seen: int,
-                       approval: dict | None = None) -> int:
+                       approval: dict | None = None, claim: dict | None = None) -> int:
     if event == "card.created" and card.created_epoch:
         return card.created_epoch
     if event == "card.claimed":
         stamp = parse_iso_epoch(lease.get("claimed_at")) if lease else None
-        return stamp or card.finished_epoch or first_seen
+        # D11：agent 在频道里认领的时间比 lease 的 claimed_at 更贴近“人看到的那一刻”，
+        # 但契约要求 occurred_at 取 hive 状态时间，所以只在没有租约时间时兜底。
+        return stamp or int((claim or {}).get("occurred") or 0) or card.finished_epoch or first_seen
     if event == "card.approved":
         return int((approval or {}).get("occurred") or first_seen)
-    if event in ("card.landed", "card.blocked"):
+    if event == "card.blocked":
+        # D11 认领冲突：occurred 取“频道里认领那一刻”，否则取 hive 结果时间。
+        conflict = int((claim or {}).get("occurred") or 0)
+        if conflict and (claim or {}).get("writeback") == "blocked":
+            return conflict
+        stamp = parse_iso_epoch((result or {}).get("finished_at")) or card.finished_epoch
+        return stamp or first_seen
+    if event == "card.landed":
         stamp = parse_iso_epoch((result or {}).get("finished_at")) or card.finished_epoch
         return stamp or first_seen
     return first_seen
@@ -827,6 +925,8 @@ class PlanItem:
     template: dict
     event_id: str
     signer_role: str = ROLE_BRIDGE
+    #: 这条 blocked 是 D11 认领冲突造成的（发完要在账本记 blocked_event_id）
+    claim_conflict: bool = False
 
 
 def normalize_paths(paths) -> list:
@@ -845,9 +945,17 @@ def plan(cfg: Config, cards: dict, leases: dict, ledger: Ledger, signers: dict,
         card = cards[tid]
         entry = ledger.card(tid)
         approval = entry.get("approval") or {}
+        conflict = entry.get("claim") or {}
+        # D11：频道里认领失败 → 改发 card.blocked（说明为什么没回写 hive）。
+        # 优先级最高：它描述的是“刚刚发生的认领被拒”，比卡面状态更新。
+        conflict_blocked = (conflict.get("writeback") == "blocked"
+                            and bool(conflict.get("detail"))
+                            and not conflict.get("blocked_event_id"))
         approved_idem = "%s:card.approved:%d" % (
             tid, int(ledger.counts(tid).get("card.approved", 0)) + 1)
-        if approval and not ledger.published(approved_idem):
+        if conflict_blocked:
+            event = "card.blocked"
+        elif approval and not ledger.published(approved_idem):
             # D10：Buzz 里已有合格审批，优先补 card.approved（哪怕卡面已经是 done）
             event = "card.approved"
         else:
@@ -869,9 +977,13 @@ def plan(cfg: Config, cards: dict, leases: dict, ledger: Ledger, signers: dict,
             event = "card.created"
 
         revision = ledger.next_revision(tid, event)
-        if entry.get("last_event") == event and ledger.published(
+        if not conflict_blocked and entry.get("last_event") == event and ledger.published(
                 "%s:%s:%d" % (tid, event, ledger.counts(tid).get(event, 0))):
             skipped.append((tid, "already_%s" % event.split(".", 1)[1]))
+            continue
+        if conflict_blocked and ledger.published(
+                "%s:%s:%d" % (tid, "card.blocked", ledger.counts(tid).get("card.blocked", 0))):
+            skipped.append((tid, "already_blocked"))
             continue
 
         lease = leases.get(tid) or {}
@@ -922,10 +1034,16 @@ def plan(cfg: Config, cards: dict, leases: dict, ledger: Ledger, signers: dict,
         else:  # card.blocked
             if not isinstance(result, dict):
                 result = None
-            payload = blocked_card_payload(card, result, card.finished_epoch or entry["first_seen"])
+            if conflict_blocked:
+                payload = blocked_card_payload(
+                    card, result, int(conflict.get("occurred") or entry["first_seen"]),
+                    detail=str(conflict["detail"]), reason_code="other")
+            else:
+                payload = blocked_card_payload(
+                    card, result, card.finished_epoch or entry["first_seen"])
 
         occurred = occurred_epoch_for(event, card, lease, result or {}, entry["first_seen"],
-                                       approval=approval)
+                                       approval=approval, claim=conflict)
         occurred = max(int(occurred), 1)
         idem = "%s:%s:%d" % (tid, event, revision)
         role = ROLE_FOR_EVENT[event]
@@ -933,6 +1051,9 @@ def plan(cfg: Config, cards: dict, leases: dict, ledger: Ledger, signers: dict,
         if not signer:
             raise ValueError("缺 %s 密钥，无法签 %s（%s）" % (role, event, tid))
         signer_pubkey = signer["pubkey"]
+        actor_id = actor_id_for(role, cfg, card, lease)
+        if event == "card.claimed" and conflict.get("agent"):
+            actor_id = str(conflict["agent"])
         content = {
             "v": 0,
             "event": event,
@@ -944,7 +1065,7 @@ def plan(cfg: Config, cards: dict, leases: dict, ledger: Ledger, signers: dict,
             "channel": "task-%s" % tid,
             "state": EVENT_STATE[event],
             "actor": {"kind": role,
-                      "id": actor_id_for(role, cfg, card, lease)[:64],
+                      "id": actor_id[:64],
                       "pubkey": signer_pubkey},
             "card": payload,
         }
@@ -965,6 +1086,7 @@ def plan(cfg: Config, cards: dict, leases: dict, ledger: Ledger, signers: dict,
             template=template,
             event_id=canonical_id(signer_pubkey, occurred, EVENT_KIND[event], tags, content_text),
             signer_role=role,
+            claim_conflict=conflict_blocked and event == "card.blocked",
         ))
     # 同 tid 串行：本轮有 created 就不发该卡后续事件（契约 §5 顺序约束）
     root_new = {item.tid for item in planned if item.event == "card.created"}
@@ -1253,6 +1375,208 @@ def approval_text(tid: str, entry: dict) -> str:
 
 
 # --------------------------------------------------------------------------
+# D11 认领：Buzz 频道里 agent 认领 → hive take → card.claimed（agent 签）
+# --------------------------------------------------------------------------
+def claim_request_tid(text) -> str:
+    """从频道消息正文里取出认领的 tid；不是认领请求就返回空串。
+
+    只认 `<CLAIM_PREFIX> <T-xxxx>` 这一种写法（大小写不敏感、允许前后空白），
+    避免把频道里的闲聊误当认领。正文若是 JSON（agent 用结构化消息发），
+    取其中的 `tid` 字段再校验同一口径。
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    if raw.startswith("{"):
+        try:
+            payload = json.loads(raw)
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict):
+            tid = str(payload.get("tid") or "").strip()
+            action = str(payload.get("action") or payload.get("intent") or "").strip().lower()
+            if TID_RE.match(tid) and action in (CLAIM_PREFIX, "take"):
+                return tid
+            return ""
+    match = CLAIM_RE.match(raw)
+    return match.group(1).upper() if match else ""
+
+
+def list_messages(cfg: Config, secret: str, uuid: str, limit: int = 200) -> list:
+    data = buzz_json(cfg, ["messages", "get", "--channel", uuid, "--limit", str(limit)], secret)
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for key in ("events", "messages", "items"):
+            rows = data.get(key)
+            if isinstance(rows, list):
+                return rows
+    return []
+
+
+def collect_claim_requests(cfg: Config, cards: dict, ledger: "Ledger", signers: dict,
+                           fetch=None) -> tuple:
+    """轮询频道消息，挑出 agent 钥签的认领请求。
+
+    只认 `D6_AGENT_KEY` 对应公钥签的消息：别的钥发的认领一律记
+    `claim_from_non_agent` 并拒绝，**不动 hive**（与 D10 审批同一套安全口径）。
+    返回 ({tid: claim_entry}, [(tid, pubkey, reason)])。
+    """
+    agent_pubkey = (signers.get(ROLE_AGENT) or {}).get("pubkey") or ""
+    secret = (signers.get(ROLE_BRIDGE) or {}).get("secret") or ""
+    if not agent_pubkey or not secret:
+        return {}, []
+    fetch = fetch or (lambda uuid: list_messages(cfg, secret, uuid))
+    claims, rejected = {}, []
+    for tid in sorted(cards):
+        uuid = ledger.channel(tid)
+        if not uuid:
+            continue
+        known = ledger.claim(tid)
+        if known.get("event_id"):
+            continue  # 已经识别过（不管回写成功与否，不重复识别）
+        try:
+            rows = fetch(uuid)
+        except PublishError as exc:
+            log("读认领失败（%s）：%s" % (tid, exc))
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            wanted = claim_request_tid(row.get("content"))
+            if not wanted or wanted != tid:
+                continue
+            author = str(row.get("pubkey") or "")
+            if author != agent_pubkey:
+                rejected.append((tid, author, "claim_from_non_agent"))
+                continue
+            occurred = int(row.get("created_at") or 0) or int(time.time())
+            agent_name = agent_id_for_pubkey(cfg, author)
+            if not agent_name:
+                # 映射不上就不回写：拿错名字去 hive take 等于替别人领卡。
+                rejected.append((tid, author, "claim_agent_unmapped"))
+                continue
+            ledger.set_claim(tid, str(row.get("id") or ""), agent_name, author, occurred)
+            claims[tid] = ledger.claim(tid)
+            log("收到认领 %s（agent 钥 %s → %s）" % (tid, author[:12], agent_name))
+            break
+    return claims, rejected
+
+
+class ClaimWritebackError(Exception):
+    """认领回写失败。`conflict=True` 表示卡已被别人领走/已关闭，不该重试。"""
+
+    def __init__(self, message: str, conflict: bool = False):
+        super().__init__(message)
+        self.conflict = bool(conflict)
+
+
+@dataclass
+class TakeResult:
+    ok: bool
+    detail: str = ""
+    conflict: bool = False
+
+
+def _hive_error_text(raw: str) -> str:
+    """从 hive CLI 的 stderr 里挑出「错误: …」那一行。
+
+    hive.py 在 Python 3.14 上会先打一条 SyntaxWarning，混进错误详情里既干扰
+    `card.blocked.detail` 也干扰冲突判定；只留真正的错误行。
+    """
+    text = str(raw or "")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    errors = [line for line in lines if line.startswith(("错误:", "error:", "错误："))]
+    if errors:
+        return errors[0]
+    return "\n".join(lines)[-400:]
+
+
+class HiveTakeWriter:
+    """把频道里的认领回写 hive：`hive take <tid> --agent <agent>`。
+
+    这是 bridge 唯一的写操作，且**只以 agent 自己的名义**领取——不代签、不改卡面
+    之外的东西。抢不到（已被别人领走 / 已有结果）时抛 ClaimWritebackError 并
+    带上冲突原因，调用方据此发 `card.blocked`。
+    """
+
+    #: hive 明确「这张卡不能给你」的文案特征（hive.py 的 HiveError）。只看
+    #: **错误行**，不要把日志里的「store 领取失败」也算进来——那是集群故障，
+    #: 属于可重试，误判成冲突会把一次网络抖动写成终态。
+    CONFLICT_MARKERS = ("已被", "已经有结果", "已关闭", "领不了", "已搁置")
+
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+
+    def take(self, tid: str, agent: str) -> TakeResult:
+        if not agent:
+            raise ClaimWritebackError("认领事件里没有 agent 身份，无法回写 hive")
+        cmd = [self.cfg.python_bin, self.cfg.hive_py, "--dir", self.cfg.hive_dir,
+               "take", "--agent", agent, tid]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, timeout=self.cfg.status_timeout,
+                                  env=self.cfg.hive_env())
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ClaimWritebackError("hive take 无法执行：%s" % exc)
+        if proc.returncode == 0:
+            return TakeResult(ok=True, detail="hive take 成功")
+        raw = (proc.stderr or b"").decode("utf-8", "replace") or \
+            (proc.stdout or b"").decode("utf-8", "replace")
+        detail = _hive_error_text(raw)
+        conflict = any(marker in detail for marker in self.CONFLICT_MARKERS)
+        raise ClaimWritebackError("hive take %s：rc=%d %s"
+                                  % ("冲突" if conflict else "失败", proc.returncode,
+                                     redact(detail)[:300]),
+                                  conflict=conflict)
+
+
+def claim_text(tid: str, entry: dict) -> str:
+    return ("认领回写（Buzz 频道）%s：agent=%s\n"
+            "hive take 成功；Buzz 认领消息 event_id=%s"
+            % (tid, entry.get("agent") or "?", str(entry.get("event_id") or "")[:16]))[:1800]
+
+
+def claim_conflict_detail(tid: str, entry: dict, error) -> str:
+    return ("%s 在频道里被认领，但 hive 认领失败：%s（认领者 %s）"
+            % (tid, str(error)[:400], entry.get("agent") or "?"))[:1500]
+
+
+def take_claims(cfg: Config, cards: dict, ledger: "Ledger", signers: dict,
+                writer=None) -> bool:
+    """把账本里待回写的认领逐条 `hive take`。
+
+    返回 True = 本轮没有致命错误（成功的、冲突的都已记账）；
+    False = hive 不可用（调用方按 relay 侧失败处理，下一轮重试）。
+    冲突不返回 False：冲突是终态，记 `writeback=blocked` 并交给 plan() 发 card.blocked。
+    """
+    pending = ledger.pending_claims()
+    if not pending:
+        return True
+    if writer is None:
+        writer = HiveTakeWriter(cfg)
+    fatal = True
+    for tid, entry in pending:
+        agent = str(entry.get("agent") or "")
+        try:
+            writer.take(tid, agent)
+        except ClaimWritebackError as exc:
+            if exc.conflict:
+                ledger.mark_claim_writeback(tid, "blocked", str(exc))
+                ledger.save()
+                log("认领冲突（%s）：%s" % (tid, exc))
+                continue
+            ledger.mark_claim_writeback(tid, "failed", str(exc))
+            ledger.save()
+            log("认领回写失败（%s）：%s" % (tid, exc))
+            fatal = False
+            continue
+        ledger.mark_claim_writeback(tid, "done")
+        ledger.save()
+        log("认领已回写 hive：%s（%s）" % (tid, agent or "?"))
+    return fatal
+
+
+# --------------------------------------------------------------------------
 # 主流程
 # --------------------------------------------------------------------------
 def verify_content(cfg: Config, template: dict) -> str:
@@ -1278,10 +1602,10 @@ def verify_content(cfg: Config, template: dict) -> str:
     return "；".join(errors[:3])
 
 
-def run(argv=None, hive_writer=None) -> int:
+def run(argv=None, hive_writer=None, take_writer=None) -> int:
     parser = argparse.ArgumentParser(
         prog="hive_buzz_bridge",
-        description="hive 卡片 → Buzz 签名事件（只读投影，契约 v0）",
+        description="hive 卡片 ↔ Buzz 频道双向同步（契约 v0）",
     )
     parser.add_argument("--dry-run", action="store_true", help="只打印将发的事件，不发布")
     parser.add_argument("--once", action="store_true", help="跑一轮就退出（默认行为）")
@@ -1325,6 +1649,18 @@ def run(argv=None, hive_writer=None) -> int:
             log("拒绝审批 %s（%s）：%s" % (tid, pubkey[:12], reason))
         if approvals:
             ledger.save()
+
+    # D11：先处理频道里的认领（回写 hive take），再按 hive 最新状态投影
+    if not args.dry_run:
+        claims, rejected_claims = collect_claim_requests(cfg, cards, ledger, signers)
+        for tid, pubkey, reason in rejected_claims:
+            log("拒绝认领 %s（%s）：%s" % (tid, pubkey[:12], reason))
+        if claims:
+            ledger.save()
+        if claims and not take_claims(cfg, cards, ledger, signers, writer=take_writer):
+            return EXIT_RELAY
+        cards = load_cards(cfg)
+        leases = load_leases(cfg, cards)
 
     planned, skipped = plan(
         cfg, cards, leases, ledger, signers,
@@ -1410,6 +1746,8 @@ def run(argv=None, hive_writer=None) -> int:
                 content = json.loads(item.template["content"])
                 ledger.mark_approved(item.tid, result.event_id or item.event_id,
                                      content["card"]["commit"], content["card"]["checks"])
+            if item.claim_conflict:
+                ledger.mark_claim_blocked(item.tid, result.event_id or item.event_id)
             published += 1
             duplicates += 1 if is_duplicate else 0
             if result.event_id and result.event_id != item.event_id:

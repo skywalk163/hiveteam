@@ -1,6 +1,10 @@
-# bridge：hive 卡片 → Buzz 只读投影
+# bridge：hive 卡片 ↔ Buzz 频道双向同步
 
-D3 最小骨架。读 hive 的卡片状态，按 `docs/事件映射契约.md`（契约 v0）拼成签名事件，用 `buzz raw publish` 发到 Buzz 频道。**只读、只发**：不 take、不 submit、不写卡、不处理审批。
+D3 最小骨架。读 hive 的卡片状态，按 `docs/事件映射契约.md`（契约 v0）拼成签名事件，用 `buzz raw publish` 发到 Buzz 频道。
+
+D10 起多了**审批回写**（Buzz 里 👍 → `card.approved` → `hive chat post`）；
+D11 起多了**认领回写**（频道里 `claim T-xxxx` → `hive take --agent` → `card.claimed`，agent 钥签）。
+除了这两条回写，卡片状态仍然**只读**：不 submit、不写卡面、不 close。
 
 ## 跑法
 
@@ -35,6 +39,7 @@ python3 bridge/hive_buzz_bridge.py --once
 | `BUZZ_BIN` | | `buzz` 可执行文件路径，默认走 PATH |
 | `BUZZ_BRIDGE_ID` | | 写进 `content.actor.id` 的 bridge 名字，默认 `hive-buzz-bridge` |
 | `HIVE_WORKTREE_ROOT` | | `card.claimed.worktree` 的根，默认 `/home/skywalk/.hive/wt` |
+| `BUZZ_AGENT_MAP` | D11 | JSON `{"<agent hex64>": "<hive agent 名>"}`：频道认领时按公钥反查 agent 身份；不给则退 `D6_AGENT_ID`，都没有就拒绝认领 |
 
 ## 状态 → 事件（只读映射）
 
@@ -44,8 +49,12 @@ python3 bridge/hive_buzz_bridge.py --once
 | `running` / `claimed` | `card.claimed` | 45003 | `hive lease list --json`；**store 后端的租约只在 `hive status --json` 的 `lease_id/lease_until/claimed_at/claim_agent` 上**，bridge 两处合并 |
 | `done` / `submitted` | `card.landed` | 45003 | `hive result <tid> --json`（branch / head / verify[].code） |
 | `failed` / `blocked` | `card.blocked` | 45003 | `hive result` 的 summary 首行 + finished_at |
-| `approved` | —（跳过） | — | v0 不读审批记录，属于 D8 写路径 |
+| `approved` | `card.approved` | 45003 | D10：线程根 emoji 反应（只认人钥）→ approver/commit/checks |
 | 其它（`cancelled`/`archived`…） | —（跳过） | — | 只记 skip 原因 |
+
+D11 的反向写路径不在这张表里：频道里的 `claim T-xxxx`（agent 钥签）先回写
+`hive take`，之后 `card.claimed` 才按上表从 hive 状态投影出来；take 失败时改发
+`card.blocked`。详见 `docs/d11-认领回写.md`。
 
 缺字段不硬凑：`lease_unknown`、`result_missing`、`result_incomplete`、`card_meta_incomplete` 都会写进 stderr 的 skip 行并跳过该卡这一轮。
 
@@ -57,9 +66,14 @@ python3 bridge/hive_buzz_bridge.py --once
 
 ## 权限边界
 
-- 只调用 hive 的只读子命令：`task list --json`、`lease list --json`、`result <tid> --json`。
-- 只发事件：不建频道（9007）、不加成员、不改频道元数据、不发 kind:5/7。
-- 一个 bridge 密钥签所有事件，`actor.kind="bridge"`。**这是与契约 §4.2 的已知偏差**（契约要求 created 由人签、claimed 由 agent 签），只读骨架不冒充人类/agent 身份；契约升 v1 时补 `mirror` 语义或双密钥模式。
+- hive 只读子命令：`task list --json`、`lease list --json`、`status --json`、`result <tid> --json`。
+- **唯一的写操作**（D11）：`hive take <tid> --agent <agent>` —— 只在频道里出现该 agent 钥签的
+  `claim T-xxxx` 时执行，且只以那个 agent 的名义领取。认领失败不写 hive。
+- D10 的 `hive chat post --task … --from human:<approver>` 只写留言线程，不改卡面状态。
+- 只发事件：不建频道之外的频道管理（D9 的 `channels create/add-member` 是既定例外）、
+  不发 kind:5/7、不改频道元数据。
+- 分签按契约 §4.2：`created`/`approved` 人钥、`claimed` agent 钥、`landed`/`blocked` bridge 钥。
+  缺任一密钥启动即 `exit 2`，不降级。
 - relay 不可达 / 鉴权失败：不无限重试，当场非零退出并在账本里记 `failed` + 原因。
 
 ## 退出码
