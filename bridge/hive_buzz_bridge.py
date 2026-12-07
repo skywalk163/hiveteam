@@ -21,6 +21,10 @@
 - D12 起常驻：`--watch` 按 `--interval`（默认 30s）循环调 `run_cycle`，每轮重读
   卡片/租约、靠账本 idem 只投变化的事件；单轮 relay/hive 失败不退出进程，
   收到 SIGINT/SIGTERM/SIGHUP 跑完当前轮再退（exit 0）。`--once`/默认仍是单轮。
+- D13 起审计镜像：每个已发布的 `card.*` 事件都会在单一私有频道 `hive-audit`
+  （默认，`BRIDGE_AUDIT_CHANNEL` 可改）追加一条 bridge 签的 `card.audit`，
+  带 `mirror_of` 原事件 id、原事件类型/频道/签名者，供回溯与演示；镜像只追加，
+  不改原频道线程，失败留待下一轮按原顺序重试（账本 `audit.mirrored` 去重）。
 - D8 起按契约 §4.2 分签：`card.created`/`card.approved` 用人钥，
   `card.claimed` 用 agent 钥，`card.landed`/`card.blocked` 用 bridge 钥；
   三类密钥读取 D6 的 `D6_<ROLE>_KEY(_FILE)`，缺对应密钥直接报错（exit 2），
@@ -45,7 +49,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 CONTRACT_VERSION = "hive.v0"
 
 # D10 审批：只认这些人钥投的 emoji（Buzz reactions 用 emoji 字符，不是名字）
@@ -77,6 +81,9 @@ CHANNEL_MEMBER_ROLE = {ROLE_HUMAN: "owner", ROLE_AGENT: "member"}
 
 
 PLACEHOLDER_CHANNEL = "00000000-0000-4000-8000-000000000000"
+# D13 审计镜像：单一只追加频道，成员=人(owner)+bridge(创建者/写入者)
+AUDIT_CHANNEL_NAME = "hive-audit"
+AUDIT_EVENT = "card.audit"
 
 EVENT_KIND = {
     "card.created": 45001,
@@ -592,6 +599,8 @@ class Ledger:
             "created_at": created_at,
             "published_at": int(time.time()),
             "status": "published",
+            # D13：镜像时要从原模板里取 channel/actor，避免另存一份身份字段
+            "template": template,
         }
         card = self.card(tid)
         card["last_event"] = event
@@ -617,6 +626,48 @@ class Ledger:
             "reason": reason[:500],
             "failed_at": int(time.time()),
         }
+
+    # -- D13 审计镜像 ------------------------------------------------------
+    def audit(self) -> dict:
+        entry = self.data.setdefault("audit", {})
+        entry.setdefault("channel", "")
+        entry.setdefault("mirrored", {})
+        return entry
+
+    def audit_channel(self) -> str:
+        return str(self.audit().get("channel") or "")
+
+    def set_audit_channel(self, uuid: str) -> None:
+        self.audit()["channel"] = str(uuid or "")
+
+    def audit_backlog(self) -> list:
+        """已发布但还没镜像的 card.* 事件，按原发生时间排序（含历史账本无模板项）。"""
+        mirrored = self.audit().get("mirrored") or {}
+        rows = []
+        for idem, entry in (self.data.get("events") or {}).items():
+            if not isinstance(entry, dict) or entry.get("status") != "published":
+                continue
+            event = str(entry.get("event") or "")
+            if not event.startswith("card.") or event == AUDIT_EVENT:
+                continue
+            if idem in mirrored:
+                continue
+            rows.append((idem, entry))
+        rows.sort(key=lambda kv: (int(kv[1].get("created_at") or 0),
+                                  int(kv[1].get("published_at") or 0), kv[0]))
+        return rows
+
+    def mark_mirrored(self, idem: str, audit_event_id: str) -> None:
+        self.audit().setdefault("mirrored", {})[idem] = {
+            "event_id": str(audit_event_id or ""),
+            "mirrored_at": int(time.time()),
+        }
+
+    def audit_member(self, role: str) -> bool:
+        return bool(self.audit().setdefault("members", {}).get(role))
+
+    def mark_audit_member(self, role: str, pubkey: str) -> None:
+        self.audit().setdefault("members", {})[role] = str(pubkey or "")
 
     def save(self) -> None:
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
@@ -657,6 +708,8 @@ class Config:
     agent_map: dict = field(default_factory=dict)
     channel_type: str = "stream"
     channel_visibility: str = "private"
+    #: D13 审计镜像频道名（单一、只追加）
+    audit_channel_name: str = AUDIT_CHANNEL_NAME
     hive_timeout: int = 90
     status_timeout: int = 150
     publish_timeout: int = 60
@@ -736,6 +789,7 @@ class Config:
             agent_map=agent_map,
             channel_type=_env("BUZZ_CHANNEL_TYPE", CHANNEL_TYPE) or CHANNEL_TYPE,
             channel_visibility=_env("BUZZ_CHANNEL_VISIBILITY", CHANNEL_VISIBILITY) or CHANNEL_VISIBILITY,
+            audit_channel_name=_env("BRIDGE_AUDIT_CHANNEL", AUDIT_CHANNEL_NAME) or AUDIT_CHANNEL_NAME,
         )
         return cfg
 
@@ -1279,6 +1333,129 @@ def ensure_channel(cfg: Config, ledger: "Ledger", tid: str, signers: dict) -> st
 
 
 # --------------------------------------------------------------------------
+# D13 审计镜像：所有 card.* → hive-audit（只追加，带原事件 id）
+# --------------------------------------------------------------------------
+def audit_channel_name(cfg: Config) -> str:
+    return cfg.audit_channel_name or AUDIT_CHANNEL_NAME
+
+
+def ensure_audit_channel(cfg: Config, ledger: "Ledger", signers: dict) -> str:
+    """幂等拿审计频道：账本优先，其次按名字查，最后建；人钥补 owner。"""
+    uuid = ledger.audit_channel()
+    name = audit_channel_name(cfg)
+    secret = signers[ROLE_BRIDGE]["secret"]
+    if not uuid:
+        uuid = find_channel(cfg, secret, name)
+        if uuid:
+            log("审计频道 %s 已存在（%s），复用" % (name, uuid[:8]))
+        else:
+            uuid = create_channel(cfg, secret, name)
+            log("已建审计频道 %s → %s" % (name, uuid))
+        ledger.set_audit_channel(uuid)
+    human = signers.get(ROLE_HUMAN) or {}
+    if human.get("pubkey") and not ledger.audit_member(ROLE_HUMAN):
+        add_member(cfg, secret, uuid, human["pubkey"],
+                   CHANNEL_MEMBER_ROLE[ROLE_HUMAN])
+        ledger.mark_audit_member(ROLE_HUMAN, human["pubkey"])
+        log("审计频道加成员 %s(owner)" % human["pubkey"][:12])
+    return uuid
+
+
+def audit_template(cfg: Config, uuid: str, signers: dict, idem: str,
+                   entry: dict) -> dict:
+    """把一条已发布事件压成审计镜像：保留原事件 id/类型/频道/签名者。
+
+    镜像本身由 bridge 钥签，`card.mirror_of` + `e` tag 指回原事件；原事件仍在
+    `task-<tid>` 频道，审计频道只做集中、只追加的证据索引。
+    """
+    template = entry.get("template") or {}
+    try:
+        source = json.loads(template.get("content") or "{}")
+    except ValueError:
+        source = {}
+    if not isinstance(source, dict):
+        source = {}
+    tid = str(entry.get("tid") or source.get("tid") or "")
+    event = str(entry.get("event") or source.get("event") or "")
+    source_id = str(entry.get("event_id") or "")
+    occurred = int(entry.get("created_at") or 0) or int(time.time())
+    bridge_pub = signers[ROLE_BRIDGE]["pubkey"]
+    name = audit_channel_name(cfg)
+    content = {
+        "v": 0,
+        "event": AUDIT_EVENT,
+        "idem": "%s:audit" % idem,
+        "tid": tid,
+        "repo": source.get("repo") or cfg.project,
+        "revision": int(source.get("revision") or entry.get("revision") or 1),
+        "occurred_at": source.get("occurred_at") or time_string(occurred),
+        "channel": name,
+        "state": source.get("state") or EVENT_STATE.get(event, ""),
+        "actor": {"kind": ROLE_BRIDGE, "id": cfg.bridge_id[:64],
+                  "pubkey": bridge_pub},
+        "card": {
+            "mirror_of": source_id,
+            "source_event": event,
+            "source_idem": idem,
+            "source_channel": source.get("channel") or "task-%s" % tid,
+            "source_actor": source.get("actor") or {},
+        },
+    }
+    action = event.split(".", 1)[1] if "." in event else event
+    tags = [
+        ["h", uuid],
+        ["t", "hive.audit"],
+        ["t", "hive.card." + action],
+        ["t", CONTRACT_VERSION],
+        ["p", bridge_pub],
+        ["e", source_id, "", "audit"],
+    ]
+    content_text = json.dumps(content, ensure_ascii=False, separators=(",", ":"))
+    return {"kind": EVENT_KIND.get(event, 45003), "content": content_text,
+            "tags": tags, "created_at": occurred}
+
+
+def mirror_audit(cfg: Config, ledger: "Ledger", signers: dict, publisher) -> int:
+    """把账本里未镜像的 card.* 按原顺序补进审计频道，返回本轮镜像条数。
+
+    单条失败即停（保序），不退出进程；下一轮从同一条重试。镜像 created_at 用
+    原事件时间、内容确定，重发会得到同一 id，relay 按 duplicate 幂等吸收。
+    """
+    backlog = ledger.audit_backlog()
+    if not backlog:
+        return 0
+    try:
+        uuid = ensure_audit_channel(cfg, ledger, signers)
+    except PublishError as exc:
+        log("审计频道不可用，镜像留待下轮：%s" % exc)
+        ledger.save()
+        return 0
+    sent = 0
+    for idem, entry in backlog:
+        template = audit_template(cfg, uuid, signers, idem, entry)
+        try:
+            result = publisher.publish(template, ROLE_BRIDGE)
+        except PublishError as exc:
+            log("审计镜像失败（%s），留待下轮：%s" % (idem, exc))
+            ledger.save()
+            break
+        duplicate = "duplicate" in str(result.message or "").lower()
+        if not result.accepted and not duplicate:
+            log("审计镜像被拒（%s）：%s" % (idem, str(result.message)[:300]))
+            ledger.save()
+            break
+        event_id = result.event_id or canonical_id(
+            signers[ROLE_BRIDGE]["pubkey"], template["created_at"],
+            template["kind"], template["tags"], template["content"])
+        ledger.mark_mirrored(idem, event_id)
+        ledger.save()
+        sent += 1
+    if sent:
+        log("审计镜像：%d 条已进 %s" % (sent, audit_channel_name(cfg)))
+    return sent
+
+
+# --------------------------------------------------------------------------
 # D10 审批：Buzz 反应 → card.approved（人签）→ 回写 hive
 # --------------------------------------------------------------------------
 def list_reactions(cfg: Config, secret: str, event_id: str) -> list:
@@ -1732,6 +1909,9 @@ def run_cycle(cfg: Config, signers: dict, publisher, ledger: "Ledger", args,
             ledger.save()
             return EXIT_RELAY
     ledger.save()
+
+    # D13：本轮新发 + 历史欠账，按原顺序镜像到 hive-audit（失败不阻塞投影）
+    mirror_audit(cfg, ledger, signers, publisher)
 
     # D10：审批落 Buzz 后回写 hive 留言线程（幂等：只处理 writeback=pending/failed）
     pending = ledger.pending_writebacks()

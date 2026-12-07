@@ -1315,6 +1315,12 @@ def prepare_run(monkeypatch, hive, tmp_path):
     set_signer_env(monkeypatch, tmp_path)
     fake_channel(monkeypatch)
 
+    def audit_channel(cfg, ledger, signers):
+        ledger.set_audit_channel(CH_UUID)
+        return CH_UUID
+
+    monkeypatch.setattr(bridge, "ensure_audit_channel", audit_channel)
+
 
 def test_watch_runs_multiple_cycles_and_stops(tmp_path, hive, monkeypatch, capsys):
     events = []
@@ -1325,7 +1331,7 @@ def test_watch_runs_multiple_cycles_and_stops(tmp_path, hive, monkeypatch, capsy
 
     assert bridge.run(["--watch", "--interval", "0", "--max-cycles", "2"]) == bridge.EXIT_OK
 
-    assert events == ["card.created"], "第二轮没有新变化，不应重复投影"
+    assert events == ["card.created", "card.audit"], "第二轮没有新变化，不应重复投影"
     err = capsys.readouterr().err
     assert "第 1 轮结束" in err and "第 2 轮结束" in err
     assert "常驻退出" in err
@@ -1340,13 +1346,13 @@ def test_incremental_projection_only_changed_card(tmp_path, hive, monkeypatch):
     write_card(hive, tid="T-9002", state="ready", title="第二张卡")
 
     assert bridge.run([]) == bridge.EXIT_OK
-    assert sorted(events) == ["card.created", "card.created"]
+    assert events == ["card.created", "card.created", "card.audit", "card.audit"]
 
     events.clear()
     write_card(hive, tid="T-9002", state="failed", title="第二张卡")
 
     assert bridge.run([]) == bridge.EXIT_OK
-    assert events == ["card.blocked"], "只有状态变化的 T-9002 出新事件"
+    assert events == ["card.blocked", "card.audit"], "只有状态变化的 T-9002 出新事件"
     ledger = json.loads((tmp_path / "state" / "ledger.json").read_text(encoding="utf-8"))
     assert ledger["cards"]["T-9001"]["counts"] == {"card.created": 1}
     assert ledger["cards"]["T-9002"]["counts"] == {"card.created": 1, "card.blocked": 1}
@@ -1381,4 +1387,177 @@ def test_watch_hive_cli_missing_falls_back_to_md(tmp_path, hive, monkeypatch):
     assert not (tmp_path / "hive" / "hive.py").exists()
 
     assert bridge.run(["--watch", "--interval", "0", "--max-cycles", "1"]) == bridge.EXIT_OK
-    assert events == ["card.created"]
+    assert events == ["card.created", "card.audit"]
+
+
+# --------------------------------------------------------------------------
+# D13 审计镜像：card.* → hive-audit，带原事件 id 可回溯
+# --------------------------------------------------------------------------
+AUDIT_UUID = "33333333-4444-4555-8666-777777777777"
+
+
+class AuditRecorder:
+    """记下每条发布（含完整模板），可按事件类型注入失败。"""
+
+    def __init__(self, log, fail_on=""):
+        self.log = log
+        self.fail_on = fail_on
+        self.pubkey = PUBKEY
+        self.signers = SIGNERS
+
+    def publish(self, template, role="bridge"):
+        content = json.loads(template["content"])
+        self.log.append({"role": role, "content": content, "template": template})
+        if self.fail_on and content["event"] == self.fail_on:
+            raise bridge.RelayUnreachable("relay down")
+        event_id = bridge.canonical_id(
+            self.signers[role]["pubkey"], template["created_at"], template["kind"],
+            template["tags"], template["content"])
+        return bridge.PublishResult(event_id=event_id, accepted=True, message="", rc=0)
+
+
+def seed_event(ledger, tid="T-9001", event="card.created", revision=1,
+               event_id="a" * 64, occurred=1700000000, actor_kind="human",
+               channel=CHANNEL):
+    idem = "%s:%s:%d" % (tid, event, revision)
+    content = {
+        "v": 0, "event": event, "idem": idem, "tid": tid, "repo": "hiveteam",
+        "revision": revision,
+        "occurred_at": bridge.time_string(occurred),
+        "channel": "task-%s" % tid, "state": bridge.EVENT_STATE[event],
+        "actor": {"kind": actor_kind, "id": actor_kind,
+                  "pubkey": {"human": PUBKEY, "agent": AGENT_PUBKEY,
+                             "bridge": BRIDGE_PUBKEY}[actor_kind]},
+        "card": {},
+    }
+    template = {"kind": bridge.EVENT_KIND[event],
+                "content": json.dumps(content, ensure_ascii=False,
+                                      separators=(",", ":")),
+                "tags": [["h", channel], ["p", content["actor"]["pubkey"]]],
+                "created_at": occurred}
+    ledger.mark_published(tid, event, revision, idem, event_id, occurred, template)
+    return idem
+
+
+def test_ensure_audit_channel_private_and_human_owner(tmp_path, monkeypatch):
+    cfg = channel_cfg(tmp_path)
+    ledger = bridge.Ledger(cfg.ledger_path)
+    calls = install_buzz(monkeypatch)
+
+    uuid = bridge.ensure_audit_channel(cfg, ledger, SIGNERS)
+
+    assert uuid == CH_UUID
+    assert ledger.audit_channel() == CH_UUID
+    create = [c for c in calls if c[:2] == ["channels", "create"]][0]
+    assert "hive-audit" in create
+    assert create[create.index("--visibility") + 1] == "private"
+    add = [c for c in calls if c[1:2] == ["add-member"]][0]
+    assert add[add.index("--pubkey") + 1] == PUBKEY
+    assert add[add.index("--role") + 1] == "owner"
+
+    calls.clear()
+    assert bridge.ensure_audit_channel(cfg, ledger, SIGNERS) == CH_UUID
+    assert calls == [], "账本已有审计频道且人成员已种，不应再碰 relay"
+
+
+def test_every_card_event_gets_audit_mirror_with_source_id(tmp_path):
+    cfg = channel_cfg(tmp_path)
+    ledger = bridge.Ledger(cfg.ledger_path)
+    ledger.set_audit_channel(AUDIT_UUID)
+    ledger.mark_audit_member(bridge.ROLE_HUMAN, PUBKEY)
+    sources = [
+        seed_event(ledger, event="card.created", revision=1,
+                   event_id="1" * 64, occurred=1700000001),
+        seed_event(ledger, event="card.claimed", revision=1,
+                   event_id="2" * 64, occurred=1700000002, actor_kind="agent"),
+        seed_event(ledger, event="card.landed", revision=1,
+                   event_id="3" * 64, occurred=1700000003, actor_kind="bridge"),
+    ]
+    log = []
+
+    assert bridge.mirror_audit(cfg, ledger, SIGNERS, AuditRecorder(log)) == 3
+
+    assert [row["content"]["event"] for row in log] == ["card.audit"] * 3
+    for row, (idem, source_id, source_event) in zip(log, zip(
+            sources, ["1" * 64, "2" * 64, "3" * 64],
+            ["card.created", "card.claimed", "card.landed"])):
+        content = row["content"]
+        assert content["card"]["mirror_of"] == source_id
+        assert content["card"]["source_event"] == source_event
+        assert content["card"]["source_idem"] == idem
+        assert content["card"]["source_channel"] == "task-T-9001"
+        assert content["tid"] == "T-9001"
+        assert content["actor"]["kind"] == "bridge", "镜像由 bridge 钥签"
+        tags = {tuple(tag) for tag in row["template"]["tags"]}
+        assert ("h", AUDIT_UUID) in tags
+        assert ("e", source_id, "", "audit") in tags
+        assert ("t", "hive.audit") in tags
+    assert ledger.audit()["mirrored"].keys() == set(sources)
+
+
+def test_audit_mirror_is_idempotent(tmp_path):
+    cfg = channel_cfg(tmp_path)
+    ledger = bridge.Ledger(cfg.ledger_path)
+    ledger.set_audit_channel(AUDIT_UUID)
+    ledger.mark_audit_member(bridge.ROLE_HUMAN, PUBKEY)
+    seed_event(ledger, event="card.created", event_id="1" * 64, occurred=1700000001)
+    log = []
+
+    assert bridge.mirror_audit(cfg, ledger, SIGNERS, AuditRecorder(log)) == 1
+    assert bridge.mirror_audit(cfg, ledger, SIGNERS, AuditRecorder(log)) == 0
+    assert len(log) == 1, "已镜像的原事件不重复发"
+
+
+def test_audit_mirror_keeps_original_order(tmp_path):
+    cfg = channel_cfg(tmp_path)
+    ledger = bridge.Ledger(cfg.ledger_path)
+    ledger.set_audit_channel(AUDIT_UUID)
+    ledger.mark_audit_member(bridge.ROLE_HUMAN, PUBKEY)
+    # 故意先 seed 后发生的事件，再 seed created：镜像必须按原发生时间排序
+    seed_event(ledger, event="card.landed", event_id="3" * 64, occurred=1700000300)
+    seed_event(ledger, event="card.created", event_id="1" * 64, occurred=1700000100)
+    seed_event(ledger, event="card.claimed", event_id="2" * 64,
+               occurred=1700000200, actor_kind="agent")
+    log = []
+
+    assert bridge.mirror_audit(cfg, ledger, SIGNERS, AuditRecorder(log)) == 3
+    assert [row["content"]["card"]["source_event"] for row in log] == [
+        "card.created", "card.claimed", "card.landed"]
+    assert [row["template"]["created_at"] for row in log] == [
+        1700000100, 1700000200, 1700000300]
+
+
+def test_audit_mirror_failure_keeps_backlog_for_retry(tmp_path):
+    cfg = channel_cfg(tmp_path)
+    ledger = bridge.Ledger(cfg.ledger_path)
+    ledger.set_audit_channel(AUDIT_UUID)
+    ledger.mark_audit_member(bridge.ROLE_HUMAN, PUBKEY)
+    seed_event(ledger, event="card.created", event_id="1" * 64, occurred=1700000100)
+    seed_event(ledger, event="card.landed", event_id="2" * 64, occurred=1700000200)
+
+    dead = AuditRecorder([], fail_on="card.audit")
+    assert bridge.mirror_audit(cfg, ledger, SIGNERS, dead) == 0
+    assert ledger.audit()["mirrored"] == {}
+
+    log = []
+    assert bridge.mirror_audit(cfg, ledger, SIGNERS, AuditRecorder(log)) == 2
+    assert [row["content"]["card"]["source_event"] for row in log] == [
+        "card.created", "card.landed"]
+
+
+def test_audit_mirror_reads_legacy_ledger_without_template(tmp_path):
+    """D12 之前的账本没有 template 字段：仍能按 event_id 镜像，不崩。"""
+    cfg = channel_cfg(tmp_path)
+    ledger = bridge.Ledger(cfg.ledger_path)
+    ledger.set_audit_channel(AUDIT_UUID)
+    ledger.mark_audit_member(bridge.ROLE_HUMAN, PUBKEY)
+    ledger.data.setdefault("events", {})["T-9001:card.created:1"] = {
+        "tid": "T-9001", "event": "card.created", "revision": 1,
+        "event_id": "9" * 64, "created_at": 1700000100, "status": "published",
+    }
+    log = []
+
+    assert bridge.mirror_audit(cfg, ledger, SIGNERS, AuditRecorder(log)) == 1
+    content = log[0]["content"]
+    assert content["card"]["mirror_of"] == "9" * 64
+    assert content["card"]["source_channel"] == "task-T-9001"
