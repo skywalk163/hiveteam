@@ -1,15 +1,16 @@
 # D4/D5 ECS 上线记录（2026-12-07）
 
 > 卡：T-0668（D7 公开复验收尾）· 执行：2026-12-07 · 环境：Ubuntu 20.04.5 LTS
-> 结论：**公开 relay 已上线并公网可达**，`https://hiveteam.quye.com` 可访问、证书有效。
+> 结论：**公开 relay 已上线并公网可达**，`https://hiveteam.quye.com` 可访问、证书有效；
+> **三类身份已完成公开 NIP-42 认证并成功发布签名事件**。
 
 ---
 
 ## 0. 一句话结论
 
 D4（relay 全栈）与 D5（TLS 反代）已在比赛 ECS 上真实跑通，五个容器全部 healthy，
-`https://hiveteam.quye.com` 从公网可达、Let's Encrypt 证书已签发。D7 的「公开一侧」
-从"未通过"变为"已上线"，剩余工作只有三类身份的公开 NIP-42 复验（见 §7）。
+`https://hiveteam.quye.com` 从公网可达、Let's Encrypt 证书已签发。**D7 的「公开一侧」
+全部完成**：三类身份在公开 relay 上完成 NIP-42 认证并各发一条签名事件（见 §7）。
 
 ---
 
@@ -201,16 +202,78 @@ BUZZ_AUTO_MIGRATE=true
 
 ---
 
-## 7. 遗留与下一步
+## 7. D6 三类身份公开 NIP-42 复验（✅ 已完成）
+
+**2026-12-07 14:0x CST**，三类身份在 `wss://hiveteam.quye.com` 上完成 NIP-42 认证并各发一条
+kind:1 签名事件，relay 全部 `accepted: true`。
+
+| 身份 | pubkey | NIP-42 | kind:1 事件 | accepted |
+| --- | --- | --- | --- | --- |
+| human | `462edea9…ffd669f` | ✅ | `cc712ee9…a06ae504` | ✅ |
+| agent | `7d6475e2…fec016de` | ✅ | `94a72f01…24a97369` | ✅ |
+| bridge | `e0f7857d…1e8ba000` | ✅ | `8a2fb083…de4ef177` | ✅ |
+
+三个 pubkey 与 `docs/d6-身份体系.md` §3 **完全一致**（同一组密钥，非重新生成、无代签）。
+
+独立核验（`scripts/d6_verify_events.py`，认证后 REQ 读回）：
+
+```
+human   ✓ kind=1 pubkey匹配=True 有签名=True
+agent   ✓ kind=1 pubkey匹配=True 有签名=True
+bridge  ✓ kind=1 pubkey匹配=True 有签名=True
+三条事件全部可读且签名者正确: True
+```
+
+### 7.1 复验中修掉的一个真问题：`RELAY_URL` 必须与 NIP-42 标签精确相等
+
+首次复验三类身份全部失败，relay 日志给出精确原因：
+
+```
+"method":"nip42","outcome":"failed","reason":"relay_url_mismatch"
+```
+
+根因：`.env` 里 `RELAY_URL` 原为 **`https://hiveteam.quye.com`**，而 NIP-42 事件的
+`["relay", …]` 标签按 Nostr 惯例用 **`wss://`**。relay 对两者做**精确相等**比较，
+差一个 scheme 就判 `relay_url_mismatch`。
+
+**修复**：`.env` 改为 `RELAY_URL=wss://hiveteam.quye.com`，重启 relay 后三类身份全部通过。
+
+> 这条值得记住：**relay 侧 `RELAY_URL` 与客户端 NIP-42 的 `relay` 标签必须逐字相同**，
+> 不是"语义等价"就行。试过 `https://`、`wss://…/`（带尾斜杠）、`wss://…:443` 等变体，
+> 只有与 `RELAY_URL` 完全一致的那个才通过。
+
+### 7.2 新增的复验脚本
+
+`scripts/d6-identity.sh` 的发布段硬编码了 fb98 的 buzz-cli 与本地代理
+（`--relay http://192.168.0.88:8443` + `HTTP_PROXY=127.0.0.1:19844`），公开 relay 场景下不可用。
+故新增两个脚本（复用 `d6_nip42_auth.py` 的 BIP340 实现，无新增依赖）：
+
+| 脚本 | 作用 |
+| --- | --- |
+| `scripts/d6_publish_check.py` | 单身份：NIP-42 认证 + 发一条 kind:1，输出 accepted |
+| `scripts/d6_verify_events.py` | 独立核验：认证后 REQ 读回三条事件，核对 kind/pubkey/签名 |
+
+用法：
+
+```bash
+export D6_RELAY_WS=wss://hiveteam.quye.com D6_RELAY_TAG=wss://hiveteam.quye.com
+python3 scripts/d6_publish_check.py ~/.hiveteam/keys/d6-human.key human
+python3 scripts/d6_verify_events.py
+```
+
+---
+
+## 8. 遗留与下一步
 
 | 项 | 状态 | 说明 |
 | --- | --- | --- |
 | D4 relay 全栈 | ✅ | 五容器 healthy，`/_liveness` 200 |
 | D5 TLS 反代 | ✅ | Let's Encrypt 证书有效，HTTP/2 + HTTP/3 |
-| **D6 三类身份公开 NIP-42** | ⏳ **未做** | 下一步：`D6_RELAY_WS=wss://hiveteam.quye.com D6_RELAY_TAG=wss://hiveteam.quye.com sh scripts/d6-identity.sh` |
+| D6 三类身份公开 NIP-42 | ✅ | 三类各发 kind:1，`accepted:true`，pubkey 与文档一致 |
 | 磁盘余量 | ⚠ 8.5G 可用（53% 已用） | 镜像占 ~830MB；后续注意日志与卷增长 |
 | 宿主机 PG 12 | 可停 | 本层已用容器内 PG16；宿主机 PG 可 `systemctl disable --now postgresql` 释放内存 |
 | 认证开关 | ⚠ 演示期 `BUZZ_REQUIRE_AUTH_TOKEN=false` | 公开上线前按 P4 收紧 |
+| `BUZZ_REQUIRE_RELAY_MEMBERSHIP` | ⚠ false | 演示期关闭；P4 收紧时需配合频道成员管理（D9 已有） |
 
 **未伪造任何结论**：本记录所有数字（容器状态、证书日期、HTTP 码、镜像大小）均为
 2026-12-07 实测输出；未做的一律标"未做"，不以文档存在代替验收。
