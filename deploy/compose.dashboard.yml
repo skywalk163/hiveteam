@@ -1,0 +1,60 @@
+# P3 看板 API 叠加层（可选）：把 T-0676 的只读聚合 API 挂进同一个 buzz-net。
+#
+# 什么时候用：
+#   看板静态页（web/dashboard.html）能开，但 /api/* 一直 502 时 —— 说明看板 API 没起。
+#   本层把仓库里的 scripts/dashboard_api.py 跑成一个容器，Caddyfile 的
+#   `handle /api/*` 反代到 dashboard-api:8099。
+#
+# 用不用由人决定，默认**不叠加**：
+#   bash deploy/golive.sh --domain <域名> --email <邮箱>                    # 只挂静态页
+#   bash deploy/golive.sh --domain <域名> --email <邮箱> --with-dashboard-api # 连 API 一起起
+#
+# 参数化（.env 或命令行环境变量）：
+#   DASHBOARD_API_CMD      容器内启动命令；默认按 T-0676 卡面的约定写。
+#   若 T-0676 的实际参数不同（比如叫 --listen / --bind），只改这一条，不动脚本。
+#   DASHBOARD_PY_IMAGE     python 基础镜像（国内可换加速源），默认 python:3.12-alpine。
+#   DASHBOARD_HIVE_DIR     协调仓在宿主机上的路径（只读挂载）；默认 ../hive 的同级不是必然，
+#                          因此显式要求给值，缺省指向仓库内的 .hive-less 占位会直接报错。
+#
+# 只读铁律：仓库根目录以 `:ro` 挂载，容器内唯一可写的是 /tmp；看板 API 不改 hive。
+
+services:
+  dashboard-api:
+    image: ${DASHBOARD_PY_IMAGE:-python:3.12-alpine}
+    platform: linux/amd64
+    working_dir: /hive
+    environment:
+      # 协调仓路径（只读挂载点）与端口。
+      HIVE_DIR: /hive
+      DASHBOARD_API_PORT: "8099"
+      PYTHONUNBUFFERED: "1"
+      PYTHONIOENCODING: utf-8
+    volumes:
+      # 仓库根只读挂进 /hive：脚本、tests、web 都在里面；不落任何写操作。
+      - ${DASHBOARD_REPO_ROOT:-..}:/hive:ro
+      - dashboard-api-tmp:/tmp
+    # 命令可覆盖：T-0676 若改了启动参数，只改 .env 的 DASHBOARD_API_CMD。
+    command:
+      - /bin/sh
+      - -c
+      - >
+        ${DASHBOARD_API_CMD:-python3 scripts/dashboard_api.py --serve --host 0.0.0.0 --port 8099}
+    healthcheck:
+      # 用 python 自带的 urllib 探 /api/summary，避免往镜像里装 curl。
+      test:
+        [
+          "CMD-SHELL",
+          "python3 -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8099/api/summary', timeout=3).status == 200 else 1)\"",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - buzz-net
+
+volumes:
+  dashboard-api-tmp:
+    labels:
+      com.buzz.volume: dashboard-api-tmp

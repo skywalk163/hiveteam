@@ -10,8 +10,14 @@
 #
 # 依赖：Docker Compose v2.24.4+（`!reset` 标签）；低于此版本请用
 #   deploy/tls-go-live.sh 里的 `sed` 降级路径（先改 compose.yml 再起）。
-# 需要配合 .env 里的 BUZZ_DOMAIN=quye.com / RELAY_URL=wss://quye.com
-# 与 BUZZ_MEDIA_BASE_URL=https://quye.com/media（见 .env.example）。
+# 需要配合 .env 里的 BUZZ_DOMAIN=hiveteam.quye.com / RELAY_URL=wss://hiveteam.quye.com
+# 与 BUZZ_MEDIA_BASE_URL=https://hiveteam.quye.com/media（见 .env.example）。
+#
+# P3 看板（T-0675）：本层额外给 caddy 挂两份东西 ——
+#   * ${DASHBOARD_ROOT:-../web} → /srv/dashboard（/dashboard 静态页，来自仓库 web/）；
+#   * DASHBOARD_API_UPSTREAM（默认 dashboard-api:8099）→ /api/* 反代目标（T-0676）。
+#   看板未落地时静态目录为空、API 不存在：/dashboard 404、/api/* 502，
+#   但 relay 与证书完全不受影响，属预期降级（golive.sh 摘要会明说）。
 
 services:
   # 移除 D4 的明文直暴露端口，只留容器内网 3000 给 Caddy 反代。
@@ -24,8 +30,12 @@ services:
       relay:
         condition: service_healthy
     environment:
-      # Caddyfile 用 {$BUZZ_DOMAIN} 做站点地址；必须为 quye.com。
-      BUZZ_DOMAIN: ${BUZZ_DOMAIN:?set BUZZ_DOMAIN to quye.com}
+      # Caddyfile 用 {$BUZZ_DOMAIN} 做站点地址；必须为对外域名。
+      BUZZ_DOMAIN: ${BUZZ_DOMAIN:?set BUZZ_DOMAIN to your domain}
+      # ACME 账户邮箱（golive.sh --email 注入）；Caddyfile 全局块 `email {$ACME_EMAIL}`。
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL (golive.sh --email)}
+      # 看板 API 上游；Caddyfile 用 {$DASHBOARD_API_UPSTREAM:dashboard-api:8099}。
+      DASHBOARD_API_UPSTREAM: ${DASHBOARD_API_UPSTREAM:-dashboard-api:8099}
     ports:
       - "${CADDY_HTTP_PORT:-80}:80"
       - "${CADDY_HTTPS_PORT:-443}:443"
@@ -33,6 +43,8 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - buzz-caddy-data:/data
       - buzz-caddy-config:/config
+      # P3 看板静态页：只读挂载，容器内路径与 Caddyfile 的 root 对齐。
+      - ${DASHBOARD_ROOT:-../web}:/srv/dashboard:ro
     restart: unless-stopped
     networks:
       - buzz-net
