@@ -586,8 +586,10 @@
 
     var out = {
       generated_at: pick(src, ["generated_at", "generatedAt", "updated_at", "ts"]) || new Date().toISOString(),
+      meta: src.meta && typeof src.meta === "object" ? src.meta : {},
       counts: counts,
       today_done: null,
+      cards_truncated: !!src.cards_truncated,
       cards: cards.map(normCard),
       agents: normAgents(pick(src, ["agents", "agent_stats"])),
       series: normSeries(pick(src, ["series", "series_progress", "seriesStats"])),
@@ -874,7 +876,9 @@
 
     var runningAgents = d.agents.filter(function (a) { return a.running > 0; }).length;
     $("kpiAgents").textContent = runningAgents;
-    $("kpiAgentsFoot").textContent = "登记 agent 共 " + d.agents.length + " 个";
+    $("kpiAgentsFoot").textContent = runningAgents
+      ? "登记 agent 共 " + d.agents.length + " 个"
+      : "当前没有 agent 在跑 · 登记 " + d.agents.length + " 个";
 
     var box = $("lamps");
     if (!d.sync.length) {
@@ -907,7 +911,7 @@
     $("pipelineOther").textContent = "其他状态：搁置 " + num(d.counts.shelved) +
       " · 阻塞 " + num(d.counts.blocked) + " · 作废 " + num(d.counts.closed);
     var df = $("doneFoot");
-    df.textContent = d.doneOverflow > 0
+    df.textContent = d.doneOverflow > 0 || d.cards_truncated
       ? "仅显示最近 " + MAX_DONE_SHOWN + " 张（共 " + num(d.counts.done) + " 张）"
       : "最近完成的卡";
   }
@@ -1003,13 +1007,15 @@
     }
     box.innerHTML = list.map(function (a, i) {
       var initial = (a.id || "?").replace(/[^0-9a-zA-Z\u4e00-\u9fa5]/g, "").slice(0, 1).toUpperCase() || "?";
-      var live = Date.now() - parseTime(a.last_active) < 10 * 60000;
+      var last = parseTime(a.last_active);
+      var live = last > 0 && Date.now() - last < 10 * 60000;
+      var activity = last ? "活动于 " + esc(relativeTime(a.last_active)) : "暂无活动记录";
       return '<div class="agent" title="' + esc(a.id) + '">' +
         '<div class="avatar ' + agentTier(i) + '">' + esc(initial) + "</div>" +
         '<div class="meta"><div class="aname">' + esc(a.id) + "</div>" +
         '<div class="aline"><span class="done">完成 ' + num(a.done) + " 张</span>" +
         (a.running ? "<span>在跑 " + num(a.running) + " 张</span>" : "") +
-        "<span>活动于 " + esc(relativeTime(a.last_active)) + "</span></div></div>" +
+        "<span>" + activity + "</span></div></div>" +
         '<i class="live' + (live ? " on" : "") + '" title="' + (live ? "最近 10 分钟有活动" : "最近没有活动") + '"></i>' +
         "</div>";
     }).join("");
@@ -1059,7 +1065,9 @@
 
   function renderFooter(d) {
     var t = parseTime(d.generated_at);
-    $("footGenerated").textContent = t ? "数据更新于 " + relativeTime(t) + "（" + clockText(t) + "）" : "";
+    var stale = d.meta && d.meta.stale ? " · 数据滞后，正在补数" : "";
+    $("footGenerated").textContent = t ? "数据更新于 " + relativeTime(t) + "（" + clockText(t) + "）" + stale : "";
+    $("footSource").innerHTML = "数据来源：<code>" + esc(d.source_label || API.summary) + "</code>";
     $("footMode").textContent = mode === "demo" ? "模式：示例数据" : mode === "poll" ? "模式：降级轮询" : mode === "live" ? "模式：SSE 实时" : "";
   }
 
@@ -1171,12 +1179,17 @@
     fetchTimer = setTimeout(fetchSummary, delay || 1200);
   }
 
-  function fetchSummary() {
+  function fetchSummary(attempt) {
+    var tries = attempt || 0;
     var ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
     var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 6000) : null;
     return fetch(API.summary, { cache: "no-store", signal: ctrl ? ctrl.signal : undefined })
       .then(function (r) {
-        if (!r.ok) throw new Error("HTTP " + r.status);
+        if (!r.ok) {
+          var e = new Error("HTTP " + r.status);
+          e.status = r.status;
+          throw e;
+        }
         return r.json();
       })
       .then(function (json) {
@@ -1191,6 +1204,15 @@
       })
       .catch(function (err) {
         if (timer) clearTimeout(timer);
+        // 冷启动首份快照要跑一次 60s 级的 hive status，503 warming 不是故障。
+        if (err && err.status === 503 && tries < 5) {
+          showBanner("后端正在准备首份真实快照，稍候自动重试（第 " + (tries + 1) + " 次）…", "info");
+          return new Promise(function (resolve, reject) {
+            setTimeout(function () {
+              fetchSummary(tries + 1).then(resolve, reject);
+            }, 2000);
+          });
+        }
         throw err;
       });
   }
@@ -1301,6 +1323,12 @@
       showBanner("");
       connectSSE();
     }).catch(function (err) {
+      if (err && err.status === 503) {
+        // 后端还在预热：宁可轮询等真实数据，也不要把示例数据当成现场状态。
+        startPolling();
+        showBanner("后端正在准备真实快照，已自动轮询等待；暂时不展示示例数据。", "info");
+        return;
+      }
       // 接口没起：先用示例数据把页面点亮（不打 SSE，避免对不存在的 /api/stream 空转重连）
       loadDemo("无法读取 " + API.summary + "（" + (err && err.message || "网络错误") + "）");
     });

@@ -33,6 +33,7 @@ import argparse
 import fnmatch
 import functools
 import json
+import mimetypes
 import os
 import re
 import subprocess
@@ -871,6 +872,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/card/"):
             self._handle_card(path[len("/api/card/"):])
             return
+        if getattr(self.server, "web_dir", None):
+            self._handle_static(path)
+            return
         self._send_error_json(404, "not_found", f"没有这个接口：{path}",
                               endpoints=["/api/summary", "/api/stream",
                                          "/api/card/<tid>", "/api/healthz"])
@@ -939,10 +943,53 @@ class DashboardHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
 
+    def _handle_static(self, path):
+        """可选静态目录：让 /dashboard 与 /api/* 走同一个 origin（本地联调/单容器部署）。
+
+        生产仍由 Caddy 挂 web/；这里只为 smoke 与无 Caddy 的演示提供同源页面。
+        只允许读 web/ 下的常规文件，路径越界一律 404。
+        """
+        web_dir = getattr(self.server, "web_dir", None)
+        if web_dir is None:
+            self._send_error_json(404, "not_found", "没有配置静态目录")
+            return
+        rel = (path or "").lstrip("/")
+        if rel in ("", "dashboard", "dashboard/", "dashboard.html"):
+            rel = "dashboard.html"
+        elif rel == "sample-summary.json":
+            pass
+        elif rel.startswith("dashboard/"):
+            rel = rel[len("dashboard/"):] or "dashboard.html"
+        if not rel or "/" in rel and rel.startswith("."):
+            self._send_error_json(404, "not_found", f"没有这个文件：{path}")
+            return
+        try:
+            target = (web_dir / rel).resolve()
+            target.relative_to(web_dir.resolve())
+        except (ValueError, OSError):
+            self._send_error_json(404, "not_found", f"没有这个文件：{path}")
+            return
+        if not target.is_file():
+            self._send_error_json(404, "not_found", f"没有这个文件：{path}")
+            return
+        ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/json", "application/javascript"):
+            ctype += "; charset=utf-8"
+        body = target.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self._send_common_headers(self._cors_origin())
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
 
 def make_server(dashboard, *, host=DEFAULT_HOST, port=DEFAULT_PORT,
                 allowed_origins=None, stream_interval=DEFAULT_STREAM_INTERVAL,
-                first_wait=0.0, verbose=False):
+                first_wait=0.0, verbose=False, web_dir=None):
     server = ThreadingHTTPServer((host, int(port)), DashboardHandler)
     server.daemon_threads = True
     server.dashboard = dashboard
@@ -950,6 +997,7 @@ def make_server(dashboard, *, host=DEFAULT_HOST, port=DEFAULT_PORT,
     server.stream_interval = float(stream_interval)
     server.first_wait = float(first_wait)
     server.verbose = bool(verbose)
+    server.web_dir = Path(web_dir).resolve() if web_dir else None
     return server
 
 
@@ -1002,6 +1050,8 @@ def build_parser(argv=None):
                         help="跑 hive.py 的解释器")
     parser.add_argument("--status-file", default="",
                         help="改用本地状态 JSON（离线演示/联调），不再起子进程")
+    parser.add_argument("--web-dir", default=os.environ.get("DASHBOARD_WEB_DIR", ""),
+                        help="可选静态目录：同源提供 /dashboard 与示例数据（默认不提供）")
     parser.add_argument("--cache-file", default=str(_default_cache_file()),
                         help="快照落盘路径；传空串关闭（DASHBOARD_CACHE_FILE）")
     parser.add_argument("--ttl", type=float, default=DEFAULT_TTL,
@@ -1090,6 +1140,7 @@ def main(argv=None) -> int:
         stream_interval=args.stream_interval,
         first_wait=args.first_wait,
         verbose=args.verbose,
+        web_dir=args.web_dir or None,
     )
     refresher = Refresher(dashboard, interval=args.refresh, log=log)
     refresher.start()
