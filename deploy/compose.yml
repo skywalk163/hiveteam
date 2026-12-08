@@ -9,6 +9,13 @@
 #   docker compose -f deploy/compose.yml up -d
 #   curl -sf http://127.0.0.1:8443/_liveness   # -> ok
 #
+# 认证档位（P4/T-0722）：relay 的认证键（`BUZZ_AUTH_PROFILE` / `BUZZ_REQUIRE_*` /
+# `BUZZ_ALLOW_NIP_OA_AUTH`）**只从 env_file 的 deploy/.env 进来**，本文件刻意不在
+# `relay.environment` 里重复它们——原因见下面 relay.environment 里的注释（`environment:`
+# 优先级高于 `env_file:`，写兜底值会把 deploy/.env 的收紧档静默覆盖成宽松档）。
+# 档位定义、每个开关影响谁（谁能连 / 谁能发 / 谁能读）与回滚步骤见 `deploy/auth-profiles.md`；
+# 切档后用 `bash scripts/p4_auth_check.sh` 校验档位标记与取值自洽。
+#
 # 容器清单（4 个 service，其中 minio-init 是一次性初始化）：
 #   relay       ghcr.nju.edu.cn/block/buzz:0.3.0   HTTP 3000 / health 8080 / metrics 9102
 #   redis       redis:7-alpine                     AOF 落 buzz-redis-data
@@ -44,6 +51,21 @@ services:
       BUZZ_GIT_REPO_PATH: /data/git
       BUZZ_AUTO_MIGRATE: ${BUZZ_AUTO_MIGRATE:-true}
       BUZZ_GIT_CONFORMANCE_PROBE: ${BUZZ_GIT_CONFORMANCE_PROBE:-true}
+      # ---- 认证档位（P4/T-0722）：**刻意不在这里写** ----
+      # BUZZ_AUTH_PROFILE / BUZZ_REQUIRE_AUTH_TOKEN / BUZZ_REQUIRE_RELAY_MEMBERSHIP /
+      # BUZZ_ALLOW_NIP_OA_AUTH 四个键只从上面 env_file 的 `deploy/.env` 进来，档位定义见
+      # deploy/auth-profiles.md。
+      #
+      # 为什么不写成 `${BUZZ_REQUIRE_AUTH_TOKEN:-false}` 这种兜底形态（曾经这么写过，
+      # 是错的）：compose 的 `environment:` **优先级高于 `env_file:`**，而 `${...}` 的
+      # 插值取自 project 目录的 `.env`（或 `--env-file`），**不是** `deploy/.env`。
+      # 于是 `docker compose -f deploy/compose.yml up -d` 这种没带 `--env-file` 的写法
+      # 会把四个键插值成兜底值再覆盖进容器 —— 哪怕 deploy/.env 里已经整组切到 hardened，
+      # 容器里仍是 false。那就是最坏的结果：「以为收紧了、其实还是匿名可读」。
+      #
+      # 所以这里的正确做法是**不出现**这四个键，让 env_file 成为唯一来源。
+      # `scripts/p4_auth_check.sh` 会检查这一点（这四个键出现在 relay.environment 里即 FAIL）。
+      # 起栈请走 `deploy/golive.sh`（它带 `--env-file`），或手写时显式加 `--env-file deploy/.env`。
     ports:
       # D4 对外固定 8443；D5 TLS/443 反代另起 Caddy，不改本文件。
       - "${BUZZ_HTTP_PORT:-8443}:3000"
