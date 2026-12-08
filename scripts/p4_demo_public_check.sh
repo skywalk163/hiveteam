@@ -214,8 +214,17 @@ L1_FAIL_BEFORE=$P4_FAIL
 head1 "L2 数据面：临时准生产协调仓上真跑 --public，看 summary 读不读得到"
 
 P4_PY=""
-for _c in "${PYTHON:-}" python3 python; do
-    if [ -n "$_c" ] && command -v "$_c" >/dev/null 2>&1; then P4_PY=$_c; break; fi
+# 只认「能真跑起来」的解释器：Windows 上 `python3` 常常只是应用商店的占位 exe，
+# command -v 找得到、一执行就 "Python was not found"（判据机上实测踩到，
+# 会被误判成产物坏了）。所以先探路，再执行一次 `import sys` 验证。
+py_ok() { "$1" -c 'import sys' >/dev/null 2>&1; }
+
+for _c in "${PYTHON:-}" python3 python \
+          "$HOME"/.workbuddy/binaries/python/versions/*/python3 \
+          "$HOME"/.workbuddy/binaries/python/versions/*/python.exe \
+          "$HOME"/.workbuddy/binaries/python/envs/default/Scripts/python.exe \
+          /usr/local/bin/python3 /usr/bin/python3 /opt/homebrew/bin/python3; do
+    if [ -n "$_c" ] && py_ok "$_c"; then P4_PY=$_c; break; fi
 done
 
 P4_HIVE=""
@@ -390,10 +399,10 @@ PY
     _rc=$?
     if [ "$_rc" = 0 ]; then
         ok "线上公开看板能查到演示卡 —— 观众「自己找卡」这条路成立"
-    elif [ "$_rc" = 3 ]; then
-        skip "线上不可达或还没有演示卡（不计失败；数据面已由 L2 证明）"
-    else
+    elif [ "$_rc" = 1 ]; then
         bad "线上有演示卡但列不对 —— 观众会找错地方"
+    else
+        skip "线上测不了（rc=$_rc：网络不通 / 503 warming / 还没有演示卡），不计失败"
     fi
 fi
 
