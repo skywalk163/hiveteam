@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>中文母语栈：我们做到了哪一步（诚实版）</title>
+<!--
+  T-0674 · P3-L4 中文母语栈展示页
+  单文件、零外部依赖（无 CDN、无外链、无 JS 框架），可直接双击离线打开或投影。
+  内容与 docs/p3-中文栈叙事.md 一致：左边是能指认的“已实现”，右边一律标“未实现”。
+-->
+<style>
+  :root{
+    --bg:#0d141b;
+    --bg2:#121c25;
+    --panel:#16222c;
+    --line:rgba(255,255,255,.10);
+    --ink:#eef3f7;
+    --muted:#9fb0bf;
+    --amber:#f5c451;
+    --teal:#7dd3c0;
+    --rose:#ef8a8a;
+    --mono:"Cascadia Code","SFMono-Regular",Consolas,"Liberation Mono",Menlo,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:
+      radial-gradient(1200px 600px at 12% -10%, rgba(245,196,81,.14), transparent 60%),
+      radial-gradient(900px 500px at 96% 4%, rgba(125,211,192,.12), transparent 62%),
+      var(--bg);
+    color:var(--ink);
+    font-family:"PingFang SC","Microsoft YaHei","Noto Sans CJK SC","Source Han Sans SC",sans-serif;
+    line-height:1.62;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1180px;margin:0 auto;padding:56px 40px 72px}
+
+  /* ---------- 页头 ---------- */
+  header{border-bottom:1px solid var(--line);padding-bottom:28px;margin-bottom:38px}
+  .kicker{
+    display:inline-flex;align-items:center;gap:10px;
+    font-size:14px;letter-spacing:.14em;color:var(--amber);text-transform:uppercase;
+  }
+  .kicker i{width:26px;height:2px;background:var(--amber);display:inline-block}
+  h1{
+    margin:16px 0 10px;font-size:clamp(30px,4.4vw,54px);line-height:1.18;font-weight:800;
+    letter-spacing:.01em;
+  }
+  h1 em{font-style:normal;color:var(--amber)}
+  .sub{max-width:900px;color:var(--muted);font-size:clamp(15px,1.5vw,19px);margin:0}
+  .sub b{color:var(--ink)}
+
+  /* ---------- 三个事实 ---------- */
+  .facts{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:34px 0 46px}
+  .fact{
+    background:linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,.02));
+    border:1px solid var(--line);border-radius:16px;padding:22px 22px 18px;
+  }
+  .fact .num{font-size:clamp(28px,3.4vw,44px);font-weight:800;line-height:1.1;letter-spacing:-.01em}
+  .fact .num small{font-size:.42em;font-weight:600;color:var(--muted);margin-left:6px;letter-spacing:0}
+  .fact .lab{margin-top:8px;font-size:15px;color:var(--ink);font-weight:600}
+  .fact .note{margin-top:4px;font-size:13px;color:var(--muted)}
+  .fact.warn .num{color:var(--rose)}
+  .fact.ok .num{color:var(--teal)}
+
+  /* ---------- 为什么 ---------- */
+  .why{
+    display:grid;grid-template-columns:repeat(3,1fr);gap:18px;
+    border-top:1px solid var(--line);border-bottom:1px solid var(--line);
+    padding:20px 0;margin:0 0 46px;
+  }
+  .why div{display:flex;flex-direction:column;gap:4px}
+  .why b{font-size:15px;color:var(--amber);letter-spacing:.02em}
+  .why span{font-size:14px;color:var(--muted)}
+
+  /* ---------- 通用区块 ---------- */
+  section{margin:0 0 52px}
+  h2{
+    font-size:clamp(20px,2.2vw,27px);margin:0 0 6px;font-weight:750;
+    display:flex;align-items:baseline;gap:12px;
+  }
+  h2 span.no{
+    font-family:var(--mono);font-size:13px;color:var(--amber);
+    border:1px solid rgba(245,196,81,.45);border-radius:999px;padding:2px 9px;letter-spacing:.06em;
+  }
+  .lead{color:var(--muted);margin:0 0 20px;font-size:15px}
+
+  /* ---------- 已实现卡片 ---------- */
+  .grid2{display:grid;grid-template-columns:repeat(2,1fr);gap:16px}
+  .card{
+    background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px 22px;
+  }
+  .card h3{margin:0 0 8px;font-size:17px;font-weight:700;display:flex;align-items:center;gap:9px}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--teal);box-shadow:0 0 0 4px rgba(125,211,192,.14)}
+  .card p{margin:0 0 10px;font-size:14.5px;color:var(--muted)}
+  .ev{
+    font-family:var(--mono);font-size:12.5px;color:#cfe4dd;background:rgba(125,211,192,.08);
+    border:1px solid rgba(125,211,192,.22);border-radius:8px;padding:7px 10px;
+    display:block;overflow-wrap:anywhere;
+  }
+
+  /* ---------- 三层图 ---------- */
+  .stack{display:grid;gap:12px;margin-top:6px}
+  .layer{
+    display:grid;grid-template-columns:150px 1fr 132px;gap:18px;align-items:center;
+    border:1px solid var(--line);border-radius:14px;padding:16px 18px;background:var(--bg2);
+  }
+  .layer .name{font-weight:750;font-size:16px}
+  .layer .desc{color:var(--muted);font-size:14.5px}
+  .layer .state{
+    font-size:12.5px;font-weight:700;text-align:center;border-radius:999px;padding:6px 8px;letter-spacing:.04em;
+  }
+  .state.done{color:#0c1a16;background:var(--teal)}
+  .state.todo{color:#221414;background:var(--rose)}
+  .layer.todo{border-style:dashed;opacity:.94}
+  .layer .name code{font-family:var(--mono);font-size:13px;color:var(--amber)}
+
+  /* ---------- 双列：已实现 / 规划 ---------- */
+  .versus{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+  .col{border:1px solid var(--line);border-radius:16px;padding:18px 20px;background:var(--panel)}
+  .col h3{margin:0 0 12px;font-size:16px;display:flex;align-items:center;gap:10px}
+  .tag{font-size:11.5px;font-weight:800;letter-spacing:.08em;border-radius:6px;padding:3px 8px}
+  .tag.done{background:rgba(125,211,192,.16);color:var(--teal);border:1px solid rgba(125,211,192,.4)}
+  .tag.todo{background:rgba(239,138,138,.14);color:var(--rose);border:1px solid rgba(239,138,138,.4)}
+  ul.clean{list-style:none;margin:0;padding:0}
+  ul.clean li{
+    position:relative;padding:9px 0 9px 22px;border-top:1px dashed var(--line);font-size:14.5px;color:#dbe6ee;
+  }
+  ul.clean li:first-child{border-top:0}
+  ul.clean li::before{
+    content:"";position:absolute;left:2px;top:17px;width:7px;height:7px;border-radius:2px;background:var(--teal);
+  }
+  .col.todo ul.clean li::before{background:var(--rose)}
+  ul.clean li small{display:block;color:var(--muted);font-size:12.5px;margin-top:2px}
+
+  /* ---------- 路线三步 ---------- */
+  .steps{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+  .step{border:1px dashed rgba(245,196,81,.4);border-radius:16px;padding:18px 20px;background:rgba(245,196,81,.05)}
+  .step .idx{font-family:var(--mono);color:var(--amber);font-size:13px;letter-spacing:.08em}
+  .step h4{margin:8px 0 6px;font-size:16px}
+  .step p{margin:0;font-size:13.5px;color:var(--muted)}
+  .hint{font-size:13px;color:var(--muted);margin-top:14px}
+
+  /* ---------- 证据 ---------- */
+  table{width:100%;border-collapse:collapse;font-size:14px}
+  th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{color:var(--muted);font-weight:600;font-size:12.5px;letter-spacing:.06em}
+  td code{font-family:var(--mono);font-size:12.5px;color:#cfe4dd}
+
+  blockquote{
+    margin:26px 0 0;padding:16px 20px;border-left:3px solid var(--amber);
+    background:rgba(245,196,81,.07);border-radius:0 12px 12px 0;color:#f2e7cd;font-size:15px;
+  }
+  blockquote b{color:var(--amber)}
+
+  footer{
+    margin-top:56px;border-top:1px solid var(--line);padding-top:18px;
+    display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;
+    color:var(--muted);font-size:12.5px;
+  }
+  footer code{font-family:var(--mono);color:#cfe4dd}
+
+  @media (max-width:900px){
+    .wrap{padding:34px 20px 52px}
+    .facts,.grid2,.versus,.steps{grid-template-columns:1fr}
+    .layer{grid-template-columns:1fr;gap:8px}
+    .layer .state{justify-self:start}
+  }
+  @media print{
+    body{background:#fff;color:#111}
+    .wrap{max-width:none;padding:16mm}
+    header{border-color:#ccc}
+    .sub,.lead,.card p,.layer .desc,.fact .note,footer,.hint{color:#444}
+    .card,.col,.layer,.step{background:#fff;border-color:#ccc}
+    .ev{background:#f4f6f6;color:#123;border-color:#c9d6d2}
+    .state.done{background:#bfe6dc;color:#0b2620}
+    .state.todo{background:#f6cdcd;color:#3a1414}
+    h1 em,.step .idx{color:#8a6300}
+    .tag.done{color:#146b58;border-color:#8ec9bb}
+    .tag.todo{color:#a13b3b;border-color:#e0aaaa}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="kicker"><i></i>P3 · L4 · 中文母语栈</div>
+    <h1>我们没做“中文编程产品”，<br>我们做的是<em>中文可审计的协作</em></h1>
+    <p class="sub">
+      这一页只回答一个问题：<b>这个作品在“中文母语栈”上到底做到了什么？</b>
+      标着“已实现”的每一条，都能在仓库里指到文件或命令；标着“未实现”的每一条，都还没做。
+    </p>
+  </header>
+
+  <div class="facts">
+    <div class="fact ok">
+      <div class="num">555<small>张</small></div>
+      <div class="lab">全中文任务卡在流转</div>
+      <div class="note">2026-12-08 本机 hive 状态实测</div>
+    </div>
+    <div class="fact">
+      <div class="num">100<small>%</small></div>
+      <div class="lab">人读的那一层是中文</div>
+      <div class="note">卡面 · 看板 · 契约 · 提交信息 · 文档 · 错误提示</div>
+    </div>
+    <div class="fact warn">
+      <div class="num">0<small>行</small></div>
+      <div class="lab">light 语言代码</div>
+      <div class="note">实现是 Python / HTML；light 只是被管理的项目</div>
+    </div>
+  </div>
+
+  <section class="why">
+    <div><b>可审计</b><span>证据与叙述同一种语言，评审能逐条对照，不用两套术语互翻</span></div>
+    <div><b>可读</b><span>非技术观众 5 分钟看懂“谁在做什么、做到哪一步”</span></div>
+    <div><b>门槛低</b><span>中文写需求、中文写阻塞原因，接手的人不用先过语言关</span></div>
+  </section>
+
+  <section>
+    <h2><span class="no">01</span>已实现：能指认的四件事</h2>
+    <p class="lead">不是“我们要做”，是“打开就能看到”。</p>
+    <div class="grid2">
+      <div class="card">
+        <h3><span class="dot"></span>中文卡面</h3>
+        <p>每张任务卡的标题、背景、要做什么、边界、验收都是中文，阻塞原因也用中文写，接手的人不需要先过语言关。</p>
+        <code class="ev">tasks/hiveteam/T-0674.md · 555 张卡</code>
+      </div>
+      <div class="card">
+        <h3><span class="dot"></span>中文看板</h3>
+        <p>五列流水线（就绪 / 已分配 / 进行中 / 已提交 / 已完成）、agent 身份、事件流，非技术观众 5 分钟能看懂在跑什么。</p>
+        <code class="ev">web/dashboard.html · docs/l2-看板只读API.md</code>
+      </div>
+      <div class="card">
+        <h3><span class="dot"></span>中文事件契约</h3>
+        <p>卡片与频道之间四类事件的 kind、标签、content、幂等键、失败处理逐条中文定义；术语一漂移，校验脚本就红。</p>
+        <code class="ev">docs/事件映射契约.md · contracts/events.schema.json</code>
+      </div>
+      <div class="card">
+        <h3><span class="dot"></span>中文提交信息</h3>
+        <p>每一条提交都是“机器前缀 + 中文正文”，改了什么、为什么改，在 git log 里直接读得懂。</p>
+        <code class="ev">hive(T-0676): P3-L2 看板只读聚合 API + SSE（缓存/只读/跨域）</code>
+      </div>
+    </div>
+    <blockquote>
+      边界同样清楚：<b>机器接口保持英文</b>（<code>state</code> / <code>owner</code> / <code>counts</code>）。
+      这是刻意的选择——协议要跨工具链，中文留给“人要看的内容”。
+    </blockquote>
+  </section>
+
+  <section>
+    <h2><span class="no">02</span>三层看关系：谁是真的中文</h2>
+    <p class="lead">把“人读层”“运行层”“语言层”分开，就不会把叙事吹破。</p>
+    <div class="stack">
+      <div class="layer">
+        <div class="name">人读层</div>
+        <div class="desc">卡面、看板、契约、提交信息、运维文档、错误提示——全部中文，且都能逐条指认。</div>
+        <div class="state done">已实现</div>
+      </div>
+      <div class="layer">
+        <div class="name">运行层</div>
+        <div class="desc">hive 单文件 Python CLI、bridge、看板后端与前端；跨 Windows / FreeBSD / Linux 跑同一套门禁。</div>
+        <div class="state done">已实现</div>
+      </div>
+      <div class="layer todo">
+        <div class="name">语言层 <code>light</code></div>
+        <div class="desc">光明（旧品牌“段言”）是同团队另一条线的真项目（0.4.4、有门禁、也有存量红）。
+          在本项目里它只做两件事：<b>被管理的任务对象</b>，以及<b>未来的工作流 DSL 候选</b>。</div>
+        <div class="state todo">未集成 · 规划</div>
+      </div>
+    </div>
+    <p class="hint">
+      “段言”不是第二个语言，是光明的旧品牌（历史文档仍沿用，正在统一）；
+      “积木”是独立仓 <code>lighting</code> 的预置代码块。两者都不是本项目的运行时。
+    </p>
+  </section>
+
+  <section>
+    <h2><span class="no">03</span>该说的说完：已实现 vs 规划中</h2>
+    <p class="lead">右栏一条都不打折：全部未实现。</p>
+    <div class="versus">
+      <div class="col">
+        <h3><span class="tag done">已实现</span>你打开就能验</h3>
+        <ul class="clean">
+          <li>中文卡面 555 张<small>标题 / 背景 / 边界 / 验收全中文</small></li>
+          <li>中文看板与 SSE 实时推送<small>五列流水线 + agent 区 + 事件流</small></li>
+          <li>中文事件契约 + JSON Schema 校验<small>kind / 标签 / content / 幂等键</small></li>
+          <li>中文提交信息与运维文档<small>d1–d14 全链路验收记录</small></li>
+          <li>中文错误与提示<small>CLI 输出、接口 503 detail、测试断言</small></li>
+        </ul>
+      </div>
+      <div class="col todo">
+        <h3><span class="tag todo">未实现</span>规划里才有</h3>
+        <ul class="clean">
+          <li>用 light 写一个真实组件<small>看板聚合或 bridge 的一段；现在是 Python</small></li>
+          <li>中文工作流 DSL<small>卡的四类事件写成可执行的中文流程</small></li>
+          <li>中文自然语言发卡<small>一句话生成结构化卡面</small></li>
+          <li>看板上的“积木覆盖度 / light 自举率”<small>计划书 L2 提过，页面当前没有这两个数</small></li>
+          <li>light 编译/测试事件进频道、双语界面<small>频道目前只有 card.* 事件</small></li>
+        </ul>
+      </div>
+    </div>
+    <blockquote>
+      如果计划书里看到“看板展示积木覆盖度、light 自举率”，请按<b>设想</b>读：
+      当前页面上没有这两个数——<b>我们宁可少一个图，也不放一个假数。</b>
+    </blockquote>
+  </section>
+
+  <section>
+    <h2><span class="no">04</span>真要做，从哪一步开始（仍是规划）</h2>
+    <p class="lead">顺序刻意保守：先规范、再对拍、最后才碰运行时。</p>
+    <div class="steps">
+      <div class="step">
+        <div class="idx">STEP 01 · 未实现</div>
+        <h4>先做规范</h4>
+        <p>把事件契约抽成 light 可读的 DSL 规范 + 校验器，不改运行时代码，可回退。</p>
+      </div>
+      <div class="step">
+        <div class="idx">STEP 02 · 未实现</div>
+        <h4>再做对拍</h4>
+        <p>用 light 写一个纯函数组件（卡片 → 一句话摘要），与 Python 实现跑同一批夹具。</p>
+      </div>
+      <div class="step">
+        <div class="idx">STEP 03 · 未实现</div>
+        <h4>最后碰 bridge</h4>
+        <p>等前两步有稳定门禁，再谈把 bridge 的一段换成 light。</p>
+      </div>
+    </div>
+    <p class="hint">
+      为什么不现在就做：hive / bridge 要同时跑 Windows 九台、FreeBSD 15.1 与 Linux；
+      light 的原生腿在 Windows 高负载下仍有稳定性记录，30 天窗口里硬接等于拿核心闭环换一句叙事。
+    </p>
+  </section>
+
+  <section>
+    <h2><span class="no">05</span>证据索引</h2>
+    <table>
+      <thead><tr><th>想验证什么</th><th>看哪里</th></tr></thead>
+      <tbody>
+        <tr><td>卡面是不是中文</td><td><code>tasks/hiveteam/T-0674.md</code>；<code>hive status --json</code> 的 title / summary</td></tr>
+        <tr><td>看板是不是中文</td><td><code>web/dashboard.html</code>（标签、空状态、页脚）</td></tr>
+        <tr><td>契约是不是中文</td><td><code>docs/事件映射契约.md</code> 全文 + <code>scripts/validate_contract.py</code></td></tr>
+        <tr><td>提交信息是不是中文</td><td><code>git log --format='%s'</code></td></tr>
+        <tr><td>有没有 light 代码</td><td><code>git ls-tree -r --name-only origin/main | grep '\.light$'</code>（空）</td></tr>
+        <tr><td>光明真实状态 / 段言是旧品牌</td><td><code>light-merge/STATUS.md</code>、<code>light-merge/AWESOME-光明.md</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <footer>
+    <div>T-0674 · P3-L4 · 中文母语栈展示页 · 单文件、零外部依赖，可离线投影</div>
+    <div>叙事全文：<code>docs/p3-中文栈叙事.md</code></div>
+  </footer>
+
+</div>
+</body>
+</html>
