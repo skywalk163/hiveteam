@@ -64,4 +64,6 @@ sudo bash deploy/golive.sh --domain hiveteam.quye.com --email ops@quye.com
 
 ## 许可
 
-内部项目，暂不公开。
+[MIT License](LICENSE) © 2026 skywalk163
+
+可自由使用、修改、分发与商用，保留版权与许可声明即可；软件按「现状」提供，不附任何明示或默示担保。
