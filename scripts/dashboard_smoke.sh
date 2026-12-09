@@ -20,7 +20,21 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-PY=${PYTHON:-python3}
+# Windows 上 `python3`/`python` 常是应用商店占位 exe：command -v 找得到，
+# 一执行就 "Python was not found"（T-0727 实测踩坑）。先探路，真能 import 才用。
+py_ok() { "$1" -c 'import sys' >/dev/null 2>&1; }
+PY=""
+for _c in "${PYTHON:-}" python3 python \
+          "$HOME"/.workbuddy/binaries/python/versions/*/python3 \
+          "$HOME"/.workbuddy/binaries/python/versions/*/python.exe \
+          "$HOME"/.workbuddy/binaries/python/envs/default/Scripts/python.exe \
+          /usr/local/bin/python3 /usr/bin/python3 /opt/homebrew/bin/python3; do
+  if [ -n "$_c" ] && py_ok "$_c"; then PY=$_c; break; fi
+done
+if [ -z "$PY" ]; then
+  echo "[smoke] FAIL 找不到可执行 python（设 PYTHON=/path/to/python 指定）" >&2
+  exit 1
+fi
 PORT=${DASHBOARD_SMOKE_PORT:-18099}
 HOST=127.0.0.1
 BASE="http://$HOST:$PORT"
