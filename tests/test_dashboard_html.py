@@ -190,6 +190,42 @@ def test_flip_animation_for_moving_cards(script: str):
     assert re.search(r'transition\s*:\s*transform', script) or "transition" in script
 
 
+# ---------------------------------------------------------------- 点卡详情
+
+def test_card_detail_overlay_contract(html: str, script: str):
+    """观众能点卡看详情：静态骨架、只读接口前缀、键盘入口与三种降级文案。"""
+    # 页面骨架：浮层 + 对话框语义
+    assert 'id="cardDetail"' in html
+    assert 'role="dialog"' in html and 'aria-modal="true"' in html
+    assert 'id="detailBody"' in html and 'id="detailClose"' in html
+
+    # 前端确实引用 /api/card/（grep -c 判据）
+    assert "/api/card/" in html
+    assert 'card: "/api/card/"' in script
+    assert "fetch(API.card" in script
+
+    # 卡片可点击 / 可回车：role + tabindex + Enter / Space
+    assert 'setAttribute("role", "button")' in script
+    assert "tabIndex" in script
+    assert "Enter" in script and "Spacebar" in script
+    assert "aria-haspopup" in script
+
+    # 关闭路径：Esc、遮罩、关闭按钮，且焦点回到原卡片
+    assert "Escape" in script and "closeCardDetail" in script
+    assert "ev.target === this" in script
+    assert "document.contains(back)" in script
+
+    # 加载中 / 404 / 503 warming 都有中文提示，不许白屏
+    assert "正在读取" in script
+    assert "404" in script and "没有找到这张卡" in script
+    assert "503" in script and "warming" in script
+    assert "网络不可用" in script
+
+    # 详情字段：负责人、verify 退出码、耗时、完成时间、证据位置
+    for token in ["result_agent", "退出码", "duration_s", "finished_at", "证据位置"]:
+        assert token in script, f"详情缺少字段：{token}"
+
+
 # ---------------------------------------------------------------- agent / 系列
 
 def test_agent_area_and_series(html: str, script: str):
