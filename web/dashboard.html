@@ -1497,7 +1497,8 @@
         if (timer) clearTimeout(timer);
         // 冷启动首份快照要跑一次 60s 级的 hive status，503 warming 不是故障。
         if (err && err.status === 503 && tries < 5) {
-          showBanner("后端正在准备首份真实快照，稍候自动重试（第 " + (tries + 1) + " 次）…", "info");
+          setMode("boot", "数据生成中…");
+          showBanner("数据正在生成，约 1 分钟，页面会自动重连（第 " + (tries + 1) + " 次）…", "info");
           return new Promise(function (resolve, reject) {
             setTimeout(function () {
               fetchSummary(tries + 1).then(resolve, reject);
@@ -1618,7 +1619,8 @@
       if (err && err.status === 503) {
         // 后端还在预热：宁可轮询等真实数据，也不要把示例数据当成现场状态。
         startPolling();
-        showBanner("后端正在准备真实快照，已自动轮询等待；暂时不展示示例数据。", "info");
+        setMode("poll", "数据生成中…");
+        showBanner("数据正在生成，约 1 分钟，页面会自动重连；已切换到每 5 秒轮询刷新。", "info");
         return;
       }
       // 接口没起：先用示例数据把页面点亮（不打 SSE，避免对不存在的 /api/stream 空转重连）

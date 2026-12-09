@@ -6,7 +6,11 @@
 #
 # 路由表（自上而下，先匹配先赢）：
 #   /dashboard*   → 看板静态页（容器内 /srv/dashboard，来自仓库 web/）
+#   /dashboard/zh-stack* → 302 到 /zh-stack.html（兼容旧链接，不再兜底成看板）
+#   /zh-stack*    → 中文母语栈静态页（/zh-stack 与 /zh-stack.html 公开可开）
 #   /api/*        → 看板只读 API（默认 dashboard-api:8099，T-0676 产出；未起时 502）
+#   根域 /        → 仅 Accept: text/html 的浏览器请求 302 到 /dashboard；
+#                   NIP-11（application/nostr+json）与 WS（Upgrade）显式排除，原样透传
 #   其它全部      → relay:3000（Buzz Web / WS / SSE / /_liveness / NIP-11）
 #
 # 说明：
@@ -27,6 +31,31 @@
 {$BUZZ_DOMAIN} {
 	# encode 只压常规 HTTP；SSE/WS 流不被缓冲。
 	encode zstd gzip
+
+	# ---- 根域：只把「浏览器 HTML 请求」跳到看板 ----
+	# 仅当路径恰为 /、方法 GET/HEAD、Accept 含 text/html 时才 302；
+	# NIP-11（Accept: application/nostr+json）和 WS（Upgrade 头）显式排除，
+	# 继续落到下面的 relay 兜底，协议请求不能被跳转抢走。
+	@root_html {
+		path /
+		method GET HEAD
+		header Accept *text/html*
+		not header Accept *application/nostr+json*
+		not header Upgrade *
+	}
+	redir @root_html /dashboard 302
+
+	# ---- 兼容旧链接：/dashboard/zh-stack* 不再被看板兜底页吃掉 ----
+	handle /dashboard/zh-stack* {
+		redir /zh-stack.html 302
+	}
+
+	# ---- P3 中文母语栈页：/zh-stack 与 /zh-stack.html 公开可打开 ----
+	handle /zh-stack* {
+		root * /srv/dashboard
+		try_files {path} {path}.html /zh-stack.html
+		file_server
+	}
 
 	# ---- P3 看板静态页：/dashboard 与 /dashboard/ 都落到 dashboard.html ----
 	handle /dashboard* {
