@@ -301,7 +301,9 @@ def test_failed_refresh_keeps_last_snapshot(cards):
     dashboard = api.Dashboard(source, ttl=0.0, cache_file=None)
     good = dashboard.refresh(force=True)
     assert good.summary["counts"]["total"] == 8
-    stale = dashboard.get()  # ttl=0 → 必然触发刷新，但取数失败
+    # 显式把快照的取数时刻推到过去，避免 ttl=0 在低精度时钟上 age_s 仍为 0 的假绿。
+    good.fetched_at = time.time() - 10
+    stale = dashboard.get()  # 快照已过期 → 触发刷新，但取数失败
     assert stale is good
     assert "取数炸了" in dashboard.last_error()
 
@@ -596,3 +598,93 @@ def test_sample_summary_matches_contract():
               "sync", "events"}
     assert needed <= set(sample)
     assert {"ready", "assigned", "running", "submitted", "done", "total"} <= set(sample["counts"])
+
+
+# ---------------------------------------------------------------- T-0738 数据新鲜度
+def test_aggregate_keeps_data_time_and_fetch_time_apart():
+    """generated_at 必须等于数据时刻，fetched_at 是另一路传进来的取数时刻。"""
+    data_time = "2026-12-08T00:55:00+08:00"
+    fetch_time = "2026-12-09T11:54:00+00:00"
+    out = api.aggregate(
+        [],
+        data_generated_at=data_time,
+        data_time_source="file-mtime",
+        meta={"fetched_at": fetch_time, "fetch_ms": 12},
+    )
+    assert out["generated_at"] == data_time
+    assert out["meta"]["generated_at"] == data_time
+    assert out["meta"]["data_generated_at"] == data_time
+    assert out["meta"]["data_time_source"] == "file-mtime"
+    assert out["meta"]["fetched_at"] == fetch_time
+
+
+def test_aggregate_without_data_time_is_unknown_not_now():
+    """取不到数据时刻就报 None + unknown，绝不能把 now 当数据时刻。"""
+    out = api.aggregate([], generated_at=_iso(TODAY, "01:00:00"))
+    assert out["meta"]["data_generated_at"] is None
+    assert out["meta"]["data_time_source"] == "unknown"
+
+
+def test_status_file_uses_file_mtime_as_data_time(tmp_path, cards):
+    """status-file 的诚实数据时刻：没有自带时间时用文件 mtime。"""
+    path = tmp_path / "status.json"
+    path.write_text(json.dumps(cards, ensure_ascii=False), encoding="utf-8")
+    import os
+    old = time.time() - 3600
+    os.utime(path, (old, old))
+    source = api.StatusFile(path)
+    assert len(source()) == 8
+    assert source.data_time_source == "file-mtime"
+    dt = api._parse_iso(source.data_generated_at)
+    assert dt is not None
+    assert abs(dt.timestamp() - old) < 2
+
+
+def test_status_file_payload_time_wins_over_mtime(tmp_path, cards):
+    """快照自带 data_generated_at 时优先用它，mtime 只做兜底。"""
+    stamp = "2026-12-07T23:00:00+08:00"
+    path = tmp_path / "status.json"
+    path.write_text(json.dumps({"data_generated_at": stamp, "tasks": cards}, ensure_ascii=False),
+                    encoding="utf-8")
+    source = api.StatusFile(path)
+    source()
+    assert source.data_generated_at == stamp
+    assert source.data_time_source == "payload:data_generated_at"
+
+
+def test_snapshot_freshness_levels():
+    """数据年龄分级：ok / warn / critical / unknown，按数据时刻而非取数时刻。"""
+    now = datetime.now(timezone.utc)
+    def snap_for(stamp, **kw):
+        meta = {"data_generated_at": stamp}
+        return api.Snapshot(
+            summary={"meta": meta}, cards_by_id={}, fetched_at=time.time(),
+            fetch_ms=1, generation=1, data_generated_at=stamp, **kw)
+    ok = snap_for(_iso_ts_to_str(now - timedelta(minutes=3)))
+    assert ok.payload()["meta"]["data_level"] == "ok"
+    warn = snap_for(_iso_ts_to_str(now - timedelta(minutes=20)))
+    assert warn.payload()["meta"]["data_level"] == "warn"
+    crit = snap_for(_iso_ts_to_str(now - timedelta(hours=34)))
+    assert crit.payload()["meta"]["data_level"] == "critical"
+    assert crit.payload()["meta"]["data_stale"] is True
+    unknown = snap_for("")
+    assert unknown.payload()["meta"]["data_level"] == "unknown"
+    assert unknown.payload()["meta"]["data_age_s"] is None
+
+
+def _iso_ts_to_str(dt):
+    return dt.isoformat(timespec="seconds")
+
+
+def test_dashboard_passes_data_time_through(tmp_path, cards):
+    """Dashboard 从 source 取数据时刻并透传到 meta（不是刷新时刻）。"""
+    source = api.StaticStatus(cards, data_generated_at="2026-12-08T00:55:00+08:00",
+                              data_time_source="test-file-mtime")
+    dashboard = api.Dashboard(source, ttl=60.0, cache_file=None)
+    snap = dashboard.refresh(force=True)
+    meta = snap.payload()["meta"]
+    assert meta["data_generated_at"] == "2026-12-08T00:55:00+08:00"
+    assert meta["data_time_source"] == "test-file-mtime"
+    assert meta["generated_at"] == "2026-12-08T00:55:00+08:00"
+    assert meta["fetched_at"] != meta["data_generated_at"]
+    assert meta["data_level"] == "critical"

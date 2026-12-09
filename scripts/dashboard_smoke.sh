@@ -4,8 +4,14 @@
 # 用法：
 #   bash scripts/dashboard_smoke.sh
 #   DASHBOARD_SMOKE_STATUS_FILE=/path/to/status.json bash scripts/dashboard_smoke.sh
+#   DASHBOARD_SMOKE_ONLINE=0 bash scripts/dashboard_smoke.sh   # 显式跳过线上新鲜度断言
 #
 # 判据：全部通过 rc=0；任一步失败即打印失败点并 rc!=0。
+# T-0738 新增两条断言：
+#   * 本地 /api/summary 的 meta 必须同时给 data_generated_at 与 fetched_at，
+#     且 generated_at == data_generated_at（不是刷新时刻）；旧 mtime 必须报 critical。
+#   * 线上 /api/summary 的 data_generated_at 距今必须 < 10 分钟；线上不可达给 WARN，
+#     线上尚未部署新口径（缺字段）给 WARN，字段存在但过期则 FAIL。
 # 数据源优先级：
 #   1) $DASHBOARD_SMOKE_STATUS_FILE（外部指定）；
 #   2) 找到协调仓 hive.py（$HIVE_DIR / 同级 hive / ~/dswork/hive）→ 现跑 hive status --json（约 65s）；
@@ -93,16 +99,24 @@ raise SystemExit(1)
 PY
 
 set +e
-"$PY" - "$BASE" "$MODE" "$FETCH_SECONDS" <<'PY'
+"$PY" - "$BASE" "$MODE" "$FETCH_SECONDS" "$STATUS_FILE" "$ROOT" <<'PY'
 import json
+import os
 import sys
 import time
 import urllib.error
 import urllib.request
 
-base, mode, fetch_s = sys.argv[1], sys.argv[2], sys.argv[3]
+base, mode, fetch_s, status_file, repo_root = sys.argv[1:6]
 ORIGIN = "http://127.0.0.1:9999"
+ONLINE_URL = "https://hiveteam.quye.com/api/summary"
+ONLINE_WARN_S = 600
 failures = []
+warnings = []
+
+
+def warn(name, detail=""):
+    print("[smoke] WARN %s%s" % (name, (" — " + detail) if detail else ""))
 
 
 def check(name, ok, detail=""):
@@ -140,6 +154,65 @@ try:
           str(headers.get("Access-Control-Allow-Origin")))
 except Exception as exc:
     check("GET /api/summary", False, "%s: %s" % (type(exc).__name__, exc))
+
+# 1b) T-0738：数据时刻 vs 取数时刻（本地服务必须诚实）
+try:
+    meta = summary.get("meta") or {}
+    dg = meta.get("data_generated_at")
+    check("meta 区分 data_generated_at 与 fetched_at",
+          "data_generated_at" in meta and bool(meta.get("fetched_at")),
+          "data_generated_at=%s fetched_at=%s" % (dg, meta.get("fetched_at")))
+    check("generated_at 等于数据时刻而非刷新时刻",
+          bool(dg) and summary.get("generated_at") == dg,
+          "generated_at=%s data_generated_at=%s" % (summary.get("generated_at"), dg))
+    check("meta 给出数据年龄与等级",
+          isinstance(meta.get("data_age_s"), (int, float))
+          and meta.get("data_level") in ("ok", "warn", "critical", "unknown"),
+          "data_age_s=%s data_level=%s" % (meta.get("data_age_s"), meta.get("data_level")))
+except Exception as exc:
+    check("本地数据新鲜度字段", False, "%s: %s" % (type(exc).__name__, exc))
+
+# 1c) T-0738 反证：喂一份 mtime 很旧的快照，必须报 critical 而不是绿灯
+try:
+    from datetime import datetime, timedelta, timezone
+    import os as _os
+    import tempfile as _tmp
+    import shutil as _shutil
+    old_copy = os.path.join(_tmp.gettempdir(), "dashboard-smoke-old-%d.json" % os.getpid())
+    _shutil.copyfile(status_file, old_copy)
+    old_ts = (datetime.now(timezone.utc) - timedelta(hours=34)).timestamp()
+    _os.utime(old_copy, (old_ts, old_ts))
+    # 进程内反证：StatusFile 取 mtime → Snapshot.payload 必须 critical
+    sys.path.insert(0, os.path.join(repo_root, "scripts"))
+    import dashboard_api as _api  # noqa: E402
+    src = _api.StatusFile(old_copy)
+    src()
+    _db = _api.Dashboard(src, ttl=3600.0, cache_file=None)
+    _snap = _db.refresh(force=True)
+    _lv = _snap.payload()["meta"]["data_level"]
+    check("旧 mtime 快照判为 critical（反证）", _lv == "critical", "data_level=%s" % _lv)
+    _os.unlink(old_copy)
+except Exception as exc:
+    check("旧快照反证", False, "%s: %s" % (type(exc).__name__, exc))
+
+# 1d) T-0738 线上数据新鲜度断言（不可达/未部署新口径给 WARN；字段存在但过期给 FAIL）
+if os.environ.get("DASHBOARD_SMOKE_ONLINE", "1") != "0":
+    try:
+        with urllib.request.urlopen(ONLINE_URL, timeout=15) as r:
+            online = json.loads(r.read().decode("utf-8"))
+        ometa = online.get("meta") or {}
+        odg = ometa.get("data_generated_at")
+        if not odg:
+            warn("线上数据新鲜度断言未执行", "线上 meta 无 data_generated_at（可能尚未部署 T-0738 口径）")
+        else:
+            odt = datetime.fromisoformat(odg.replace("Z", "+00:00"))
+            age = (datetime.now(odt.tzinfo) - odt).total_seconds()
+            check("线上数据新鲜度 < 10 分钟", age < ONLINE_WARN_S,
+                  "data_generated_at=%s age=%.0fs" % (odg, age))
+    except Exception as exc:
+        warn("线上数据新鲜度断言未执行", "线上不可达：%s: %s" % (type(exc).__name__, exc))
+else:
+    warn("线上数据新鲜度断言已显式跳过", "DASHBOARD_SMOKE_ONLINE=0")
 
 # 2) 同源 HTML 与示例数据
 try:

@@ -68,6 +68,13 @@
   .pill.demo .dot{background:var(--blue)}
   .pill.off{color:#ffc8ce;border-color:rgba(255,107,122,.5);background:rgba(52,18,25,.7)}
   .pill.off .dot{background:var(--red)}
+  /* 数据新鲜度：按数据时刻而非取数时刻着色（T-0738） */
+  .pill.data-ok{color:#bdf6df;border-color:rgba(55,224,160,.45);background:rgba(20,48,42,.7)}
+  .pill.data-ok .dot{background:var(--green);box-shadow:0 0 0 3px rgba(55,224,160,.16)}
+  .pill.data-warn{color:#ffe2a3;border-color:rgba(255,194,71,.5);background:rgba(52,40,14,.72)}
+  .pill.data-warn .dot{background:var(--amber);box-shadow:0 0 0 3px rgba(255,194,71,.16)}
+  .pill.data-critical,.pill.data-unknown{color:#ffc8ce;border-color:rgba(255,107,122,.5);background:rgba(52,18,25,.7)}
+  .pill.data-critical .dot,.pill.data-unknown .dot{background:var(--red)}
   @keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.82)}}
 
   /* ---------- 提示条 ---------- */
@@ -289,6 +296,8 @@
   }
   footer .spacer{margin-left:auto}
   footer code{color:#9fb6d2;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
+  footer #footGenerated.data-warn{color:var(--amber)}
+  footer #footGenerated.data-critical{color:var(--red)}
 
   /* ---------- 浮动提示 ---------- */
   #tip{
@@ -407,6 +416,9 @@
     <div class="top-right">
       <div class="pill" id="connPill" title="数据连接状态">
         <span class="dot"></span><span id="connText">正在连接…</span>
+      </div>
+      <div class="pill" id="dataPill" title="数据本身的时间（不是刷新时刻）">
+        <span class="dot"></span><span id="dataText">数据时刻未知</span>
       </div>
       <div class="pill" id="nowPill" title="本地时间">
         <span class="dot" style="background:var(--blue);box-shadow:none"></span><span id="nowText">--:--:--</span>
@@ -617,6 +629,37 @@
     var d = t ? new Date(t) : new Date();
     var p = function (n) { return n < 10 ? "0" + n : "" + n; };
     return p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+  }
+
+  // T-0738：数据时刻来自后端 meta.data_generated_at，绝不拿刷新时刻冒充。
+  // 后端给的 data_level/data_age_s 优先；缺失时用前端阈值兜底（与后端默认一致）。
+  var DATA_WARN_S = 600;
+  var DATA_CRITICAL_S = 1800;
+
+  function dataFreshness(meta) {
+    meta = meta || {};
+    var level = String(meta.data_level || "");
+    var age = meta.data_age_s;
+    if (typeof age !== "number" || !isFinite(age)) {
+      age = null;
+      var dt = parseTime(meta.data_generated_at);
+      if (dt) age = Math.max(0, Math.floor((Date.now() - dt) / 1000));
+    }
+    if (["ok", "warn", "critical", "unknown"].indexOf(level) < 0) {
+      if (age === null) level = "unknown";
+      else if (age > DATA_CRITICAL_S) level = "critical";
+      else if (age > DATA_WARN_S) level = "warn";
+      else level = "ok";
+    }
+    return { level: level, age_s: age };
+  }
+
+  function ageText(age) {
+    if (age === null || typeof age !== "number") return "数据时刻未知";
+    if (age < 60) return "数据 " + age + " 秒前";
+    if (age < 3600) return "数据 " + Math.floor(age / 60) + " 分钟前";
+    if (age < 86400) return "数据 " + Math.floor(age / 3600) + " 小时前";
+    return "数据 " + Math.floor(age / 86400) + " 天前";
   }
 
   function dayKey(v) {
@@ -1150,9 +1193,29 @@
   }
 
   function renderFooter(d) {
-    var t = parseTime(d.generated_at);
-    var stale = d.meta && d.meta.stale ? " · 数据滞后，正在补数" : "";
-    $("footGenerated").textContent = t ? "数据更新于 " + relativeTime(t) + "（" + clockText(t) + "）" + stale : "";
+    // T-0738：页脚时钟显示"数据时刻"，不再显示刷新时刻。
+    var meta = d.meta || {};
+    var dataTime = parseTime(meta.data_generated_at);
+    var fresh = dataFreshness(meta);
+    var warn = fresh.level === "warn";
+    var bad = fresh.level === "critical" || fresh.level === "unknown";
+    var label = fresh.level === "unknown" ? "数据时刻未知（无法判定新鲜度）"
+      : (dataTime ? "数据截至 " + relativeTime(dataTime) + "（" + clockText(dataTime) + "）" : "数据时刻未知");
+    if (fresh.age_s !== null) label += " · 距今 " + ageText(fresh.age_s).replace(/^数据\s*/, "");
+    if (warn) label += " · 数据已滞后 10 分钟";
+    if (bad) label += " · 数据不可信，请勿据此判断现场";
+    $("footGenerated").textContent = label;
+    $("footGenerated").className = fresh.level === "warn" ? "data-warn"
+      : fresh.level === "critical" ? "data-critical" : "";
+
+    var pill = $("dataPill");
+    pill.className = "pill data-" + fresh.level;
+    pill.title = "数据本身的时间；data_time_source=" + esc(String(meta.data_time_source || "unknown"));
+    $("dataText").textContent = ageText(fresh.age_s)
+      + (fresh.level === "warn" ? " · 滞后" : "")
+      + (fresh.level === "critical" ? " · 严重滞后" : "")
+      + (fresh.level === "unknown" ? " · 未标注" : "");
+
     $("footSource").innerHTML = "数据来源：<code>" + esc(d.source_label || API.summary) + "</code>";
     $("footMode").textContent = mode === "demo" ? "模式：示例数据" : mode === "poll" ? "模式：降级轮询" : mode === "live" ? "模式：SSE 实时" : "";
   }

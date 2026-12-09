@@ -76,6 +76,11 @@ DEFAULT_MAX_EVENTS = 60
 DEFAULT_MAX_DONE_CARDS = 120
 DEFAULT_TIMEOUT = 240.0
 
+# 数据新鲜度阈值（T-0738）：数据时刻距今超过 warn 显黄、超过 critical 显红。
+# 这是**数据年龄**，不是缓存取数年龄；后者仍由 --ttl 控制。
+DEFAULT_DATA_WARN_S = 600.0      # 10 分钟
+DEFAULT_DATA_CRITICAL_S = 1800.0  # 30 分钟
+
 STREAM_RETRY_MS = 3000
 
 
@@ -113,6 +118,50 @@ def _iso(dt: "datetime") -> str:
 def _iso_ts(value) -> float:
     dt = _parse_iso(value)
     return dt.timestamp() if dt else 0.0
+
+
+# 数据时刻字段的候选键：数据源自己声明的"这份数据是什么时候的"。
+# 注意 `generated_at` 在旧版聚合器里是"刷新时刻"，只有数据源显式给出时才当数据时刻读。
+DATA_TIME_KEYS = ("data_generated_at", "generated_at", "snapshot_at", "as_of", "created_at")
+
+
+def _payload_data_time(raw) -> "tuple[str, str]":
+    """从 status JSON 顶层提取数据时刻。
+
+    返回 `(iso 串, 来源标签)`；找不到就返回 `("", "unknown")`。
+    只认能解析的 ISO 串，不把任意字符串当时间戳。
+    """
+    if isinstance(raw, dict):
+        for key in DATA_TIME_KEYS:
+            value = raw.get(key)
+            parsed = _parse_iso(value)
+            if parsed is not None:
+                return _iso(parsed), f"payload:{key}"
+    return "", "unknown"
+
+
+def _mtime_data_time(path) -> "tuple[str, str]":
+    """用文件 mtime 作为数据时刻（status-file 的诚实近似）。"""
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return "", "unknown"
+    return _iso(datetime.fromtimestamp(mtime, timezone.utc)), "file-mtime"
+
+
+def _freshness(dt, *, warn_s=DEFAULT_DATA_WARN_S, critical_s=DEFAULT_DATA_CRITICAL_S):
+    """按数据时刻算年龄与等级：ok / warn / critical / unknown。"""
+    if dt is None:
+        return {"data_age_s": None, "data_level": "unknown", "data_stale": False}
+    age = max(0.0, time.time() - dt.timestamp())
+    if age > critical_s:
+        level = "critical"
+    elif age > warn_s:
+        level = "warn"
+    else:
+        level = "ok"
+    return {"data_age_s": round(age, 1), "data_level": level,
+            "data_stale": level in ("warn", "critical")}
 
 
 def _latest(values) -> str:
@@ -179,6 +228,9 @@ class StatusCommand:
         self.timeout = float(timeout)
         self.allow_autosync = bool(allow_autosync)
         self.calls = 0
+        # 本轮取数拿到的数据时刻（由 __call__ 填写）
+        self.data_generated_at = ""
+        self.data_time_source = "unknown"
 
     def __call__(self):
         script = self.hive_dir / "hive.py"
@@ -212,6 +264,12 @@ class StatusCommand:
             raw = json.loads((proc.stdout or b"").decode("utf-8", "replace"))
         except ValueError as exc:
             raise SourceError(f"状态 JSON 解析失败：{exc}")
+        # hive status --json 若自带时刻就用它；否则这是"刚跑完的命令"，
+        # 完成时刻即数据时刻——但必须标注来源，不能冒充快照自带时间。
+        stamp, source = _payload_data_time(raw)
+        if not stamp:
+            stamp, source = _iso(datetime.now(timezone.utc)), "command-finish"
+        self.data_generated_at, self.data_time_source = stamp, source
         return normalize_status_payload(raw)
 
 
@@ -221,6 +279,8 @@ class StatusFile:
     def __init__(self, path):
         self.path = Path(path)
         self.calls = 0
+        self.data_generated_at = ""
+        self.data_time_source = "unknown"
 
     def __call__(self):
         self.calls += 1
@@ -230,15 +290,23 @@ class StatusFile:
             raise SourceError(f"读快照失败：{exc}")
         except ValueError as exc:
             raise SourceError(f"快照 JSON 不合法：{exc}")
+        # 快照自带时刻优先；否则用文件 mtime——这是文件真正被写下的时刻，
+        # 绝不能用"我现在读它"的时刻冒充。
+        stamp, source = _payload_data_time(raw)
+        if not stamp:
+            stamp, source = _mtime_data_time(self.path)
+        self.data_generated_at, self.data_time_source = stamp, source
         return normalize_status_payload(raw)
 
 
 class StaticStatus:
     """内存里的固定卡片列表（测试用）。"""
 
-    def __init__(self, cards):
+    def __init__(self, cards, *, data_generated_at="", data_time_source="test-memory"):
         self.cards = list(cards)
         self.calls = 0
+        self.data_generated_at = data_generated_at
+        self.data_time_source = data_time_source if data_generated_at else "unknown"
 
     def __call__(self):
         self.calls += 1
@@ -327,18 +395,31 @@ def _transitions(rows) -> list:
     return unique
 
 
-def aggregate(cards, *, generated_at=None, tz_offset=8, max_events=DEFAULT_MAX_EVENTS,
+def aggregate(cards, *, generated_at=None, data_generated_at=None,
+              data_time_source="", tz_offset=8, max_events=DEFAULT_MAX_EVENTS,
               max_done_cards=DEFAULT_MAX_DONE_CARDS, source="hive-status",
               meta=None) -> dict:
     """把卡片列表聚合成看板一次快照。
 
-    纯函数：不读文件、不起进程，便于单测；`generated_at` 不给就取当前时间。
+    纯函数：不读文件、不起进程，便于单测。
+
+    时间口径（T-0738）：
+    * `data_generated_at` 是**数据本身的时刻**（快照 mtime / status JSON 自报 / 命令完成）；
+    * 顶层 `generated_at` 是兼容字段，**必须等于数据时刻**，不再是"我现在刷新了一下"；
+    * `meta.fetched_at` 由调用方传入，表示本次取数时刻。取不到数据时刻时
+      `data_generated_at=null`、来源标 `unknown`，前端不得显示绿灯。
     """
     tz = timezone(timedelta(hours=tz_offset))
-    now = _parse_iso(generated_at) if generated_at else datetime.now(tz)
-    if now is None:
-        now = datetime.now(tz)
-    stamp = _iso(now)
+    data_dt = _parse_iso(data_generated_at) if data_generated_at else None
+    if data_dt is not None:
+        # 数据时刻已知：连"今天"都按数据的日子算，不用观众本地的墙钟。
+        now = data_dt
+        stamp = _iso(data_dt)
+    else:
+        now = _parse_iso(generated_at) if generated_at else datetime.now(tz)
+        if now is None:
+            now = datetime.now(tz)
+        stamp = _iso(now)
 
     # 一次遍历把派生值算好（state / 最近活动时间），后面几个汇总都复用，
     # 免得同一张卡的时间串被解析四五遍（555 卡下差一倍）。
@@ -472,6 +553,9 @@ def aggregate(cards, *, generated_at=None, tz_offset=8, max_events=DEFAULT_MAX_E
         "events": events,
         "meta": dict(meta or {}),
     }
+    summary["meta"]["data_generated_at"] = _iso(data_dt) if data_dt else None
+    summary["meta"]["data_time_source"] = (
+        data_time_source or ("caller" if data_dt else "unknown"))
     summary["meta"].setdefault("cards", len(cards))
     summary["meta"].setdefault("done_cards_kept", len(kept_done))
     summary["meta"].setdefault("generated_at", stamp)
@@ -483,10 +567,13 @@ def aggregate(cards, *, generated_at=None, tz_offset=8, max_events=DEFAULT_MAX_E
 # --------------------------------------------------------------------------
 class Snapshot:
     __slots__ = ("summary", "cards_by_id", "fetched_at", "fetch_ms",
-                 "generation", "from_cache", "ttl")
+                 "generation", "from_cache", "ttl", "data_generated_at",
+                 "data_warn_s", "data_critical_s")
 
     def __init__(self, summary, cards_by_id, fetched_at, fetch_ms, generation,
-                 from_cache=False, ttl=0.0):
+                 from_cache=False, ttl=0.0, data_generated_at="",
+                 data_warn_s=DEFAULT_DATA_WARN_S,
+                 data_critical_s=DEFAULT_DATA_CRITICAL_S):
         self.summary = summary
         self.cards_by_id = cards_by_id
         self.fetched_at = fetched_at
@@ -494,22 +581,44 @@ class Snapshot:
         self.generation = generation
         self.from_cache = from_cache
         self.ttl = ttl
+        self.data_generated_at = data_generated_at or ""
+        self.data_warn_s = float(data_warn_s)
+        self.data_critical_s = float(data_critical_s)
 
     @property
     def age_s(self) -> float:
+        """缓存取数年龄：上一份快照是多久前从数据源拿回来的。"""
         return max(0.0, time.time() - self.fetched_at)
 
     @property
     def stale(self) -> bool:
+        """缓存是否该刷新——这是调度口径，不是"数据旧不旧"的展示口径。"""
         return self.age_s > self.ttl
 
+    @property
+    def data_age_s(self):
+        """数据年龄：数据本身距今多少秒；取不到数据时刻就是 None。"""
+        dt = _parse_iso(self.data_generated_at)
+        return None if dt is None else max(0.0, time.time() - dt.timestamp())
+
     def payload(self):
-        """给 HTTP 用的副本：meta 里补上实时年龄，不动共享对象。"""
+        """给 HTTP 用的副本：meta 同时给出取数年龄与数据年龄，不动共享对象。"""
         meta = dict(self.summary.get("meta") or {})
+        # 缓存口径（保留旧字段，向后兼容）
         meta["age_s"] = round(self.age_s, 1)
         meta["fetch_ms"] = self.fetch_ms
         meta["stale"] = self.stale
         meta["from_cache"] = self.from_cache
+        # 数据口径（T-0738）：前端必须按这组字段告警
+        if self.data_generated_at:
+            meta["data_generated_at"] = self.data_generated_at
+        else:
+            meta.setdefault("data_generated_at", None)
+        fresh = _freshness(_parse_iso(self.data_generated_at),
+                           warn_s=self.data_warn_s, critical_s=self.data_critical_s)
+        meta["data_age_s"] = fresh["data_age_s"]
+        meta["data_level"] = fresh["data_level"]
+        meta["data_stale"] = fresh["data_stale"]
         out = dict(self.summary)
         out["meta"] = meta
         return out
@@ -520,7 +629,9 @@ class Dashboard:
 
     def __init__(self, source, *, ttl=DEFAULT_TTL, tz_offset=8,
                  max_events=DEFAULT_MAX_EVENTS, max_done_cards=DEFAULT_MAX_DONE_CARDS,
-                 cache_file=None, source_label="hive-status", log=None):
+                 cache_file=None, source_label="hive-status", log=None,
+                 data_warn_s=DEFAULT_DATA_WARN_S,
+                 data_critical_s=DEFAULT_DATA_CRITICAL_S):
         self._source = source
         self._ttl = float(ttl)
         self._tz_offset = int(tz_offset)
@@ -529,6 +640,8 @@ class Dashboard:
         self._source_label = source_label
         self._cache_file = Path(cache_file) if cache_file else None
         self._log = log or (lambda *a, **k: None)
+        self._data_warn_s = float(data_warn_s)
+        self._data_critical_s = float(data_critical_s)
 
         self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
@@ -665,8 +778,12 @@ class Dashboard:
                 raise SourceError(message)
             return snap
         fetch_ms = int(round((time.monotonic() - started) * 1000))
+        data_time = str(getattr(self._source, "data_generated_at", "") or "")
+        data_source = str(getattr(self._source, "data_time_source", "") or "")
         summary = aggregate(
             cards,
+            data_generated_at=data_time or None,
+            data_time_source=data_source,
             tz_offset=self._tz_offset,
             max_events=self._max_events,
             max_done_cards=self._max_done_cards,
@@ -686,6 +803,9 @@ class Dashboard:
                 generation=self._generation,
                 from_cache=False,
                 ttl=self._ttl,
+                data_generated_at=data_time,
+                data_warn_s=self._data_warn_s,
+                data_critical_s=self._data_critical_s,
             )
             self._snapshot = snap
             self._last_error = ""
@@ -733,6 +853,15 @@ class Dashboard:
         for view in summary.get("cards") or []:
             if isinstance(view, dict):
                 cards.append(view)
+        # 缓存里的 meta 带着 data_generated_at（写盘时由 payload() 填过），
+        # 恢复时必须一起带回来，否则冷启动会退化成"无数据时刻"的假绿灯。
+        cached_meta = summary.get("meta") or {}
+        data_time = str(cached_meta.get("data_generated_at") or "")
+        if not data_time:
+            # 旧版缓存没有这个字段：不编造，标 unknown，让前端报警。
+            cached_meta["data_generated_at"] = None
+            cached_meta["data_time_source"] = "unknown"
+            summary["meta"] = cached_meta
         with self._lock:
             self._generation += 1
             self._snapshot = Snapshot(
@@ -743,6 +872,9 @@ class Dashboard:
                 generation=self._generation,
                 from_cache=True,
                 ttl=self._ttl,
+                data_generated_at=data_time,
+                data_warn_s=self._data_warn_s,
+                data_critical_s=self._data_critical_s,
             )
             self._cond.notify_all()
         self._log("已从缓存恢复快照")
@@ -860,6 +992,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "snapshot": snap is not None,
                 "age_s": round(snap.age_s, 1) if snap else None,
+                "data_generated_at": (snap.data_generated_at or None) if snap else None,
+                "data_age_s": round(snap.data_age_s, 1) if snap and snap.data_age_s is not None else None,
+                "data_level": _freshness(_parse_iso(snap.data_generated_at),
+                                         warn_s=snap.data_warn_s,
+                                         critical_s=snap.data_critical_s)["data_level"] if snap else "unknown",
                 "last_error": self.server.dashboard.last_error(),
             })
             return
@@ -1058,6 +1195,12 @@ def build_parser(argv=None):
                         help=f"快照保鲜秒数，超过就同步刷新（默认 {DEFAULT_TTL:.0f}）")
     parser.add_argument("--refresh", type=float, default=DEFAULT_REFRESH,
                         help=f"后台刷新间隔秒数（默认 {DEFAULT_REFRESH:.0f}）")
+    parser.add_argument("--data-warn-seconds", type=float,
+                        default=float(os.environ.get("DASHBOARD_DATA_WARN_S", DEFAULT_DATA_WARN_S)),
+                        help=f"数据年龄超过该秒数显黄（默认 {DEFAULT_DATA_WARN_S:.0f}）")
+    parser.add_argument("--data-critical-seconds", type=float,
+                        default=float(os.environ.get("DASHBOARD_DATA_CRITICAL_S", DEFAULT_DATA_CRITICAL_S)),
+                        help=f"数据年龄超过该秒数显红（默认 {DEFAULT_DATA_CRITICAL_S:.0f}）")
     parser.add_argument("--stream-interval", type=float, default=DEFAULT_STREAM_INTERVAL,
                         help=f"SSE 心跳间隔秒数（默认 {DEFAULT_STREAM_INTERVAL:.0f}）")
     parser.add_argument("--max-events", type=int, default=DEFAULT_MAX_EVENTS)
@@ -1116,6 +1259,8 @@ def main(argv=None) -> int:
         cache_file=cache_file or None,
         source_label=label,
         log=log,
+        data_warn_s=args.data_warn_seconds,
+        data_critical_s=args.data_critical_seconds,
     )
 
     if args.once or not args.serve:
