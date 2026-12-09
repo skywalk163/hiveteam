@@ -32,10 +32,13 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import functools
+import hashlib
+import hmac
 import json
 import mimetypes
 import os
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -51,6 +54,7 @@ __all__ = [
     "DASHBOARD_STATES",
     "SourceError",
     "aggregate",
+    "mask_agent",
     "normalize_status_payload",
     "StatusCommand",
     "StatusFile",
@@ -82,6 +86,62 @@ DEFAULT_DATA_WARN_S = 600.0      # 10 分钟
 DEFAULT_DATA_CRITICAL_S = 1800.0  # 30 分钟
 
 STREAM_RETRY_MS = 3000
+
+# 对外脱敏（T-0743）：看板已对公众开放，`owner` / `agents[].id` 不能是
+# `workbuddy` / `fb98-dsh` 这类内部机器账户名。这里只做**对外投影**：
+# hive 内部的 owner 语义、协调仓里的字段一概不动。
+#   * 同一真实名在同一次部署内映射稳定（进程内缓存，不会一刷新就换代号）；
+#   * 默认用进程启动时随机生成的盐做 HMAC，代号不可反推（重启后换一批代号是
+#     可以接受的：内部调度认的仍是真实名）；
+#   * 需要跨重启稳定（例如演示环境固定截图）时设 `HIVE_DASHBOARD_ANON_SALT`，
+#     同一个盐得到同一套代号。
+PUBLIC_AGENT_PREFIX = "agent-"
+AGENT_MASK_LEN = 6
+ANON_SALT_ENV = "HIVE_DASHBOARD_ANON_SALT"
+# 落盘缓存的脱敏版本号：旧版本写出的 cache 里 owner 是真实名，必须丢弃重取，
+# 否则升级后冷启动的头 60 秒仍会把旧快照发给公众。
+ANON_CACHE_SCHEMA = 1
+
+_anon_lock = threading.Lock()
+_anon_cache: dict[str, str] = {}
+_anon_taken: set[str] = set()
+_anon_salt: bytes = b""
+
+
+def _anon_salt_bytes() -> bytes:
+    """脱敏盐：环境变量优先，否则本进程随机生成（懒加载，只生成一次）。"""
+    global _anon_salt
+    with _anon_lock:
+        if not _anon_salt:
+            configured = os.environ.get(ANON_SALT_ENV, "").strip()
+            _anon_salt = configured.encode("utf-8") if configured else secrets.token_bytes(32)
+        return _anon_salt
+
+
+def mask_agent(value) -> str:
+    """真实 agent / owner 名 → 对外匿名代号（如 `agent-3f9a1c`）。
+
+    空值保持空串（“无人负责”是有意义的状态，不能编一个代号出来）。
+    同一进程内同一真实名永远得到同一个代号；不同真实名不会撞车。
+    """
+    real = str(value or "").strip()
+    if not real:
+        return ""
+    salt = _anon_salt_bytes()
+    with _anon_lock:
+        cached = _anon_cache.get(real)
+        if cached:
+            return cached
+        length = AGENT_MASK_LEN
+        while True:
+            digest = hmac.new(salt, real.encode("utf-8"), hashlib.sha256).hexdigest()
+            candidate = PUBLIC_AGENT_PREFIX + digest[:length]
+            if candidate not in _anon_taken:
+                break
+            length += 2  # 撞车就加长，保证代号唯一且仍然不可反推
+        _anon_cache[real] = candidate
+        _anon_taken.add(candidate)
+        return candidate
 
 
 # --------------------------------------------------------------------------
@@ -321,7 +381,7 @@ def _card_view(card: dict) -> dict:
         "id": str(card.get("id") or ""),
         "title": str(card.get("title") or ""),
         "state": str(card.get("state") or "unknown").strip().lower(),
-        "owner": str(card.get("owner") or ""),
+        "owner": mask_agent(card.get("owner")),
         "priority": str(card.get("priority") or ""),
         "repo": str(card.get("repo") or ""),
         "series": str(card.get("series") or ""),
@@ -331,12 +391,19 @@ def _card_view(card: dict) -> dict:
 
 
 def _card_detail(card: dict) -> dict:
-    """单卡详情：原卡面全字段 + 派生字段，前端要的 result/verify 都在里面。"""
+    """单卡详情：原卡面全字段 + 派生字段，前端要的 result/verify 都在里面。
+
+    T-0743：这是对外端点 `/api/card/<tid>` 的投影，凡是可能装真实账户名的
+    字段统一走 `mask_agent`，避免从详情页绕过 `/api/summary` 的脱敏。
+    """
     detail = dict(card)
     detail["state"] = str(card.get("state") or "unknown").strip().lower()
     detail["updated_at"] = _activity(card)
     detail.setdefault("series", "")
     detail.setdefault("owner", "")
+    for field in ("owner", "agent", "claim_agent", "result_agent"):
+        if field in detail:
+            detail[field] = mask_agent(detail[field])
     return detail
 
 
@@ -359,7 +426,7 @@ def _transitions(rows) -> list:
         if not tid:
             continue
         title = str(card.get("title") or "")
-        owner = str(card.get("owner") or card.get("result_agent") or card.get("claim_agent") or "")
+        owner = mask_agent(card.get("owner") or card.get("result_agent") or card.get("claim_agent") or "")
 
         dispatched_at = card.get("dispatched_at") or ""
         if dispatched_at:
@@ -458,7 +525,8 @@ def aggregate(cards, *, generated_at=None, data_generated_at=None,
             continue
         row = agents.get(who)
         if row is None:
-            row = agents[who] = {"id": who, "done": 0, "running": 0, "submitted": 0,
+            # 内部按真实名聚合（决定谁是谁），对外只给脱敏代号。
+            row = agents[who] = {"id": mask_agent(who), "done": 0, "running": 0, "submitted": 0,
                                  "total": 0, "last_active": ""}
         row["total"] += 1
         if state == "done":
@@ -825,6 +893,7 @@ class Dashboard:
                 "saved_at": _iso(datetime.now(timezone.utc)),
                 "fetched_at": snap.fetched_at,
                 "fetch_ms": snap.fetch_ms,
+                "anon_schema": ANON_CACHE_SCHEMA,
                 "summary": snap.payload(),
             }
             fd, tmp = tempfile.mkstemp(prefix=".dashboard-", suffix=".json",
@@ -845,6 +914,9 @@ class Dashboard:
             fetched_at = float(payload.get("fetched_at") or 0.0)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self._log(f"读缓存失败（忽略）：{exc}")
+            return None
+        if payload.get("anon_schema") != ANON_CACHE_SCHEMA:
+            self._log("盘上快照是脱敏前的旧缓存，丢弃重取")
             return None
         if time.time() - fetched_at > self._ttl:
             self._log("盘上快照已过期，等后台刷新")

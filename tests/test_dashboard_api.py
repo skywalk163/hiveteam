@@ -194,20 +194,22 @@ def test_card_view_fields(summary):
     card = next(c for c in summary["cards"] if c["id"] == "T-0003")
     assert set(card) >= {"id", "title", "state", "owner", "priority", "repo",
                          "series", "updated_at"}
-    assert card["owner"] == "agent-a"
+    assert card["owner"] == api.mask_agent("agent-a")
     assert card["updated_at"] == _iso(TODAY, "00:10:00")
 
 
 def test_agents_rollup(summary):
-    agents = {a["id"]: a for a in summary["agents"]}
-    assert agents["agent-a"]["done"] == 2
-    assert agents["agent-a"]["running"] == 1
-    assert agents["agent-a"]["total"] == 3
-    assert agents["agent-a"]["last_active"] == _iso(TODAY, "00:10:00")
-    assert agents["agent-b"]["submitted"] == 1
-    assert agents["agent-c"]["done"] == 1
+    # T-0743：对外 agents[] 用脱敏代号，内部仍按真实名聚合。
+    a, b, c = (api.mask_agent(name) for name in ("agent-a", "agent-b", "agent-c"))
+    agents = {row["id"]: row for row in summary["agents"]}
+    assert agents[a]["done"] == 2
+    assert agents[a]["running"] == 1
+    assert agents[a]["total"] == 3
+    assert agents[a]["last_active"] == _iso(TODAY, "00:10:00")
+    assert agents[b]["submitted"] == 1
+    assert agents[c]["done"] == 1
     # 按完成数降序
-    assert [a["id"] for a in summary["agents"]][0] == "agent-a"
+    assert [row["id"] for row in summary["agents"]][0] == a
 
 
 def test_series_progress(summary):
@@ -246,7 +248,8 @@ def test_events_derived_sorted_and_limited(cards):
 
 def test_summary_is_json_serializable(summary):
     text = json.dumps(summary, ensure_ascii=False)
-    assert "agent-a" in text
+    assert api.mask_agent("agent-a") in text
+    assert '"agent-a"' not in text  # 代号是 agent-<hex>，不会原样回真实名
     assert json.loads(text)["counts"]["total"] == 8
 
 
