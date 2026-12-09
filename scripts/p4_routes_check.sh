@@ -131,19 +131,19 @@ else
 		_result=$(curl -sS -o /dev/null --max-time 8 \
 			-H "Accept: $_accept" \
 			-w '%{http_code} %{redirect_url}' \
-			"$BASE$_path" 2>/dev/null)
+			"${BASE}${_path}" 2>/dev/null)
 		_rc=$?
 		if [ "$_rc" -ne 0 ]; then
-			warn "$_path：连不上站点（curl rc=$_rc），跳过"
+			warn "${_path}：连不上站点（curl rc=${_rc}），跳过"
 			return 0
 		fi
 		_code=${_result%% *}
 		_loc=${_result#* }
 		if [ "$_code" != "$_expect" ]; then
 			if [ "$STRICT" = "1" ]; then
-				bad "$_path：期望 $_expect，实际 $_code"
+				bad "${_path}：期望 ${_expect}，实际 ${_code}"
 			else
-				warn "$_path：期望 $_expect，实际 $_code（可能尚未部署）"
+				warn "${_path}：期望 ${_expect}，实际 ${_code}（可能尚未部署）"
 			fi
 			return 0
 		fi
@@ -152,15 +152,15 @@ else
 			*"$_expect_loc"*) : ;;
 			*)
 				if [ "$STRICT" = "1" ]; then
-					bad "$_path：Location 不含 $_expect_loc（实际 $_loc）"
+					bad "${_path}：Location 不含 ${_expect_loc}（实际 ${_loc}）"
 				else
-					warn "$_path：Location 不含 $_expect_loc（实际 $_loc）"
+					warn "${_path}：Location 不含 ${_expect_loc}（实际 ${_loc}）"
 				fi
 				return 0
 				;;
 			esac
 		fi
-		ok "$_path → $_code${_loc:+ $_loc}"
+		ok "${_path} → ${_code}${_loc:+ ${_loc}}"
 	}
 
 	probe '/zh-stack.html' 'text/html' '200'
