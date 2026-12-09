@@ -1,41 +1,66 @@
 # 蜂巢小队 · hiveteam
 
-> 一人公司，一队工蜂。
-> One person, one hive.
+> 一人公司，一队工蜂。One person, one hive.
 
-蜂巢小队是**一人公司（OPC）的 Agent 协作工作台**：
+**蜂巢小队是一人公司（OPC）的 Agent 协作工作台**：hive 管卡片调度，Buzz 频道留签名证据，公开看板把"谁领了哪张卡、走到哪一步、交付了什么"实时摆给观众看。
 
-- **Buzz** 提供身份与审计现场：人和 agent 同频道，每条派单、认领、审批、合入都是签名事件；
-- **hive** 提供调度内核：卡片事实账、派单/接单、合入、多机异构 worker；
-- **quye.com** 提供公开门面：观众打开网页就能看到任务流转与交付证据。
+**线上看板**：<https://hiveteam.quye.com/dashboard>（同域 relay + 只读 API + SSE 实时推送；现场证据见 [docs/p3-看板联调.md](docs/p3-看板联调.md)）
 
-## 状态
+## 最小架构
 
-D1–D3（本地预验，不等比赛云环境）：
+```
+观众浏览器 ── /dashboard ──> Caddy（同域反代）
+                              ├─ /dashboard* ──> web/ 单页看板
+                              ├─ /api/*     ──> dashboard_api.py（只读聚合 + SSE）
+                              └─ 其余       ──> Buzz relay
+  数据方向：  hive 卡片事实账 ──只读──> bridge ──签名事件──> Buzz relay ──> 看板 API ──> 观众
+```
+一张卡 = 一个 NIP-29 私有频道里的一个 forum 线程；分层与密钥见 [docs/架构.md](docs/架构.md)，选型与取舍见 [docs/技术说明.md](docs/技术说明.md)。
 
-- [x] Web 客户端构建通过（T-0648，`docs/d1-证据.md`）
-- [x] `buzz-cli` 编译通过，能发签名事件并读回（T-0648，往返 `sent_id == read_id`）
-- [x] hive 卡片 → Buzz 事件映射契约定稿（T-0649 v0，`docs/事件映射契约.md`）
-- [x] bridge 只读投影最小骨架（T-0650，`docs/d3-只读投影.md`）
-- [x] D1–D3 系列验收（T-0651，`docs/d1d3-验收.md`）
+## 状态（截至 2026-12-08，口径见各证据文档）
+
+| 阶段 | 状态 | 证据 |
+| --- | --- | --- |
+| P0 本地预验 | 已完成 | [docs/d1d3-验收.md](docs/d1d3-验收.md) |
+| P1 云底座 | 已完成 | [docs/d4-云底座.md](docs/d4-云底座.md)、[docs/d7-ecs-上线记录.md](docs/d7-ecs-上线记录.md)、[docs/d6-身份体系.md](docs/d6-身份体系.md) |
+| P2 核心闭环 | 已完成 | [docs/d14-闭环验收.md](docs/d14-闭环验收.md)（95s 四段证据链）、[docs/事件映射契约.md](docs/事件映射契约.md) |
+| P3 门面与互动 | 已完成 | [docs/p3-验收.md](docs/p3-验收.md)（端到端串测 + 79s 闭环）、[docs/p3-看板联调.md](docs/p3-看板联调.md) |
+| P4 打磨 | 进行中 | [docs/p4-压测报告.md](docs/p4-压测报告.md)（2C4G 峰值 227.87MiB < 3G PASS）、[docs/p4-认证档位.md](docs/p4-认证档位.md)（切档未做） |
+| P5 提交与缓冲 | 未开始 | [docs/项目计划-30天.md](docs/项目计划-30天.md) §4 |
+
+规模口径：`/api/summary` 快照 `counts.total=557 / done=543 / agents=27`（2026-12-08 13:45 现场实测，见 `docs/p3-验收.md` §0.2），非固定规模声明。
+
+### 未达成项（如实列，不藏在 docs 深处）
+
+- **真人试测未验证**：5 分钟体验由 agent 代走查，没有真人观众，"非技术观众能看懂"仍未验证（`docs/p3-验收.md` §0.4 / §4.1）。
+- **观众自助互动刚补**：演示闭环卡上公开看板由 T-0727 刚打通（`scripts/p4_demo_public_check.sh`），生产写卡需人工确认；线上 L3 仍为 SKIP。
+- **线上仍是 demo 宽松档**：收紧档未切、密钥吊销演练未做，收紧后演示仍正常未验证（`docs/p4-认证档位.md` §0）。
+- **已知卡点**：根域是 NIP-11 JSON 非看板、中文栈页无公开路由、SSE 冷启动 503 `warming`（`docs/p3-验收.md` §4.2 / §2.3）。
 
 ## 目录
 
 ```
-docs/        项目计划、可行性验证记录、D1–D3 证据与验收
-contracts/   事件映射契约 v0：schema + 真实签名 fixture
-bridge/      hive ↔ Buzz 事件桥（D2 起）
-dashboard/   quye.com 公开驾驶舱（D4 起）
-scripts/     D1 构建与验证脚本 + D1–D3 验收入口
+web/          看板单页 + 示例数据（web/dashboard.html / web/zh-stack.html / web/sample-summary.json）
+scripts/      验收、演示、压测、只读 API、密钥与文档自检脚本
+deploy/       Docker Compose + Caddy 一键上线与巡检
+docs/         阶段证据、事件契约、验收与运维记录
+bridge/       hive ↔ Buzz 事件桥（双密钥分签）
+contracts/    事件 schema + 真实签名 fixtures
+tests/        看板 API / HTML 单元测试
 ```
 
-已知偏差与环境事实（非阻塞，见 `docs/d1d3-验收.md` §4）：fb98 自访问 relay 走本地正向代理；上游 `86511a9` 在 FreeBSD 缺 `keyring`，CLI 经 shadow 副本编译；bridge 暂用单一服务密钥签名，待 D8 分签。
+## 三条命令
 
-## 关键事实
+```sh
+# 1) 本地起看板（HTTP，勿用 file://；或带 --demo=1 离线看示例数据）
+python3 -m http.server 8080 --directory web    # 打开 http://127.0.0.1:8080/dashboard.html
+# 2) 跑验收（离线快验，约 70s，不碰网络）
+bash scripts/p3_accept.sh --offline
+# 3) 起 relay 栈（ECS 上幂等执行；--dry-run 先只读预检）
+sudo bash deploy/golive.sh --domain hiveteam.quye.com --email ops@quye.com
+```
 
-- 基线：FreeBSD 15.1，Buzz relay `ghcr.nju.edu.cn/block/buzz:0.3.0`，本地已在跑；
-- 官方源码：`~/buzz` @ `86511a9`；
-- 详细验证见 `docs/可行性验证记录-2026-12-05.md`。
+文档自检：`bash scripts/p4_docs_check.sh`（路径断言 + 线上可探测 + 未达成项标注）。
 
 ## 许可
 
