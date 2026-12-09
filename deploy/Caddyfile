@@ -46,9 +46,10 @@
 	redir @root_html /dashboard 302
 
 	# ---- 兼容旧链接：/dashboard/zh-stack* 不再被看板兜底页吃掉 ----
-	handle /dashboard/zh-stack* {
-		redir /zh-stack.html 302
-	}
+	# 注意：handle 里的 redir 第一个参数会被当成 matcher，
+	# 必须用顶层命名 matcher，否则 `redir /zh-stack.html 302` 会变成「跳转到 302」。
+	@dashboard_zh_stack path /dashboard/zh-stack*
+	redir @dashboard_zh_stack /zh-stack.html 302
 
 	# ---- P3 中文母语栈页：/zh-stack 与 /zh-stack.html 公开可打开 ----
 	handle /zh-stack* {

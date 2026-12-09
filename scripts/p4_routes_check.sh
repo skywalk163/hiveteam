@@ -7,18 +7,18 @@
 #   3. /api/* 路由仍然独立，不与根域或静态页抢匹配；
 #   4. web/dashboard.html 的 503 warming 文案说明「约 1 分钟」与「每 5 秒」。
 #
-# 线上只读探测（默认只 WARN，不影响退出码）：
-#   - /zh-stack.html 期望 200；
+# 线上只读探测（默认阻断：P4_STRICT=1；连不上站点仍只 WARN，不算失败）：
+#   - /zh-stack.html 与 /zh-stack 期望 200；
 #   - / 带 Accept: text/html 期望 302 到 /dashboard；
 #   - / 带 Accept: application/nostr+json 期望 200（NIP-11 不被跳转）；
 #   - 一个不存在的路径期望 404；
 #   - /dashboard/zh-stack.html 期望 302 到 /zh-stack.html（兼容旧链接）。
-# 连不上站点时只 WARN，不算失败；设置 P4_STRICT=1 可让线上状态不符也失败。
+# 设置 P4_STRICT=0 可在尚未部署时只看 WARN（本地预演用）。
 #
 # 用法：
 #   bash scripts/p4_routes_check.sh
 #   P4_BASE_URL=http://127.0.0.1:8099 bash scripts/p4_routes_check.sh
-#   P4_STRICT=1 bash scripts/p4_routes_check.sh
+#   P4_STRICT=0 bash scripts/p4_routes_check.sh
 
 set -u
 
@@ -27,7 +27,7 @@ ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 CADDY="$ROOT/deploy/Caddyfile"
 HTML="$ROOT/web/dashboard.html"
 BASE="${P4_BASE_URL:-https://hiveteam.quye.com}"
-STRICT="${P4_STRICT:-0}"
+STRICT="${P4_STRICT:-1}"
 
 fails=0
 warns=0
@@ -58,10 +58,10 @@ else
 		bad "缺少 handle /zh-stack* 路由"
 	fi
 
-	if has 'handle /dashboard/zh-stack*' "$CADDY"; then
-		ok "有 /dashboard/zh-stack* 兼容跳转"
+	if has '@dashboard_zh_stack path /dashboard/zh-stack*' "$CADDY" && has 'redir @dashboard_zh_stack /zh-stack.html 302' "$CADDY"; then
+		ok "有 /dashboard/zh-stack* 兼容跳转（命名 matcher，避免 redir 参数歧义）"
 	else
-		bad "缺少 /dashboard/zh-stack* 兼容跳转"
+		bad "缺少 /dashboard/zh-stack* 兼容跳转，或 handle 内裸 redir 会被误解析成「跳到 302」"
 	fi
 
 	if has '@root_html' "$CADDY" && has 'redir @root_html /dashboard 302' "$CADDY"; then
@@ -164,6 +164,7 @@ else
 	}
 
 	probe '/zh-stack.html' 'text/html' '200'
+	probe '/zh-stack' 'text/html' '200'
 	probe '/' 'text/html' '302' '/dashboard'
 	probe '/' 'application/nostr+json' '200'
 	probe '/__p4_routes_check_missing__' 'text/html' '404'
