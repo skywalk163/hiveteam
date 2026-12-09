@@ -326,8 +326,11 @@ if [ -f "$OPEN_DOC" ]; then
     else
         bad "仓库节缺远端状态说明（应有「已配置」或「未配置」）"
     fi
-    if section_has "$OPEN_DOC" '仓库地址' '私有'; then
-        ok "仓库节标明了私有远端（不能当作公开链接）"
+    # 判据：每个远端必须标明「公开 / 私有」可访问性，不能只写地址。
+    # 不假定一定私有（2026-12-09 起 GitHub 已转 public），只查有没有写清状态。
+    if section_has "$OPEN_DOC" '仓库地址' '私有' \
+       || section_has "$OPEN_DOC" '仓库地址' '公开'; then
+        ok "仓库节标明了远端可访问性（公开 / 私有）"
     else
         bad "仓库节未标明远端是否公开可访问"
     fi
