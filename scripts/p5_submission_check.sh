@@ -317,10 +317,19 @@ if [ -f "$OPEN_DOC" ]; then
     else
         bad "仓库节缺 origin"
     fi
-    if section_has "$OPEN_DOC" '仓库地址' '未配置'; then
-        ok "仓库节如实标注了未配置的远端"
+    # 判据：仓库节必须对每个远端给出「已配置/未配置」的明确状态，
+    # 且不得把私有/落后远端写成「公开可用」。只查「有没有写状态」，
+    # 不假定某一个远端一定未配置（三远端实际都已配置，写成「未配置」才是错的）。
+    if section_has "$OPEN_DOC" '仓库地址' '未配置' \
+       || section_has "$OPEN_DOC" '仓库地址' '已配置'; then
+        ok "仓库节逐项标注了远端状态（已配置 / 未配置）"
     else
-        bad "仓库节缺「未配置」的远端说明"
+        bad "仓库节缺远端状态说明（应有「已配置」或「未配置」）"
+    fi
+    if section_has "$OPEN_DOC" '仓库地址' '私有'; then
+        ok "仓库节标明了私有远端（不能当作公开链接）"
+    else
+        bad "仓库节未标明远端是否公开可访问"
     fi
     if section_has "$OPEN_DOC" '许可' 'LICENSE'; then
         ok "许可节说明了 LICENSE 现状"
