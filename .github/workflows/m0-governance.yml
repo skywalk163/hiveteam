@@ -1,0 +1,37 @@
+name: M0 governance baseline
+
+# T-0748：把 P4 认证档位一致性检查接进 CI，作为常驻门禁。
+# 覆盖：demo 基线 + hardened 模板 + 演示脚本静态约定 + 吊销链路本机演练 + P5 材料核对。
+# 不含：线上切档 / 线上成员移除 —— 那两步按 docs/m0-收紧档上线手册.md 由人监督执行。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  auth-and-revoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: P4 认证档位一致性（demo 基线）
+        run: bash scripts/p4_auth_check.sh
+
+      - name: P4 认证档位一致性（hardened 模板）
+        run: P4_ENV_FILE=deploy/.env.hardened.example bash scripts/p4_auth_check.sh
+
+      - name: 演示链路静态约定（不写生产）
+        run: bash scripts/p4_demo_public_check.sh --static
+
+      - name: M0 吊销演练（本机模拟 relay 门禁）
+        run: bash scripts/p4_revoke_drill.sh
+
+      - name: P5 提交材料与脱敏扫描
+        run: bash scripts/p5_submission_check.sh

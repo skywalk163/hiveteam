@@ -242,3 +242,16 @@ BUZZ_REQUIRE_AUTH_TOKEN: ${BUZZ_REQUIRE_AUTH_TOKEN:-false}
 5. **`compose.ecs.yml` / `compose.tls.yml` 都可能覆盖 `relay.environment`**：改档后若 §5 的 ②③
    对不上，先看这两层有没有把值改回去（本卡不动这两层）。另外**起栈必须带 `--env-file`**，
    否则 `deploy/.env` 根本不参与插值（§6）。
+
+---
+
+## 9. 收紧档上线模板与 M0 门禁（T-0748）
+
+- `deploy/.env.hardened.example` 是本档位的**唯一模板**，与 `deploy/.env.example` 只差 §1 的四行；
+  从它生成 `deploy/.env` 可以证明“只切档、没夹带别的改动”。
+- 校验命令：
+  `P4_ENV_FILE=deploy/.env.hardened.example bash scripts/p4_auth_check.sh`。
+- 分步上线手册、每步回滚动作与“【人执行】”边界见 `docs/m0-收紧档上线手册.md`；
+  吊销演练脚本 `scripts/p4_revoke_drill.sh` 与实测记录 `docs/m0-吊销演练记录.md` 配套。
+- CI 常驻门禁 `.github/workflows/m0-governance.yml` 会在 push / PR 上跑 demo 基线、
+  hardened 模板、演示静态约定、吊销演练与 P5 核对。

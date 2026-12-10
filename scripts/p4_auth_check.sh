@@ -5,6 +5,8 @@
 #   sh scripts/p4_auth_check.sh
 #   bash scripts/p4_auth_check.sh        # 卡面判据用的就是这条
 #   P4_ROOT=/path/to/repo sh scripts/p4_auth_check.sh
+#   P4_ENV_FILE=deploy/.env.hardened.example bash scripts/p4_auth_check.sh
+#                                       # M0：校验收紧档模板（T-0748）
 #
 # 检查什么（逐项 PASS / FAIL，任一 FAIL → 退出码 1）：
 #   1) deploy/.env.example 里四个认证键都在，且都有取值；
@@ -30,7 +32,13 @@ if [ -z "$ROOT" ]; then
     ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 2
 fi
 
-ENV_FILE="$ROOT/deploy/.env.example"
+# 默认查 demo 模板；M0 收紧档用 P4_ENV_FILE 指向 hardened 模板。
+# 绝对路径原样用，相对路径按仓库根解析。
+P4_ENV_FILE=${P4_ENV_FILE:-deploy/.env.example}
+case "$P4_ENV_FILE" in
+    /*) ENV_FILE=$P4_ENV_FILE ;;
+    *)  ENV_FILE=$ROOT/$P4_ENV_FILE ;;
+esac
 COMPOSE="$ROOT/deploy/compose.yml"
 PROFILES="$ROOT/deploy/auth-profiles.md"
 MANUAL="$ROOT/docs/p4-认证档位.md"
@@ -43,7 +51,8 @@ fail() { printf 'FAIL  %s\n' "$*"; FAIL_N=$((FAIL_N + 1)); }
 info() { printf '      %s\n' "$*"; }
 
 printf '== P4 认证档位一致性检查 ==\n'
-printf '   仓库根: %s\n\n' "$ROOT"
+printf '   仓库根: %s\n' "$ROOT"
+printf '   被检模板: %s\n\n' "$ENV_FILE"
 
 # ---- 0. 输入文件存在性 ---------------------------------------------------- #
 MISSING=0
