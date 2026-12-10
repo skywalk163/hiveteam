@@ -1957,6 +1957,12 @@ def run_cycle(cfg: Config, signers: dict, publisher, ledger: "Ledger", args,
     # D13：本轮新发 + 历史欠账，按原顺序镜像到 hive-audit（失败不阻塞投影）
     mirror_audit(cfg, ledger, signers, publisher)
 
+    # T-0760：提案 → #tasks 摘要广播（只发 proposed/accepted；不阻塞卡片投影）
+    try:
+        project_proposals(cfg, publisher, ledger, args)
+    except PublishError as exc:
+        log("提案广播失败（留待下轮）：%s" % exc)
+
     # D10：审批落 Buzz 后回写 hive 留言线程（幂等：只处理 writeback=pending/failed）
     pending = ledger.pending_writebacks()
     if pending:
@@ -1986,6 +1992,42 @@ def run_cycle(cfg: Config, signers: dict, publisher, ledger: "Ledger", args,
     if args.strict and contract_errors:
         return EXIT_CONTRACT
     return EXIT_OK
+
+
+def project_proposals(cfg: Config, publisher, ledger: "Ledger", args) -> int:
+    """T-0760：把提案状态投影到 #tasks（只发 proposed/accepted 两条摘要）。
+
+    返回本轮发出的条数；没配 `HIVE_PROPOSALS_FILE` / `BUZZ_TASKS_CHANNEL` 时静默跳过。
+    """
+    path = _env("HIVE_PROPOSALS_FILE", "")
+    channel = _env("BUZZ_TASKS_CHANNEL", "")
+    if not path or not channel or not os.path.isfile(path):
+        return 0
+    import proposal_feed
+    rows = proposal_feed.load_proposals(path)
+    sent = ledger.data.setdefault("proposals", {}).setdefault("sent", {})
+    events, sent = proposal_feed.pending(rows, sent, channel)
+    ledger.data["proposals"]["sent"] = sent
+    if not events:
+        return 0
+    if args.dry_run:
+        for event in events:
+            print(json.dumps({k: v for k, v in event.items() if k != "idem"}, ensure_ascii=False))
+        ledger.save()
+        return len(events)
+    published = 0
+    for event in events:
+        template = {k: event[k] for k in ("kind", "tags", "created_at", "content")}
+        result = publisher.publish(template, ROLE_BRIDGE)
+        if not (result.accepted or "duplicate" in result.message.lower()):
+            log("提案广播被拒（%s）：%s" % (event["idem"], result.message[:200]))
+            continue
+        ledger.data["proposals"]["sent"] = proposal_feed.mark_sent(
+            ledger.data["proposals"]["sent"], event["idem"], result.event_id)
+        published += 1
+    ledger.save()
+    log("提案广播：待发 %d，发出 %d" % (len(events), published))
+    return published
 
 
 def watch_forever(cfg: Config, signers: dict, publisher, ledger: "Ledger", args,
