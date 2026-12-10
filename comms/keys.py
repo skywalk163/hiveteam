@@ -86,6 +86,11 @@ def pubkey_from_secret(sk_hex: str) -> str:
     return "%064x" % pt[0]
 
 
+def is_hex64(value: str) -> bool:
+    """是不是 64 位 hex（公钥 / 事件 id / thread 的通用形状校验）。"""
+    return bool(_HEX64.match(value or ""))
+
+
 def generate_secret() -> str:
     """生成一把合法私钥（仅用于测试/一次性身份，不要当长期身份）。"""
     while True:
