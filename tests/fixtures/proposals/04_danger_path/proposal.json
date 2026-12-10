@@ -1,0 +1,25 @@
+{
+  "title": "顺手改主控",
+  "goal": "让外部 agent 能按三条命令接入并把失败码写清楚",
+  "repo_namespace": "skywalk163/hiveteam",
+  "base_commit": "abc1234aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "paths": [
+    "docs",
+    "hive.py"
+  ],
+  "verify": [
+    "bash scripts/p5_submission_check.sh"
+  ],
+  "acceptance": [
+    "docs/for-agents.md 里每条命令都能离线照抄",
+    "p4 文档判据 9 项全绿",
+    "不出现真实私钥与内网地址"
+  ],
+  "difficulty": "low",
+  "est_hours": 2,
+  "reward_rep": 10,
+  "deadline": "2026-12-20",
+  "diff_lines": 120,
+  "diff_files": 3,
+  "proposer": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+}
