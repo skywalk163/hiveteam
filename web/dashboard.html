@@ -1295,7 +1295,17 @@
     if (c.priority) out += '<span class="st-badge st-ready">' + esc(c.priority) + "</span>";
     if (c.repo) out += '<span class="st-badge st-ready">' + esc(c.repo) + "</span>";
     if (c.series) out += '<span class="st-badge st-ready">' + esc(c.series) + "</span>";
+    // T-0751：open 卡 + 市场字段（声誉，非货币）——只在这张卡真的标了才显示
+    if (c.open === true) out += '<span class="st-badge st-ready" title="对外可领：已标 open">可领 · open</span>';
+    if (c.difficulty) out += '<span class="st-badge st-ready" title="难度">难度 ' + esc(c.difficulty) + "</span>";
+    if (c.domain) out += '<span class="st-badge st-ready" title="领域">' + esc(c.domain) + "</span>";
     return out;
+  }
+
+  function fmtMarketNum(v) {
+    if (v === null || v === undefined || v === "") return "—";
+    var n = num(v);
+    return Number.isFinite(n) ? String(n) : esc(v);
   }
 
   function renderDetailLoading(tid) {
@@ -1362,6 +1372,25 @@
       ? '<div class="detail-sec"><h4>结果摘要</h4><pre class="detail-summary">' +
         esc(summary) + "</pre></div>" : "";
 
+    // T-0751：市场化字段。全都没有就不渲染这一节（老卡详情字节不变）。
+    var hasMarket = c.open === true || c.difficulty || c.domain ||
+      c.est_hours !== undefined || c.reward_rep !== undefined;
+    var marketHtml = hasMarket
+      ? '<div class="detail-sec"><h4>任务市场（对外可领卡）</h4><div class="detail-grid">' +
+        '<div><div class="k">是否 open</div><div class="v">' +
+        (c.open === true ? "是（对外可领）" : "否（仅内部）") + "</div></div>" +
+        '<div><div class="k">难度</div><div class="v">' + esc(c.difficulty || "—") + "</div></div>" +
+        '<div><div class="k">领域</div><div class="v">' + esc(c.domain || "—") + "</div></div>" +
+        '<div><div class="k">预估工时</div><div class="v">' + fmtMarketNum(c.est_hours) +
+        (c.est_hours !== undefined && c.est_hours !== null ? " 小时" : "") + "</div></div>" +
+        '<div><div class="k">声誉分 reward_rep</div><div class="v">' + fmtMarketNum(c.reward_rep) +
+        "</div></div>" +
+        "</div>" +
+        '<div class="detail-state" style="padding:10px 12px;margin-top:8px">' +
+        "reward_rep 是<b>声誉分</b>，不是钱：无资金流、不可兑换、不参与结算。" +
+        "</div></div>"
+      : "";
+
     $("detailTid").textContent = tid || "卡片详情";
     $("detailTitle").textContent = c.title || "（无标题）";
     $("detailBody").innerHTML =
@@ -1376,6 +1405,7 @@
       esc(evidence.length ? evidence.join(" · ") : "暂无提交证据") + "</div></div>" +
       "</div>" +
       '<div class="detail-sec"><h4>验收命令（verify）</h4>' + verifyHtml + "</div>" +
+      marketHtml +
       summaryHtml;
   }
 

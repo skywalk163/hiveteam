@@ -84,6 +84,21 @@ DEFAULT_MAX_TASKS = 50
 HARD_MAX_TASKS = 200
 DEFAULT_TIMEOUT = 240.0
 
+# T-0751：open 卡市场化字段（声誉分，非货币）。这几个字段不在 `hive status --json`
+# 的投影白名单里，所以由本进程直接读协调仓的卡面（只读）补齐；卡面缺字段时
+# 对外目录就**不出现**这些键——老卡与老快照的字节不变。
+MARKET_FIELDS = ("open", "difficulty", "domain", "est_hours", "reward_rep")
+MARKET_TTL = 60.0          # 卡面索引的保鲜秒数（卡面变动不频繁，抓一次用一分钟）
+MARKET_MAX_FILES = 5000    # 索引上限：只扫一层 tasks/*.md 与 tasks/<project>/*.md
+# 公开目录的准入模式（T-0751）：
+#   auto —— 卡库里**没有任何卡**声明 `open` 时按 T-0749 的旧口径（全部 ready）；
+#           一旦有卡声明 `open`，就只回 open 卡。这是给未迁移卡库的兼容档。
+#   open —— 只回 `open: true`，用于线上（对外目录绝不暴露内部卡）。
+#   all  —— 全部 ready（调试/回滚用）。
+TASKS_MODES = ("auto", "open", "all")
+DEFAULT_TASKS_MODE = "auto"
+TASKS_MODE_ENV = "DASHBOARD_TASKS_MODE"
+
 # 数据新鲜度阈值（T-0738）：数据时刻距今超过 warn 显黄、超过 critical 显红。
 # 这是**数据年龄**，不是缓存取数年龄；后者仍由 --ttl 控制。
 DEFAULT_DATA_WARN_S = 600.0      # 10 分钟
@@ -375,6 +390,124 @@ class StaticStatus:
     def __call__(self):
         self.calls += 1
         return list(self.cards)
+
+
+# --------------------------------------------------------------------------
+# 市场字段索引：直接读协调仓的卡面（只读）
+# --------------------------------------------------------------------------
+def _as_bool(value):
+    text = str(value or "").strip().lower()
+    return text in ("true", "yes", "on", "1")
+
+
+def _as_number(value):
+    """数字字段：能转就转（`est_hours: 2.5`），转不了就返回 None（宁缺勿错）。"""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        number = float(text)
+    except ValueError:
+        return None
+    return int(number) if number.is_integer() else number
+
+
+def parse_card_market(text: str) -> dict:
+    """从卡面 frontmatter 里取 id + 五个市场字段（手工解析，不引 YAML 库）。
+
+    只认 `key: value` 标量行；列表项与非白名单键一律忽略——本函数只回答
+    「这张卡标了没标 open、难度/领域/工时/声誉分是多少」，不做完整卡面解析。
+    """
+    if not isinstance(text, str) or not text.startswith("---\n"):
+        return {}
+    end = text.find("\n---\n", 4)
+    if end < 0:
+        return {}
+    raw = {}
+    for line in text[4:end].splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        key, value = key.strip(), value.strip().strip("'\"")
+        if key in ("id",) + MARKET_FIELDS:
+            raw[key] = value
+    out = {}
+    tid = str(raw.get("id") or "").strip()
+    if tid:
+        out["id"] = tid
+    if "open" in raw:
+        out["open"] = _as_bool(raw["open"])
+    for key in ("difficulty", "domain"):
+        if raw.get(key):
+            out[key] = raw[key]
+    for key in ("est_hours", "reward_rep"):
+        if key in raw:
+            number = _as_number(raw[key])
+            if number is not None:
+                out[key] = number
+    return out
+
+
+class MarketIndex:
+    """`tasks/*.md` + `tasks/<project>/*.md` 的市场字段索引（只读、带 TTL）。"""
+
+    def __init__(self, hive_dir, ttl=MARKET_TTL, log=None):
+        self.dir = Path(hive_dir)
+        self.ttl = float(ttl)
+        self._log = log or (lambda *a, **k: None)
+        self._lock = threading.Lock()
+        self._loaded_at = 0.0
+        self._rows: dict[str, dict] = {}
+        self._error = ""
+
+    def _files(self):
+        tasks_dir = self.dir / "tasks"
+        if not tasks_dir.is_dir():
+            return []
+        files = []
+        try:
+            files.extend(sorted(tasks_dir.glob("*.md")))
+            for sub in sorted(tasks_dir.iterdir()):
+                if sub.is_dir():
+                    files.extend(sorted(sub.glob("*.md")))
+        except OSError as exc:
+            self._error = str(exc)
+            return []
+        return files[:MARKET_MAX_FILES]
+
+    def _reload(self):
+        rows, error = {}, ""
+        for path in self._files():
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                error = str(exc)
+                continue
+            row = parse_card_market(text)
+            tid = row.pop("id", "")
+            if not tid or not row:      # 没标任何市场字段的卡不进索引
+                continue
+            rows[tid] = row
+        with self._lock:
+            self._rows = rows
+            self._loaded_at = time.time()
+            self._error = error
+
+    def lookup(self, tid) -> dict:
+        key = str(tid or "")
+        if not key:
+            return {}
+        with self._lock:
+            fresh = self._rows and (time.time() - self._loaded_at) <= self.ttl
+        if not fresh:
+            self._reload()
+        with self._lock:
+            return dict(self._rows.get(key) or {})
+
+    def error(self) -> str:
+        with self._lock:
+            return self._error
 
 
 # --------------------------------------------------------------------------
@@ -703,7 +836,8 @@ class Dashboard:
                  max_events=DEFAULT_MAX_EVENTS, max_done_cards=DEFAULT_MAX_DONE_CARDS,
                  cache_file=None, source_label="hive-status", log=None,
                  data_warn_s=DEFAULT_DATA_WARN_S,
-                 data_critical_s=DEFAULT_DATA_CRITICAL_S):
+                 data_critical_s=DEFAULT_DATA_CRITICAL_S,
+                 market=None):
         self._source = source
         self._ttl = float(ttl)
         self._tz_offset = int(tz_offset)
@@ -714,6 +848,10 @@ class Dashboard:
         self._log = log or (lambda *a, **k: None)
         self._data_warn_s = float(data_warn_s)
         self._data_critical_s = float(data_critical_s)
+        # T-0751：市场字段（open / difficulty / domain / est_hours / reward_rep）。
+        # 可以是 MarketIndex（读协调仓卡面），也可以是带 lookup(tid) 的任意对象；
+        # 为 None 时目录按旧口径（全部 ready、无市场字段）。
+        self._market = market
 
         self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
@@ -781,6 +919,22 @@ class Dashboard:
             card = dict(card)
             card["detail_truncated"] = True
         return card
+
+    def market_of(self, tid) -> dict:
+        """某张卡的市场字段：卡面自带优先（status-file/测试），否则查索引。"""
+        snap = self.cached()
+        if snap is not None:
+            card = snap.cards_by_id.get(str(tid or "")) or {}
+            inline = {k: card[k] for k in MARKET_FIELDS if k in card}
+            if inline:
+                return inline
+        if self._market is None:
+            return {}
+        try:
+            return dict(self._market.lookup(tid) or {})
+        except Exception as exc:  # 索引坏掉不能让目录 500
+            self._log(f"市场字段索引失败：{exc}")
+            return {}
 
     def wait(self, generation, timeout):
         """SSE 用：等一次新快照，超时返回当前（可能为 None）。"""
@@ -867,7 +1021,7 @@ class Dashboard:
             snap = Snapshot(
                 summary=summary,
                 cards_by_id={
-                    str(c.get("id") or ""): _card_detail(c)
+                    str(c.get("id") or ""): self._detail_with_market(c)
                     for c in cards if c.get("id")
                 },
                 fetched_at=time.time(),
@@ -888,6 +1042,17 @@ class Dashboard:
         return snap
 
     # -- 落盘缓存（冷启动快） ---------------------------------------------
+    def _detail_with_market(self, card: dict) -> dict:
+        """卡片详情 = status 投影 + 卡面市场字段（后者的 5 个键老卡没有，字节不变）。"""
+        detail = _card_detail(card)
+        tid = str(card.get("id") or "")
+        inline = {k: detail[k] for k in MARKET_FIELDS if k in detail}
+        if inline:
+            return detail
+        for key, value in (self.market_of(tid) or {}).items():
+            if key in MARKET_FIELDS:
+                detail.setdefault(key, value)
+        return detail
     def _persist(self, snap):
         if self._cache_file is None:
             return
@@ -1124,17 +1289,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._send_json(card)
 
     def _handle_tasks(self, query=""):
-        """公开任务目录（T-0749 交付物 4）：只回 ready 卡，条数硬上限。
+        """公开任务目录：只回 ready 卡（默认只回 open 卡），条数硬上限。
 
-        为什么要有这条：设计 v0 §5 把「大量连接全量 REQ 历史」列为首要滥用面，
-        目录接口是同一放大器——外部 agent 的第一步应该是「读一个**有界**目录」，
-        而不是「把整库卡片拉一遍」。所以这里三件事：
-          1. 只投影外部需要的字段（不含 owner / 结果 / 内部状态）；
-          2. `?limit=` 默认 50、硬上限 200，超了夹到 200 并标 limit_clamped；
-          3. 回 total_ready / truncated，让调用方知道「还有更多」而不是以为拿全了。
+        T-0749 立了「有界」：只投影外部需要的字段、`?limit=` 默认 50 / 硬上限 200。
+        T-0751 在其上加市场维度：
+          1. **准入**：`open` 卡才对外（见 TASKS_MODES 的 auto/open/all）；
+          2. **市场化字段**：difficulty / domain / est_hours / reward_rep（声誉，非货币），
+             卡面没写就不出现这个键（老卡投影字节不变）；
+          3. 仍然是**脱敏**投影：不出现 owner / result / 内部账户名。
         """
         server = self.server
         limit = int(getattr(server, "max_tasks", DEFAULT_MAX_TASKS) or DEFAULT_MAX_TASKS)
+        mode = str(getattr(server, "tasks_mode", DEFAULT_TASKS_MODE) or DEFAULT_TASKS_MODE)
+        if mode not in TASKS_MODES:
+            mode = DEFAULT_TASKS_MODE
         clamped = False
         if query:
             raw = (parse_qs(query).get("limit") or [""])[0].strip()
@@ -1160,11 +1328,23 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                   dashboard.last_error() or "首份快照还没取到",
                                   hint="稍后重试；/api/healthz 可看取数状态")
             return
+
+        ready_cards = [
+            card for card in (snap.cards_by_id or {}).values()
+            if str(card.get("state") or "").strip().lower() == "ready"
+        ]
+        # 卡库里有没有人用 open 这个字段——auto 档据此决定口径
+        declared = any("open" in card for card in ready_cards)
+        open_only = mode == "open" or (mode == "auto" and declared)
+
         ready = []
-        for card in (snap.cards_by_id or {}).values():
-            if str(card.get("state") or "").strip().lower() != "ready":
+        for card in ready_cards:
+            market = {k: card[k] for k in MARKET_FIELDS if k in card}
+            if not market:
+                market = dashboard.market_of(card.get("id"))
+            if open_only and market.get("open") is not True:
                 continue
-            ready.append({
+            entry = {
                 "id": str(card.get("id") or ""),
                 "title": str(card.get("title") or ""),
                 "repo": str(card.get("repo") or ""),
@@ -1175,7 +1355,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "verify": card.get("verify") or [],
                 "complexity": str(card.get("complexity") or ""),
                 "updated_at": str(card.get("updated_at") or ""),
-            })
+            }
+            if "open" in market:
+                entry["open"] = bool(market["open"])
+            elif declared:
+                # 卡库里有人用 open 这个字段时，没标的卡一律标 false——
+                # 口径不撒谎：外部看到的就是「这张不可领」，而不是「不知道」。
+                entry["open"] = False
+            for key in ("difficulty", "domain", "est_hours", "reward_rep"):
+                if key in market:
+                    entry[key] = market[key]
+            ready.append(entry)
         ready.sort(key=lambda t: t["id"])
         total = len(ready)
         self._send_json({
@@ -1187,6 +1377,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             "limit_hard": HARD_MAX_TASKS,
             "limit_clamped": clamped,
             "truncated": total > limit,
+            "mode": mode,
+            "open_only": open_only,
+            "market_declared": declared,
+            "market_notice": "reward_rep 是声誉分（非货币）：无资金流、不可兑换、不参与结算",
             "tasks": ready[:limit],
         })
 
@@ -1275,7 +1469,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 def make_server(dashboard, *, host=DEFAULT_HOST, port=DEFAULT_PORT,
                 allowed_origins=None, stream_interval=DEFAULT_STREAM_INTERVAL,
                 first_wait=0.0, verbose=False, web_dir=None,
-                max_tasks=DEFAULT_MAX_TASKS):
+                max_tasks=DEFAULT_MAX_TASKS, tasks_mode=DEFAULT_TASKS_MODE):
     server = ThreadingHTTPServer((host, int(port)), DashboardHandler)
     server.daemon_threads = True
     server.dashboard = dashboard
@@ -1286,6 +1480,8 @@ def make_server(dashboard, *, host=DEFAULT_HOST, port=DEFAULT_PORT,
     server.web_dir = Path(web_dir).resolve() if web_dir else None
     # /api/tasks.json 的默认条数（同样受 HARD_MAX_TASKS 夹紧）
     server.max_tasks = max(1, min(int(max_tasks or DEFAULT_MAX_TASKS), HARD_MAX_TASKS))
+    # 公开目录准入模式：auto / open / all（T-0751）
+    server.tasks_mode = tasks_mode if tasks_mode in TASKS_MODES else DEFAULT_TASKS_MODE
     return server
 
 
@@ -1359,6 +1555,10 @@ def build_parser(argv=None):
     parser.add_argument("--max-tasks", type=int,
                         default=int(os.environ.get("DASHBOARD_MAX_TASKS", DEFAULT_MAX_TASKS)),
                         help=f"/api/tasks.json 默认返回条数（硬上限 {HARD_MAX_TASKS}）")
+    parser.add_argument("--tasks-mode", choices=list(TASKS_MODES),
+                        default=os.environ.get(TASKS_MODE_ENV, DEFAULT_TASKS_MODE),
+                        help="公开目录准入：auto（有卡声明 open 才只回 open）"
+                             "/ open（线上）/ all（回滚到全量 ready）")
     parser.add_argument("--first-wait", type=float,
                         default=float(os.environ.get("DASHBOARD_FIRST_WAIT", 5.0)),
                         help="冷启动时一个请求最多等首份快照几秒（默认 5，超时回 503）")
@@ -1404,6 +1604,10 @@ def main(argv=None) -> int:
 
     source, label = _build_source(args)
     cache_file = "" if args.no_cache else (args.cache_file or "")
+    # 市场字段只从协调仓卡面读；status-file / 测试快照直接把字段写在卡里。
+    market = None
+    if not args.status_file:
+        market = MarketIndex(args.hive_dir, log=log)
     dashboard = Dashboard(
         source,
         ttl=args.ttl,
@@ -1415,6 +1619,7 @@ def main(argv=None) -> int:
         log=log,
         data_warn_s=args.data_warn_seconds,
         data_critical_s=args.data_critical_seconds,
+        market=market,
     )
 
     if args.once or not args.serve:
@@ -1441,6 +1646,7 @@ def main(argv=None) -> int:
         verbose=args.verbose,
         web_dir=args.web_dir or None,
         max_tasks=args.max_tasks,
+        tasks_mode=args.tasks_mode,
     )
     refresher = Refresher(dashboard, interval=args.refresh, log=log)
     refresher.start()
