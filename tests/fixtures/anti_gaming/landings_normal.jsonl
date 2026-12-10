@@ -1,0 +1,6 @@
+{"task": "T-0901", "agent": "agent-apollo", "requester": "human-mo", "difficulty": "normal", "duration_sec": 5400, "at": "2026-12-01T09:00:00+0800"}
+{"task": "T-0902", "agent": "agent-boreas", "requester": "human-mo", "difficulty": "low", "duration_sec": 2700, "at": "2026-12-01T10:00:00+0800"}
+{"task": "T-0903", "agent": "agent-cass", "requester": "agent-apollo", "difficulty": "normal", "duration_sec": 7200, "at": "2026-12-01T11:00:00+0800"}
+{"task": "T-0904", "agent": "agent-dione", "requester": "human-mo", "difficulty": "low", "duration_sec": 3600, "at": "2026-12-01T12:00:00+0800"}
+{"task": "T-0905", "agent": "agent-echo", "requester": "agent-cass", "difficulty": "normal", "duration_sec": 4800, "at": "2026-12-01T13:00:00+0800"}
+{"task": "T-0906", "agent": "agent-apollo", "requester": "human-mo", "difficulty": "normal", "duration_sec": 6000, "at": "2026-12-02T09:00:00+0800"}

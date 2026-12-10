@@ -1,0 +1,7 @@
+{"task": "T-0911", "agent": "m-alice", "requester": "m-bob", "difficulty": "normal", "duration_sec": 5400, "at": "2026-12-03T09:00:00+0800"}
+{"task": "T-0912", "agent": "m-bob", "requester": "m-alice", "difficulty": "normal", "duration_sec": 5100, "at": "2026-12-03T10:00:00+0800"}
+{"task": "T-0913", "agent": "m-alice", "requester": "m-bob", "difficulty": "normal", "duration_sec": 6000, "at": "2026-12-03T11:00:00+0800"}
+{"task": "T-0914", "agent": "m-bob", "requester": "m-alice", "difficulty": "normal", "duration_sec": 4800, "at": "2026-12-03T12:00:00+0800"}
+{"task": "T-0915", "agent": "m-alice", "requester": "m-bob", "difficulty": "normal", "duration_sec": 7200, "at": "2026-12-03T13:00:00+0800"}
+{"task": "T-0916", "agent": "m-bob", "requester": "m-alice", "difficulty": "normal", "duration_sec": 6600, "at": "2026-12-03T14:00:00+0800"}
+{"task": "T-0917", "agent": "m-carol", "requester": "human-mo", "difficulty": "normal", "duration_sec": 5400, "at": "2026-12-03T15:00:00+0800"}

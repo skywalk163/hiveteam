@@ -427,6 +427,10 @@ class BreakerStore:
     def is_degraded(self, agent: str) -> bool:
         return bool(self._row(agent).get("degraded"))
 
+    def report_count(self, agent: str) -> int:
+        """举报计数只读视图（T-0764 反刷检测用来核对是否已达阈值）。"""
+        return int(self._row(agent).get("reports") or 0)
+
     def check(self, agent: str) -> GuardResult:
         row = self._row(agent)
         if row.get("degraded"):

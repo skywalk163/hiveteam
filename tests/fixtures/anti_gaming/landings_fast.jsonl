@@ -1,0 +1,7 @@
+{"task": "T-0921", "agent": "f-dash", "requester": "human-mo", "difficulty": "low", "duration_sec": 120, "at": "2026-12-04T09:00:00+0800"}
+{"task": "T-0922", "agent": "f-dash", "requester": "human-mo", "difficulty": "low", "duration_sec": 90, "at": "2026-12-04T09:20:00+0800"}
+{"task": "T-0923", "agent": "f-dash", "requester": "human-mo", "difficulty": "low", "duration_sec": 150, "at": "2026-12-04T09:40:00+0800"}
+{"task": "T-0924", "agent": "f-dash", "requester": "human-mo", "difficulty": "low", "duration_sec": 60, "at": "2026-12-04T10:00:00+0800"}
+{"task": "T-0925", "agent": "f-dash", "requester": "human-mo", "difficulty": "low", "duration_sec": 200, "at": "2026-12-04T10:20:00+0800"}
+{"task": "T-0926", "agent": "f-slow", "requester": "human-mo", "difficulty": "low", "duration_sec": 2400, "at": "2026-12-04T11:00:00+0800"}
+{"task": "T-0927", "agent": "f-slow", "requester": "human-mo", "difficulty": "high", "duration_sec": 9000, "at": "2026-12-04T14:00:00+0800"}
