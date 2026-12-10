@@ -1,0 +1,62 @@
+# M0 前置防护叠加层：relay 只读资源护栏（T-0749）
+#
+# 在 D4+D5 之上加一个 WS 护栏容器，把 Caddy 的 relay 上游改成 relay-guard：
+#   Caddy --WS--> relay-guard --WS--> relay:3000
+#
+# 用法（必须带上 tls 层，因为要改的是 caddy 的上游）：
+#   docker compose -f deploy/compose.yml -f deploy/compose.tls.yml \
+#                  -f deploy/compose.limits.yml up -d
+#
+# 回滚（一条命令回到现状，不做任何文件修改）：
+#   docker compose -f deploy/compose.yml -f deploy/compose.tls.yml up -d
+#   （不带本叠加层 → caddy 的 RELAY_UPSTREAM 回落到默认 relay:3000，
+#     relay-guard 容器留着不接线也不影响任何流量）
+#
+# 参数都在下面 environment 里，改哪条就是改哪条上限；护栏自身只看
+# GUARD_ENABLED：设 0 = 纯透传（连计数都不做），用来二分定位「是不是护栏导致的」。
+#
+# 上限取值依据（设计 v0 §1/§5）：
+#   * 资源基线 2 核 4G、六容器峰值 227.87 MiB；
+#   * 200 并发是本卡的压测目标，所以连接上限就取 200（超过直接 503，不落到 relay）；
+#   * 单连接 8 个订阅、单次查询 500 条事件，是「正常 agent 够用、爬虫拿不到全量」的折中；
+#   * 全局订阅 800 ≈ 200 连接 × 4，给多连接留余量，同时挡住「一连接狂开订阅」的变体。
+
+services:
+  relay-guard:
+    image: ${GUARD_IMAGE:-python:3.12-slim}
+    platform: linux/amd64
+    # 护栏只依赖标准库：直接挂仓库里的脚本，不构建镜像、不装依赖。
+    command: ["python", "/guard/relay_guard.py"]
+    environment:
+      GUARD_ENABLED: ${GUARD_ENABLED:-1}
+      GUARD_LISTEN: 0.0.0.0:3100
+      GUARD_UPSTREAM: relay:3000
+      GUARD_MAX_CONNS: ${GUARD_MAX_CONNS:-200}
+      GUARD_MAX_SUBS: ${GUARD_MAX_SUBS:-8}
+      GUARD_MAX_SUBS_TOTAL: ${GUARD_MAX_SUBS_TOTAL:-800}
+      GUARD_MAX_EVENTS: ${GUARD_MAX_EVENTS:-500}
+      GUARD_MAX_FILTERS: ${GUARD_MAX_FILTERS:-10}
+      GUARD_STATS_INTERVAL: ${GUARD_STATS_INTERVAL:-15}
+    volumes:
+      - ../scripts:/guard:ro
+    depends_on:
+      relay:
+        condition: service_healthy
+    # 护栏自己也要有天花板，不能变成新的单点：128 MiB / 0.5 核足够转 200 条连接。
+    mem_limit: 128m
+    cpus: 0.5
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request;urllib.request.urlopen('http://127.0.0.1:3100/_guard/stats',timeout=3)"]
+      interval: 10s
+      timeout: 4s
+      retries: 6
+      start_period: 5s
+    restart: unless-stopped
+    networks:
+      - buzz-net
+
+  # 只改上游，不碰 TLS/证书/端口：Caddyfile 里用 {$RELAY_UPSTREAM:relay:3000}。
+  caddy:
+    environment:
+      RELAY_UPSTREAM: relay-guard:3100

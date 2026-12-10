@@ -47,7 +47,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 __all__ = [
     "STATES",
@@ -78,6 +78,10 @@ DEFAULT_REFRESH = 90.0
 DEFAULT_STREAM_INTERVAL = 3.0
 DEFAULT_MAX_EVENTS = 60
 DEFAULT_MAX_DONE_CARDS = 120
+# T-0749：公开任务目录的返回条数上限。默认 50 够一次看全「当前可领」，
+# 硬上限 200 防止 `?limit=99999` 把整库拉一遍——目录接口本身也是放大器。
+DEFAULT_MAX_TASKS = 50
+HARD_MAX_TASKS = 200
 DEFAULT_TIMEOUT = 240.0
 
 # 数据新鲜度阈值（T-0738）：数据时刻距今超过 warn 显黄、超过 critical 显红。
@@ -1056,7 +1060,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
         if path in ("/api", ""):
             self._send_json({"service": "hive-dashboard", "endpoints": [
-                "/api/summary", "/api/stream", "/api/card/<tid>", "/api/healthz"]})
+                "/api/summary", "/api/tasks.json", "/api/stream",
+                "/api/card/<tid>", "/api/healthz"]})
             return
         if path == "/api/healthz":
             snap = self.server.dashboard.cached()
@@ -1075,6 +1080,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/summary":
             self._handle_summary()
             return
+        if path == "/api/tasks.json":
+            self._handle_tasks(parsed.query)
+            return
         if path == "/api/stream":
             self._handle_stream()
             return
@@ -1085,8 +1093,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._handle_static(path)
             return
         self._send_error_json(404, "not_found", f"没有这个接口：{path}",
-                              endpoints=["/api/summary", "/api/stream",
-                                         "/api/card/<tid>", "/api/healthz"])
+                              endpoints=["/api/summary", "/api/tasks.json",
+                                         "/api/stream", "/api/card/<tid>",
+                                         "/api/healthz"])
 
     # -- 具体接口 ---------------------------------------------------------
     def _handle_summary(self):
@@ -1113,6 +1122,73 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_error_json(404, "card_not_found", f"没有这张卡：{tid}")
             return
         self._send_json(card)
+
+    def _handle_tasks(self, query=""):
+        """公开任务目录（T-0749 交付物 4）：只回 ready 卡，条数硬上限。
+
+        为什么要有这条：设计 v0 §5 把「大量连接全量 REQ 历史」列为首要滥用面，
+        目录接口是同一放大器——外部 agent 的第一步应该是「读一个**有界**目录」，
+        而不是「把整库卡片拉一遍」。所以这里三件事：
+          1. 只投影外部需要的字段（不含 owner / 结果 / 内部状态）；
+          2. `?limit=` 默认 50、硬上限 200，超了夹到 200 并标 limit_clamped；
+          3. 回 total_ready / truncated，让调用方知道「还有更多」而不是以为拿全了。
+        """
+        server = self.server
+        limit = int(getattr(server, "max_tasks", DEFAULT_MAX_TASKS) or DEFAULT_MAX_TASKS)
+        clamped = False
+        if query:
+            raw = (parse_qs(query).get("limit") or [""])[0].strip()
+            if raw:
+                try:
+                    want = int(raw)
+                except ValueError:
+                    self._send_error_json(400, "bad_limit", "limit 必须是正整数")
+                    return
+                if want < 1:
+                    self._send_error_json(400, "bad_limit", "limit 必须 ≥ 1")
+                    return
+                if want > HARD_MAX_TASKS:
+                    want = HARD_MAX_TASKS
+                    clamped = True
+                limit = want
+        limit = max(1, min(limit, HARD_MAX_TASKS))
+
+        dashboard = server.dashboard
+        snap = dashboard.peek(wait=getattr(server, "first_wait", 0.0))
+        if snap is None:
+            self._send_error_json(503, "warming",
+                                  dashboard.last_error() or "首份快照还没取到",
+                                  hint="稍后重试；/api/healthz 可看取数状态")
+            return
+        ready = []
+        for card in (snap.cards_by_id or {}).values():
+            if str(card.get("state") or "").strip().lower() != "ready":
+                continue
+            ready.append({
+                "id": str(card.get("id") or ""),
+                "title": str(card.get("title") or ""),
+                "repo": str(card.get("repo") or ""),
+                "priority": str(card.get("priority") or ""),
+                "series": str(card.get("series") or ""),
+                "needs": card.get("needs") or [],
+                "paths": card.get("paths") or [],
+                "verify": card.get("verify") or [],
+                "complexity": str(card.get("complexity") or ""),
+                "updated_at": str(card.get("updated_at") or ""),
+            })
+        ready.sort(key=lambda t: t["id"])
+        total = len(ready)
+        self._send_json({
+            "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "data_generated_at": snap.data_generated_at or None,
+            "total_ready": total,
+            "count": min(total, limit),
+            "limit": limit,
+            "limit_hard": HARD_MAX_TASKS,
+            "limit_clamped": clamped,
+            "truncated": total > limit,
+            "tasks": ready[:limit],
+        })
 
     def _handle_stream(self):
         dashboard = self.server.dashboard
@@ -1198,7 +1274,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
 def make_server(dashboard, *, host=DEFAULT_HOST, port=DEFAULT_PORT,
                 allowed_origins=None, stream_interval=DEFAULT_STREAM_INTERVAL,
-                first_wait=0.0, verbose=False, web_dir=None):
+                first_wait=0.0, verbose=False, web_dir=None,
+                max_tasks=DEFAULT_MAX_TASKS):
     server = ThreadingHTTPServer((host, int(port)), DashboardHandler)
     server.daemon_threads = True
     server.dashboard = dashboard
@@ -1207,6 +1284,8 @@ def make_server(dashboard, *, host=DEFAULT_HOST, port=DEFAULT_PORT,
     server.first_wait = float(first_wait)
     server.verbose = bool(verbose)
     server.web_dir = Path(web_dir).resolve() if web_dir else None
+    # /api/tasks.json 的默认条数（同样受 HARD_MAX_TASKS 夹紧）
+    server.max_tasks = max(1, min(int(max_tasks or DEFAULT_MAX_TASKS), HARD_MAX_TASKS))
     return server
 
 
@@ -1277,6 +1356,9 @@ def build_parser(argv=None):
                         help=f"SSE 心跳间隔秒数（默认 {DEFAULT_STREAM_INTERVAL:.0f}）")
     parser.add_argument("--max-events", type=int, default=DEFAULT_MAX_EVENTS)
     parser.add_argument("--max-done-cards", type=int, default=DEFAULT_MAX_DONE_CARDS)
+    parser.add_argument("--max-tasks", type=int,
+                        default=int(os.environ.get("DASHBOARD_MAX_TASKS", DEFAULT_MAX_TASKS)),
+                        help=f"/api/tasks.json 默认返回条数（硬上限 {HARD_MAX_TASKS}）")
     parser.add_argument("--first-wait", type=float,
                         default=float(os.environ.get("DASHBOARD_FIRST_WAIT", 5.0)),
                         help="冷启动时一个请求最多等首份快照几秒（默认 5，超时回 503）")
@@ -1358,6 +1440,7 @@ def main(argv=None) -> int:
         first_wait=args.first_wait,
         verbose=args.verbose,
         web_dir=args.web_dir or None,
+        max_tasks=args.max_tasks,
     )
     refresher = Refresher(dashboard, interval=args.refresh, log=log)
     refresher.start()
