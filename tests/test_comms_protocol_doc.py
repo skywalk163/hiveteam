@@ -36,10 +36,13 @@ def test_doc_exists_and_covers_all_three_layers(doc):
 
 
 def test_doc_lists_exactly_the_four_envelope_types(doc):
-    for etype in env.TYPE_ORDER:
+    for etype in env.ENVELOPE_TYPES:
         assert "`%s`" % etype in doc, "文档缺信封类型 " + etype
-    # 不该出现第五种
+    # 不该出现第五种信封
     assert "五种信封" not in doc and "5 种信封" not in doc
+    # progress 必须出现，且必须被明确划为「不是信封」
+    assert "`progress`" in doc
+    assert "不是信封" in doc
 
 
 def test_doc_kind_numbers_match_the_code(doc):
@@ -47,8 +50,8 @@ def test_doc_kind_numbers_match_the_code(doc):
     expected = {t: env.kind_of(t) for t in env.TYPE_ORDER}
     for etype, kind in expected.items():
         assert str(kind) in doc, "文档缺 kind %d（%s）" % (kind, etype)
-    # 四种信封的 kind 号段要明写出来
-    assert "40001" in doc and "40002" in doc and "40003" in doc and "40004" in doc
+    for kind in env.ALL_KINDS:
+        assert str(kind) in doc, "文档缺 kind %d" % kind
 
 
 def test_doc_explains_why_envelopes_are_not_replaceable(doc):
@@ -79,6 +82,23 @@ def test_doc_body_keys_match_the_code(doc):
         assert row, "§13.1 缺 %s 那一行" % etype
         for key in allowed:
             assert "`%s`" % key in row[0], "%s 行缺 %s" % (etype, key)
+
+
+def test_doc_documents_progress_as_not_an_envelope(doc):
+    """§10.1 必须写清 progress 的三条「不算」：不回执 / 不改状态 / 不算回复。"""
+    section = doc.split("### 10.1", 1)[1].split("---", 1)[0]
+    assert "不期待回执" in section
+    assert "不改变会话状态" in section
+    assert "不算回复" in section
+    assert "answers_to" in section       # 点出正确的判断口径
+    assert "replies_to" in section       # 点出踩过的坑
+
+
+def test_doc_documents_progress_pct_bounds(doc):
+    assert "0–100" in doc or "0-100" in doc
+    assert "`pct`" in doc
+    # 布尔陷阱要写出来，否则下一个人还会踩
+    assert "布尔" in doc or "True" in doc
 
 
 def test_doc_states_result_requires_status(doc):
@@ -118,6 +138,14 @@ def test_doc_documents_all_four_session_states(doc):
 def test_doc_documents_pending_directions(doc):
     for direction in ("awaiting", "owed"):
         assert direction in doc
+
+
+def test_doc_documents_progress_persistence(doc):
+    """卡面要求「支持写入 progress 事件」，文档要写清怎么读回来。"""
+    section = doc.split("### 15.4", 1)[1].split("---", 1)[0]
+    for needle in ("progress_events", "latest_progress", "progress_pct",
+                   "可回退", "断点续传"):
+        assert needle in section, "§15.4 缺 " + needle
 
 
 def test_doc_scope_exclusions_match_reality(doc):

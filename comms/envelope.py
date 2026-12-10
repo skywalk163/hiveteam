@@ -34,10 +34,15 @@ CLIENT_TAG = events.CLIENT_TAG
 #: 换号段是部署参数（relay 白名单不收时的唯一改动点），不是协议变更。
 KIND_BASE_DEFAULT = 40000
 KIND_BASE_MIN = 40000
-KIND_BASE_MAX = 49996
+KIND_BASE_MAX = 49995
 
 #: 四种信封的固定顺序；kind = 基址 + 序号，同序保证号段连续、便于白名单。
-TYPE_ORDER = ("request", "reply", "delegate", "result")
+#: `progress` 是第五个 kind，但它**不是信封**——它是会话内的进度事件，
+#: 不期待回执、不起 thread、不参与「谁欠谁」的待办计算（见 §15.4）。
+TYPE_ORDER = ("request", "reply", "delegate", "result", "progress")
+
+#: 真正意义上的「信封」（有问有答的四种）。progress 不在其中。
+ENVELOPE_TYPES = ("request", "reply", "delegate", "result")
 
 #: 每种信封「期待对方回什么」。空串 = 终结型，不需要回。
 EXPECTS = {
@@ -45,12 +50,14 @@ EXPECTS = {
     "reply": "",
     "delegate": "result",
     "result": "",
+    "progress": "",
 }
 
 #: 需要 `reply_to` 指回父事件的类型（有来有回）。
-NEEDS_REPLY_TO = ("reply", "result")
+#: progress 也要指回它汇报的那条 delegate —— 否则不知道在给谁报进度。
+NEEDS_REPLY_TO = ("reply", "result", "progress")
 
-#: 起 thread 的类型（reply/result 必须挂到已有 thread 上）。
+#: 起 thread 的类型（reply/result/progress 必须挂到已有 thread 上）。
 STARTS_THREAD = ("request", "delegate")
 
 MAX_CONTENT_BYTES = 32 * 1024
@@ -58,7 +65,12 @@ MAX_TEXT = 4000
 MAX_TO = 8
 MAX_ARTIFACTS = 16
 MAX_ARTIFACT_FIELD = 512
+MAX_PROGRESS_TEXT = 500
 RESULT_STATUSES = ("ok", "error", "partial")
+
+#: 进度百分比的分母固定 100；progress 事件的 `pct` 是 0–100 的整数。
+PROGRESS_PCT_MIN = 0
+PROGRESS_PCT_MAX = 100
 
 #: body 允许的键，按类型分别约束。多出来的键直接拒收，不做「宽容解析」。
 BODY_KEYS = {
@@ -66,6 +78,7 @@ BODY_KEYS = {
     "reply": frozenset({"text", "data"}),
     "delegate": frozenset({"text", "data", "task", "deadline"}),
     "result": frozenset({"text", "data", "status", "artifacts"}),
+    "progress": frozenset({"text", "pct", "data"}),
 }
 
 _THREAD_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -215,6 +228,13 @@ def _check_body(envelope_type: str, body: Any) -> dict:
                 raise EnvelopeError("body.artifacts 每条不能为空对象")
             cleaned.append(item)
         out["artifacts"] = cleaned
+    if "pct" in body:
+        pct = body["pct"]
+        if isinstance(pct, bool) or not isinstance(pct, int):
+            raise EnvelopeError("body.pct 必须是整数（0–100）")
+        if not PROGRESS_PCT_MIN <= pct <= PROGRESS_PCT_MAX:
+            raise EnvelopeError("body.pct 必须落在 0–100")
+        out["pct"] = pct
 
     # result 必须明说成败：不让「没说 status」被默认为成功。
     if envelope_type == "result" and "status" not in out:
@@ -332,12 +352,23 @@ class Envelope:
 
     @property
     def expects(self) -> str:
-        """期待对方回什么（空串 = 终结型）。"""
+        """期待对方回什么（空串 = 终结型）。progress 也是终结型：不期待回执。"""
         return EXPECTS.get(self.type, "")
 
     @property
     def is_root(self) -> bool:
         return self.type in STARTS_THREAD and not self.reply_to
+
+    @property
+    def is_progress(self) -> bool:
+        """是不是进度事件（会话内的过程汇报，不是信封）。"""
+        return self.type == "progress"
+
+    def pct(self) -> int:
+        """进度百分比；不是 progress 事件返回 -1（区别于合法的 0）。"""
+        if not self.is_progress:
+            return -1
+        return int(self.body.get("pct", 0))
 
     def status(self) -> str:
         return str(self.body.get("status", ""))

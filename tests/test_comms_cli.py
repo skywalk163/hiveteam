@@ -111,9 +111,30 @@ def test_envelope_selftest_passes_offline(capsys):
     assert cli.main(["envelope-selftest"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["ok"] is True
-    assert out["types"] == ["delegate", "reply", "request", "result"]
+    assert out["types"] == ["delegate", "progress", "reply", "request", "result"]
     assert out["delegate_state"] == "done"
-    assert out["restored_messages"] == 2
+    assert out["progress_pct"] == 40
+    assert out["restored_messages"] == 3
+
+
+def test_body_maps_pct_for_progress():
+    body = cli._body_from_args(Args(pct=40, text="正在跑"))
+    assert body == {"pct": 40, "text": "正在跑"}
+
+
+def test_body_omits_pct_when_not_given():
+    assert "pct" not in cli._body_from_args(Args(text="x"))
+
+
+def test_parser_accepts_progress_type():
+    args = cli.build_parser().parse_args(
+        ["send", "--type", "progress", "--thread", "ab" * 16, "--pct", "40"])
+    assert args.type == "progress" and args.pct == 40
+
+
+def test_progress_requires_thread():
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["progress", "--pct", "40"])
 
 
 def test_resume_reads_only_the_local_directory(tmp_path, monkeypatch, capsys):

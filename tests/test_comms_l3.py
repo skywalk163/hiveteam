@@ -366,6 +366,142 @@ def test_session_path_rejects_unsafe_thread_ids(root):
             session.session_path(root, bad)
 
 
+# --------------------------------------------------------------------------- #
+# progress 事件：进度是长任务的一等公民
+# --------------------------------------------------------------------------- #
+def test_progress_is_persisted_and_restorable(root):
+    relay = FakeRelay()
+    a = agent(root, relay)
+    d = a.delegate(PK_B, {"text": "跑测试"})
+    b = agent(root, relay, SK_B, "b")
+    b.pull()
+    b.report(d.thread, {"pct": 30, "text": "开始"})
+    b.report(d.thread, {"pct": 70, "text": "过半"})
+    a.pull()
+    sess = a.history(d.thread)
+    assert len(sess.progress_events()) == 2
+    assert sess.progress_pct() == 70
+    # 重启后进度还在：断点续传的另一半是「知道上次干到哪」
+    reloaded = session.Session.load(os.path.join(root, "a"), d.thread, role=PK_A)
+    assert reloaded.progress_pct() == 70
+    assert len(reloaded.progress_events()) == 2
+
+
+def test_progress_does_not_answer_the_delegate(root):
+    """一条 progress 不能把 delegate 显示成「已回复」——这是踩过的真坑。"""
+    relay = FakeRelay()
+    a = agent(root, relay)
+    d = a.delegate(PK_B, {"text": "跑测试"})
+    b = agent(root, relay, SK_B, "b")
+    b.pull()
+    b.report(d.thread, {"pct": 50})
+    a.pull()
+    sess = a.history(d.thread)
+    # replies_to 能看到它（它确实指向那条 delegate）……
+    assert len(sess.replies_to(d.event_id)) == 1
+    # ……但 answers_to 必须看不到，is_answered 必须是 False。
+    assert sess.answers_to(d.event_id) == []
+    assert not sess.is_answered(d.event_id)
+    # 而且待办里仍然挂着「我欠一条 result」
+    pend = agent(root, relay, SK_B, "b").resume()
+    assert len(pend) == 1
+    assert pend[0]["pending"][0]["direction"] == "owed"
+
+
+def test_deliver_still_works_after_progress_events(root):
+    """progress 之后 deliver 不能报「没有欠回复的信封」。"""
+    relay = FakeRelay()
+    a = agent(root, relay)
+    d = a.delegate(PK_B, {"text": "跑测试"})
+    b = agent(root, relay, SK_B, "b")
+    b.pull()
+    b.report(d.thread, {"pct": 50})
+    r = b.deliver(d.thread, {"status": "ok", "text": "done"})
+    assert r.type == "result"
+    assert r.reply_to == d.event_id
+    a.pull()
+    assert a.history(d.thread).state == session.STATE_DONE
+
+
+def test_progress_does_not_change_session_state(root):
+    relay = FakeRelay()
+    a = agent(root, relay)
+    d = a.delegate(PK_B, {"text": "跑测试"})
+    b = agent(root, relay, SK_B, "b")
+    b.pull()
+    b.report(d.thread, {"pct": 50})
+    a.pull()
+    # 进度不能让会话从 open 变成 answered
+    assert a.history(d.thread).state == session.STATE_OPEN
+
+
+def test_progress_pct_follows_the_last_event_not_the_max(root):
+    """agent 可能回退（发现做错了要重来），进度条该跟着真实自述走。"""
+    relay = FakeRelay()
+    a = agent(root, relay)
+    d = a.delegate(PK_B, {"text": "跑测试"})
+    b = agent(root, relay, SK_B, "b")
+    b.pull()
+    b.report(d.thread, {"pct": 90})
+    b.report(d.thread, {"pct": 10, "text": "做错了，重来"})
+    a.pull()
+    assert a.history(d.thread).progress_pct() == 10
+
+
+def test_progress_for_specific_delegate(root):
+    relay = FakeRelay()
+    a = agent(root, relay)
+    d1 = a.delegate(PK_B, {"text": "一"})
+    d2 = a.delegate(PK_B, {"text": "二"})
+    b = agent(root, relay, SK_B, "b")
+    b.pull()
+    b.report(d1.thread, {"pct": 20})
+    b.report(d2.thread, {"pct": 80})
+    a.pull()
+    assert a.history(d1.thread).progress_pct() == 20
+    assert a.history(d2.thread).progress_pct() == 80
+    # 每条 delegate 只看自己的进度
+    assert len(a.history(d1.thread).progress_for(d1.event_id)) == 1
+    assert len(a.history(d1.thread).progress_for(d2.event_id)) == 0
+
+
+def test_progress_appears_in_public_dict(root):
+    relay = FakeRelay()
+    a = agent(root, relay)
+    d = a.delegate(PK_B, {"text": "跑测试"})
+    b = agent(root, relay, SK_B, "b")
+    b.pull()
+    b.report(d.thread, {"pct": 45, "text": "半"})
+    a.pull()
+    pub = a.history(d.thread).to_public_dict()
+    assert pub["progress"]["count"] == 1
+    assert pub["progress"]["pct"] == 45
+    assert pub["progress"]["last"]["body"]["pct"] == 45
+
+
+def test_session_without_progress_reports_minus_one(root):
+    relay = FakeRelay()
+    a = agent(root, relay)
+    d = a.delegate(PK_B, {"text": "跑测试"})
+    sess = a.history(d.thread)
+    assert sess.progress_pct() == -1          # 区别于合法的 0
+    assert sess.latest_progress() is None
+    assert sess.to_public_dict()["progress"]["last"] is None
+
+
+def test_agent_progress_query(root):
+    relay = FakeRelay()
+    a = agent(root, relay)
+    d = a.delegate(PK_B, {"text": "跑测试"})
+    b = agent(root, relay, SK_B, "b")
+    b.pull()
+    b.report(d.thread, {"pct": 60})
+    a.pull()
+    got = a.progress(d.thread)
+    assert got["pct"] == 60 and got["count"] == 1
+    assert got["state"] == session.STATE_OPEN
+
+
 def test_session_path_normalizes_case_but_stays_inside_root(root):
     """大写 hex 统一小写（thread id 是 hex，大小写无差别）；绝不跑出 root。"""
     path = session.session_path(root, "AB" * 16)

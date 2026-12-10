@@ -10,6 +10,8 @@
   python -m comms send --secret-file a.hex --type delegate --to <pubkey> --text "…"
   python -m comms pull --secret-file b.hex
   python -m comms reply --secret-file b.hex --thread <id> --status ok --text "…"
+  python -m comms progress --secret-file b.hex --thread <id> --pct 40 --text "…"
+  python -m comms progress-show --secret-file a.hex --thread <id>
   python -m comms thread --secret-file a.hex --thread <id>
   python -m comms resume --secret-file a.hex
 
@@ -115,7 +117,7 @@ def cmd_list(args) -> int:
 # L2 信封 + L3 会话
 # --------------------------------------------------------------------------- #
 def _body_from_args(args) -> dict:
-    """从命令行拼 body：--text / --data(JSON) / --task / --status / --artifact。"""
+    """从命令行拼 body：--text / --data(JSON) / --task / --status / --pct / --artifact。"""
     body: dict = {}
     if getattr(args, "text", ""):
         body["text"] = args.text
@@ -131,6 +133,8 @@ def _body_from_args(args) -> dict:
         body["task"] = args.task
     if getattr(args, "status", ""):
         body["status"] = args.status
+    if getattr(args, "pct", None) is not None:
+        body["pct"] = args.pct
     arts = []
     for item in getattr(args, "artifact", None) or []:
         if "=" not in item:
@@ -196,6 +200,8 @@ def cmd_envelope_selftest(_args) -> int:
 
     d = a.delegate(pk_b, {"text": "跑测试", "task": "T-0747"})
     b.pull()
+    b.report(d.thread, {"pct": 40, "text": "正在跑"})
+    a.pull()
     res = b.deliver(d.thread, {"status": "ok", "text": "passed"})
     a.pull()
 
@@ -205,11 +211,13 @@ def cmd_envelope_selftest(_args) -> int:
     ok = (q.type == "request" and rep.type == "reply" and d.type == "delegate"
           and res.type == "result" and res.reply_to == d.event_id
           and sess.state == session.STATE_DONE
-          and reloaded.state == sess.state and len(reloaded.messages) == 2
-          and types == ["delegate", "reply", "request", "result"]
+          and reloaded.state == sess.state and len(reloaded.messages) == 3
+          and sess.progress_pct() == 40
+          and types == ["delegate", "progress", "reply", "request", "result"]
           and all(events.verify_event(e) for e in relay.events))
     _print({"ok": ok, "threads": len(a.sessions()), "envelope_kinds": envelope.kinds(),
             "types": types, "delegate_state": sess.state,
+            "progress_pct": sess.progress_pct(),
             "restored_messages": len(reloaded.messages), "pubkey": pk_a})
     import shutil
     shutil.rmtree(root, ignore_errors=True)
@@ -229,8 +237,10 @@ def cmd_send(args) -> int:
             env = agent.answer(args.thread, body, subject=args.subject)
         elif args.type == "result":
             env = agent.deliver(args.thread, body, subject=args.subject)
+        elif args.type == "progress":
+            env = agent.report(args.thread, body, subject=args.subject)
         else:
-            raise SystemExit("--type 只允许 request / reply / delegate / result")
+            raise SystemExit("--type 只允许 request / reply / delegate / result / progress")
     finally:
         agent.client.close()
     _print({"sent": True, "envelope": env.to_public_dict()})
@@ -258,6 +268,39 @@ def cmd_reply(args) -> int:
     finally:
         agent.client.close()
     _print({"sent": True, "envelope": env.to_public_dict()})
+    return 0
+
+
+def cmd_progress(args) -> int:
+    """报一次进度：给欠回复的 delegate 发 progress 事件。"""
+    secret = _secret(args)
+    body = _body_from_args(args)
+    if "pct" not in body and "text" not in body:
+        raise SystemExit("progress 至少要给 --pct 或 --text")
+    agent = _agent(args, secret)
+    try:
+        env = agent.report(args.thread, body, subject=args.subject)
+    finally:
+        agent.client.close()
+    _print({"sent": True, "envelope": env.to_public_dict()})
+    return 0
+
+
+def cmd_progress_show(args) -> int:
+    """看会话进度：只读本地。"""
+    secret = _secret(args)
+    role = session.role_from_secret(secret)
+    store = session.SessionStore(args.sessions or conversation.default_root(),
+                                 role=role)
+    sess = store.load(args.thread)
+    last = sess.latest_progress()
+    _print({
+        "thread": sess.thread,
+        "state": sess.state,
+        "pct": sess.progress_pct(),
+        "count": len(sess.progress_events()),
+        "last": last.to_public_dict() if last else None,
+    })
     return 0
 
 
@@ -303,6 +346,8 @@ def _add_body(p: argparse.ArgumentParser) -> None:
     p.add_argument("--data", default="", help="附带的 JSON 对象（字符串）")
     p.add_argument("--task", default="", help="关联的任务卡号（只是个标签）")
     p.add_argument("--status", default="", help="仅 result：ok / error / partial")
+    p.add_argument("--pct", type=int, default=None,
+                   help="仅 progress：进度百分比 0–100")
     p.add_argument("--artifact", action="append",
                    help="仅 result：key=value（kind/ref/note）")
     p.add_argument("--subject", default="", help="主题 ≤120 字符")
@@ -374,6 +419,21 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--thread", required=True)
     _add_body(s)
     s.set_defaults(func=cmd_reply)
+
+    s = sub.add_parser("progress", help="给欠回复的 delegate 报一次进度")
+    _add_relay(s)
+    _add_sessions(s)
+    s.add_argument("--secret-file", help="私钥文件（hex 或 nsec1）")
+    s.add_argument("--thread", required=True)
+    _add_body(s)
+    s.set_defaults(func=cmd_progress)
+
+    s = sub.add_parser("progress-show", help="看会话进度（只读本地）")
+    _add_relay(s)
+    _add_sessions(s)
+    s.add_argument("--secret-file", help="私钥文件（hex 或 nsec1）")
+    s.add_argument("--thread", required=True)
+    s.set_defaults(func=cmd_progress_show)
 
     s = sub.add_parser("thread", help="看一个会话的完整历史（只读本地）")
     _add_relay(s)

@@ -41,8 +41,17 @@ def test_envelope_kinds_are_in_application_nonreplaceable_range():
         # 后来的同 thread 消息覆盖先前消息，会话历史直接丢。
         assert 40000 <= kind <= 49999
         assert env.type_of_kind(kind) == etype
-    assert env.ALL_KINDS == (40001, 40002, 40003, 40004)
-    assert len(set(env.ALL_KINDS)) == 4
+    assert env.ALL_KINDS == (40001, 40002, 40003, 40004, 40005)
+    assert len(set(env.ALL_KINDS)) == 5
+
+
+def test_progress_is_a_kind_but_not_an_envelope():
+    """progress 有自己的 kind，但不在「四信封」里：它不期待回执。"""
+    assert env.ENVELOPE_TYPES == ("request", "reply", "delegate", "result")
+    assert "progress" not in env.ENVELOPE_TYPES
+    assert env.kind_of("progress") == 40005
+    assert env.EXPECTS["progress"] == ""
+    assert "progress" not in env.STARTS_THREAD
 
 
 def test_kind_base_is_configurable_but_bounded(monkeypatch):
@@ -64,12 +73,15 @@ def test_kind_base_is_configurable_but_bounded(monkeypatch):
     ("reply", ""),
     ("delegate", "result"),
     ("result", ""),
+    ("progress", ""),
 ])
 def test_each_envelope_has_expected_type_and_expectation(etype, expects):
     body = {"status": "ok"} if etype == "result" else {"text": "hi"}
+    if etype == "progress":
+        body = {"pct": 30}
     kw = {}
     if etype in env.NEEDS_REPLY_TO:
-        parent = make("delegate" if etype == "result" else "request")
+        parent = make("delegate" if etype in ("result", "progress") else "request")
         kw = {"thread": json.loads(parent["content"])["thread"],
               "reply_to": parent["id"]}
     evt = make(etype, body=body, **kw)
@@ -191,11 +203,12 @@ def test_parse_rejects_wrong_schema_and_bad_kind():
     ("reply", {"artifacts": []}),                      # reply 不许带 artifacts
     ("delegate", {"text": "x", "artifacts": []}),
     ("result", {"status": "ok", "task": "T-1"}),       # result 不许带 task
+    ("progress", {"pct": 30, "status": "ok"}),         # progress 不许带 status
 ])
 def test_body_keys_are_per_type(etype, body):
     kw = {}
     if etype in env.NEEDS_REPLY_TO:
-        parent = make("delegate" if etype == "result" else "request")
+        parent = make("delegate" if etype in ("result", "progress") else "request")
         kw = {"thread": json.loads(parent["content"])["thread"],
               "reply_to": parent["id"]}
     with pytest.raises(env.EnvelopeError, match="不允许"):
@@ -240,6 +253,72 @@ def test_seq_starts_at_one_and_must_be_positive():
     assert env.parse_envelope(make("request", seq=1)).seq == 1
     with pytest.raises(env.EnvelopeError):
         make("request", seq=0)
+
+
+# --------------------------------------------------------------------------- #
+# progress：进度事件（不是信封）
+# --------------------------------------------------------------------------- #
+def _progress_body(**kw):
+    return {"pct": 40, **kw}
+
+
+def test_progress_requires_a_parent_delegate():
+    with pytest.raises(env.EnvelopeError):        # 没 thread
+        make("progress", body=_progress_body())
+    with pytest.raises(env.EnvelopeError):        # 有 thread 没 reply_to
+        make("progress", body=_progress_body(), thread="ab" * 16)
+
+
+def test_progress_pct_is_bounded_int():
+    d = make("delegate")
+    th, pid = env.parse_envelope(d).thread, d["id"]
+    for pct in (0, 50, 100):
+        evt = make("progress", body={"pct": pct}, thread=th, reply_to=pid)
+        assert env.parse_envelope(evt).pct() == pct
+    for bad in (-1, 101, 1000):
+        with pytest.raises(env.EnvelopeError):
+            make("progress", body={"pct": bad}, thread=th, reply_to=pid)
+    with pytest.raises(env.EnvelopeError):
+        make("progress", body={"pct": 40.5}, thread=th, reply_to=pid)
+
+
+def test_progress_rejects_bool_pct():
+    """Python 里 True 是 int 的子类，不显式排除就会把 True 当成 1%。"""
+    d = make("delegate")
+    th, pid = env.parse_envelope(d).thread, d["id"]
+    with pytest.raises(env.EnvelopeError):
+        make("progress", body={"pct": True}, thread=th, reply_to=pid)
+
+
+def test_progress_text_only_is_allowed():
+    """没有 pct 只有 text 的进度也该收：不是所有任务都能估百分比。"""
+    d = make("delegate")
+    evt = make("progress", body={"text": "还在跑"}, thread=env.parse_envelope(d).thread,
+               reply_to=d["id"])
+    parsed = env.parse_envelope(evt)
+    assert parsed.is_progress
+    assert parsed.pct() == 0
+    assert parsed.body["text"] == "还在跑"
+
+
+def test_progress_is_not_an_envelope_so_it_never_expects_a_reply():
+    d = make("delegate")
+    evt = make("progress", body=_progress_body(),
+               thread=env.parse_envelope(d).thread, reply_to=d["id"])
+    parsed = env.parse_envelope(evt)
+    assert parsed.expects == ""
+    assert not parsed.is_root
+
+
+def test_progress_carries_the_same_anti_forgery_guarantees():
+    d = make("delegate")
+    th, pid = env.parse_envelope(d).thread, d["id"]
+    evt = make("progress", body=_progress_body(), thread=th, reply_to=pid)
+    assert events.verify_event(evt)
+    forged = json.loads(json.dumps(evt))
+    forged["content"] = forged["content"].replace(PK_A, PK_B)
+    with pytest.raises(env.EnvelopeError):
+        env.parse_envelope(forged)
 
 
 # --------------------------------------------------------------------------- #

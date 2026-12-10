@@ -18,9 +18,10 @@ from .client import (AuthError, PublishRejected, QueryClosed, RelayClient,
 from .conversation import Agent, ConversationError, default_root, pull_inbox
 from .directory import (CardIndex, SearchResult, list_cards, publish_card,
                         search_cards)
-from .envelope import (ALL_KINDS, ENVELOPE_SCHEMA, Envelope, EnvelopeError,
-                       EXPECTS, TYPE_ORDER, build_content, build_envelope,
-                       kinds, new_thread_id, parse_envelope)
+from .envelope import (ALL_KINDS, ENVELOPE_SCHEMA, ENVELOPE_TYPES, Envelope,
+                       EnvelopeError, EXPECTS, PROGRESS_PCT_MAX,
+                       PROGRESS_PCT_MIN, TYPE_ORDER, build_content,
+                       build_envelope, kinds, new_thread_id, parse_envelope)
 from .events import (CARD_D_TAG, CARD_SCHEMA, KIND_AGENT_CARD, AgentCard,
                      CardError, build_card_content, build_card_event,
                      parse_card_event, verify_event)
@@ -35,8 +36,9 @@ __all__ = [
     "build_card_content", "build_card_event", "parse_card_event", "verify_event",
     "bech32_pubkey", "decode_secret", "generate_secret", "pubkey_from_secret",
     # L2 信封
-    "ALL_KINDS", "ENVELOPE_SCHEMA", "Envelope", "EnvelopeError", "EXPECTS",
-    "TYPE_ORDER", "build_content", "build_envelope", "kinds", "new_thread_id",
+    "ALL_KINDS", "ENVELOPE_SCHEMA", "ENVELOPE_TYPES", "Envelope", "EnvelopeError",
+    "EXPECTS", "PROGRESS_PCT_MAX", "PROGRESS_PCT_MIN", "TYPE_ORDER",
+    "build_content", "build_envelope", "kinds", "new_thread_id",
     "parse_envelope",
     # L3 会话
     "STATE_ANSWERED", "STATE_DONE", "STATE_FAILED", "STATE_OPEN",

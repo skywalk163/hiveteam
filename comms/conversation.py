@@ -111,6 +111,18 @@ class Agent:
                           thread=thread, reply_to=parent.event_id,
                           subject=subject)
 
+    def report(self, thread: str, body: dict, *, subject: str = "") -> env_mod.Envelope:
+        """发 `progress`：给当前欠回复的 delegate 报一次进度。
+
+        进度事件不是信封：不期待回执、不改变会话状态、不进「谁欠谁」的待办。
+        它存在的理由是计划 §6.5 原则 2 —— 一个 delegate 可能跑几分钟到几十分钟，
+        发起方需要看得见「它还在动、干到哪了」，而不是干等一条 result。
+        """
+        parent = self._owed(thread, want="result")
+        return self._send(envelope_type="progress", to=[parent.sender], body=body,
+                          thread=thread, reply_to=parent.event_id,
+                          subject=subject)
+
     def _owed(self, thread: str, *, want: str) -> env_mod.Envelope:
         """找本会话里「别人发给我、期待我回、我还没回」的那条。"""
         try:
@@ -120,13 +132,12 @@ class Agent:
         owed = [m for m in sess.messages
                 if m.expects == want and m.addressed_to(self.pubkey)
                 and m.sender != self.pubkey
-                and not sess.replies_to(m.event_id)]
+                and not sess.is_answered(m.event_id)]
         if not owed:
             raise ConversationError(
                 "会话 %s… 里没有欠回复的 %s 信封" % (sess.thread[:8], want))
         # 只回最新那条：老请求要么已被后一条取代，要么该由调用方显式指定。
         return owed[-1]
-
     # -- 收 -----------------------------------------------------------------
     def pull(self, *, since: int | None = None, limit: int = DEFAULT_PULL_LIMIT,
              peers: Iterable[str] = ()) -> list[env_mod.Envelope]:
@@ -172,6 +183,18 @@ class Agent:
     # -- 查询 ---------------------------------------------------------------
     def history(self, thread: str) -> session_mod.Session:
         return self.store.load(thread)
+
+    def progress(self, thread: str) -> dict:
+        """看某个会话的进度：最后一条进度事件 + 已收几条。"""
+        sess = self.store.load(thread)
+        last = sess.latest_progress()
+        return {
+            "thread": sess.thread,
+            "state": sess.state,
+            "pct": sess.progress_pct(),
+            "count": len(sess.progress_events()),
+            "last": last.to_public_dict() if last else None,
+        }
 
     def resume(self) -> list[dict]:
         """断点续传：所有未结案会话的待办清单。"""

@@ -191,6 +191,7 @@ class Session:
         self._recompute_state()
 
     def _recompute_state(self) -> None:
+        # 只看信封：progress 是过程汇报，不能让会话「变成有回复」。
         roots = [m for m in self.messages if m.type in env_mod.STARTS_THREAD]
         results = [m for m in self.messages if m.type == "result"]
         if any(m.status() == "error" for m in results):
@@ -199,8 +200,6 @@ class Session:
             self.state = STATE_DONE
         elif any(m.type == "reply" for m in self.messages) or results:
             self.state = STATE_ANSWERED
-        elif roots:
-            self.state = STATE_OPEN
         else:
             self.state = STATE_OPEN
 
@@ -214,8 +213,46 @@ class Session:
     def latest(self) -> env_mod.Envelope | None:
         return self.messages[-1] if self.messages else None
 
+    def progress_events(self) -> list[env_mod.Envelope]:
+        """会话里的进度事件，按时间升序（过程汇报，不是信封）。"""
+        return [m for m in self.messages if m.is_progress]
+
+    def latest_progress(self) -> env_mod.Envelope | None:
+        """最后一条进度事件；没有则 None。恢复时靠它回答「干到哪了」。"""
+        events = self.progress_events()
+        return events[-1] if events else None
+
+    def progress_pct(self) -> int:
+        """最后一条进度事件的百分比；没有进度事件返回 -1。
+
+        取「最后一条」而不是最大值：agent 可能回退（发现做错了要重来），
+        进度条该跟着它的真实自述走，不该被历史最高点卡住。
+        """
+        last = self.latest_progress()
+        return last.pct() if last else -1
+
+    def progress_for(self, parent_event_id: str) -> list[env_mod.Envelope]:
+        """某条 delegate 下的所有进度事件（按时间升序）。"""
+        return [m for m in self.messages
+                if m.is_progress and m.reply_to == parent_event_id]
+
     def replies_to(self, event_id: str) -> list[env_mod.Envelope]:
+        """所有指向该事件的后续消息（含 progress）。"""
         return [m for m in self.messages if m.reply_to == event_id]
+
+    def answers_to(self, event_id: str) -> list[env_mod.Envelope]:
+        """指向该事件的**回执**（reply / result）。
+
+        与 `replies_to` 的区别很关键：progress 也带 `reply_to`，但它只是过程汇报，
+        不能算「已经回过」。判断「谁还欠一条回复」必须用这个，不能用 replies_to，
+        否则一条进度事件就会让 delegate 显示成已回复。
+        """
+        return [m for m in self.messages
+                if m.reply_to == event_id and m.type in ("reply", "result")]
+
+    def is_answered(self, event_id: str) -> bool:
+        """该事件是否已收到回执（progress 不算）。"""
+        return bool(self.answers_to(event_id))
 
     def next_seq(self) -> int:
         return max((m.seq for m in self.messages), default=0) + 1
@@ -231,7 +268,8 @@ class Session:
           * `awaiting`：我发的、期待回复的，还没有人回；
           * `owed`：别人发给我的、期待我回的，我还没回。
         """
-        answered: set[str] = {m.reply_to for m in self.messages if m.reply_to}
+        answered: set[str] = {m.reply_to for m in self.messages
+                              if m.reply_to and m.type in ("reply", "result")}
         out: list[dict] = []
         for m in self.messages:
             if not m.expects or m.event_id in answered:
@@ -261,6 +299,7 @@ class Session:
         return out
 
     def to_public_dict(self) -> dict:
+        last = self.latest_progress()
         return {
             "schema": SCHEMA,
             "thread": self.thread,
@@ -268,6 +307,11 @@ class Session:
             "role_npub": keys.bech32_pubkey(self.role),
             "state": self.state,
             "count": len(self.messages),
+            "progress": {
+                "count": len(self.progress_events()),
+                "pct": self.progress_pct(),
+                "last": last.to_public_dict() if last else None,
+            },
             "pending": self.pending(),
             "messages": [m.to_public_dict() for m in self.messages],
         }

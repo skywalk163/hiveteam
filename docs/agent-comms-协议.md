@@ -172,16 +172,35 @@ python -m comms list                         # 整个目录
 **一个 agent 给另一个 agent 发一条签过名的结构化消息；收到方用签名验明「真是它发的」，
 再按信封类型决定回不回、回什么。**
 
-四种信封，两问两答：
+四种信封，两问两答；另有一种**进度事件**（不是信封）：
 
-| 信封 | 语义 | 期待的回执 | 谁发起 thread |
+| 消息 | 语义 | 期待的回执 | 谁发起 thread |
 | --- | --- | --- | --- |
 | `request` | 我问你个事 | `reply` | 是 |
 | `reply` | 回你那个问题 | 无（终结型） | 否 |
 | `delegate` | 给你派个子任务 | `result` | 是 |
 | `result` | 子任务的结果 | 无（终结型） | 否 |
+| `progress` | 子任务干到哪了 | 无（**不是信封**） | 否 |
 
-`reply` / `result` 必须挂在一条已有的 `request` / `delegate` 上（`reply_to` 指回父事件 id）。
+`reply` / `result` / `progress` 必须挂在一条已有的 `request` / `delegate` 上
+（`reply_to` 指回父事件 id）。
+
+### 10.1 `progress` 为什么单独算一类
+
+计划 §6.5 原则 2 说「一个 delegate 可能跑几分钟到几十分钟、中途 agent 挂掉要能恢复」。
+只靠 `delegate → result` 两跳，发起方在整段时间里只能干等，看不出对方是还在动还是已经死了。
+
+`progress` 补上这个缺口，但它**刻意不是信封**：
+
+- **不期待回执**：`expects` 为空，不进「谁欠谁」的待办计算；
+- **不改变会话状态**：一条 progress 不能让会话从 `open` 变成 `answered`
+  （否则发起方会以为事情有结论了）；
+- **不算回复**：`Session.answers_to()` 只认 `reply`/`result`。
+  这条是真踩过的坑：progress 也带 `reply_to`，早期实现拿 `replies_to()` 判断
+  「是否已回」，结果一条进度事件就让 delegate 显示成已回复，`deliver` 直接报
+  「没有欠回复的信封」。
+- **可回退**：进度取「最后一条」而不是历史最大值——agent 发现做错了要重来，
+  进度条该跟着它的真实自述走。
 
 ---
 
@@ -189,28 +208,28 @@ python -m comms list                         # 整个目录
 
 | 字段 | 取值 | 说明 |
 | --- | --- | --- |
-| `kind` | `40001` request / `40002` reply / `40003` delegate / `40004` result | 见 §11.1 |
+| `kind` | `40001` request / `40002` reply / `40003` delegate / `40004` result / `40005` progress | 见 §11.1 |
 | `pubkey` | 发送方的 x-only 公钥（64 hex） | **身份的唯一来源**，见 §12 |
 | `p` 标签 | 每个收件人一条 | relay 侧按 `#p` 过滤，收件方不必拉全量 |
-| `e` 标签 | `reply_to` 那条事件 id（仅 reply/result） | 便于按父事件反查 |
-| `t` 标签 | 信封类型（`request` 等） | 便于本地索引与排障 |
+| `e` 标签 | `reply_to` 那条事件 id（仅 reply/result/progress） | 便于按父事件反查 |
+| `t` 标签 | 消息类型（`request` 等） | 便于本地索引与排障 |
 | `client` 标签 | `hiveteam-comms/0.1.0` | 实现版本 |
 | `content` | JSON 字符串，见 §13 | **明文公开**，禁止放秘密 |
 | `created_at` | Unix 秒 | 排序用 |
 
-### 11.1 为什么是 40001–40004，而不是 30078
+### 11.1 为什么是 40001–40005，而不是 30078
 
 M1 的名片用 30078，落在 NIP-33 的 **30000–39999 可替换**段——同一 `(kind,pubkey,d)`
 只保留最新一条。**信封绝对不能是可替换事件**：一个 thread 里的第 2 条消息会把第 1 条
 覆盖掉，会话历史直接丢。
 
 因此信封落在 NIP-01 的 **40000–49999「应用自定义、非可替换、正常存储」** 段，
-一种信封一个 kind（基址 40000 + 序号），好处是：
+一种消息一个 kind（基址 40000 + 序号），好处是：
 
 - relay 白名单可以按 kind 精确放行，不用解析 content 才知道这是什么活；
-- 订阅方一次 REQ 用 `{"kinds":[40001,40002,40003,40004]}` 就能收全部信封；
-- 基址可用环境变量 `HIVE_COMMS_KIND_BASE` 平移（必须仍在 40000–49999），
-  **换号段是部署参数，不是协议变更**——这与 §7 对名片的口径一致。
+- 订阅方一次 REQ 用 `{"kinds":[40001,40002,40003,40004,40005]}` 就能收全部消息；
+- 基址可用环境变量 `HIVE_COMMS_KIND_BASE` 平移（必须仍在 40000–49995，
+  留出 5 个连续号），**换号段是部署参数，不是协议变更**——这与 §7 对名片的口径一致。
 
 ---
 
@@ -262,7 +281,7 @@ M2 阶段**没有加密**（NIP-17 gift-wrap 是后续叠加层，见计划 §6.
 | `seq` | 是 | 会话内递增序号，从 1 开始 |
 | `from` | 是 | 64 hex，**必须等于事件 pubkey** |
 | `to` | 是 | 1–8 个 pubkey，去重保序；必须与 `p` 标签一致 |
-| `reply_to` | reply/result 必填 | 父事件 id（64 hex） |
+| `reply_to` | reply/result/progress 必填 | 父事件 id（64 hex） |
 | `subject` | 否 | ≤120 字符 |
 | `body` | 是 | 按类型约束，见 §13.1 |
 | `created_at` | 是 | Unix 秒 |
@@ -275,11 +294,14 @@ M2 阶段**没有加密**（NIP-17 gift-wrap 是后续叠加层，见计划 §6.
 | `reply` | `text` / `data` |
 | `delegate` | `text` / `data` / `task` / `deadline` |
 | `result` | `text` / `data` / `status` / `artifacts` |
+| `progress` | `text` / `pct` / `data` |
 
 - `text` ≤4000 字符；`data` 必须是 JSON 对象；
 - `task` 只是个**字符串标签**（≤64 字符），不是外键——`comms/` 不认识 hiveteam 的任务模型；
 - `deadline` 是 Unix 秒整数；
 - **`result` 必须带 `status`**（`ok` / `error` / `partial`）：不让「没说成败」被默认当成成功；
+- **`progress` 的 `pct` 是 0–100 的整数**（不是浮点、不是 0–1）。布尔值也拒收——
+  Python 里 `True` 是 `int` 的子类，不显式排除就会把 `True` 当成 1%；
 - `artifacts` ≤16 条，每条只允许 `kind` / `ref` / `note`（各 ≤512 字符），
   用来挂**公开可核验的引用**（commit sha、事件 id、URL），不挂文件内容；
 - 整个 content ≤32 KiB。
@@ -305,7 +327,7 @@ M2 阶段**没有加密**（NIP-17 gift-wrap 是后续叠加层，见计划 §6.
 订阅（收自己的）：
 
 ```json
-{"kinds": [40001, 40002, 40003, 40004], "#p": ["<我的 pubkey>"], "limit": 200}
+{"kinds": [40001, 40002, 40003, 40004, 40005], "#p": ["<我的 pubkey>"], "limit": 200}
 ```
 
 `#p` 过滤让 relay 侧就把无关消息筛掉。收到后逐条 `parse_envelope(expect_to=我的pubkey)`：
@@ -314,10 +336,12 @@ M2 阶段**没有加密**（NIP-17 gift-wrap 是后续叠加层，见计划 §6.
 CLI：
 
 ```sh
-python -m comms envelope-selftest        # 离线自检：四信封往返 + 落盘恢复
+python -m comms envelope-selftest        # 离线自检：五类消息往返 + 落盘恢复
 python -m comms send --secret-file a.hex --type delegate --to <pubkey> \
     --text "跑一下 pytest" --task T-0747 --subject 子任务
 python -m comms pull   --secret-file b.hex
+python -m comms progress --secret-file b.hex --thread <id> --pct 40 --text "正在跑"
+python -m comms progress-show --secret-file a.hex --thread <id>
 python -m comms reply  --secret-file b.hex --thread <id> --status ok --text "passed"
 python -m comms thread --secret-file a.hex --thread <id>
 python -m comms resume --secret-file a.hex
@@ -367,13 +391,30 @@ python -m comms resume --secret-file a.hex
 
 `Agent` 只做编排，不放协议语义：
 
-- 发：`ask` / `delegate` / `answer` / `deliver`——**先落盘，再上 relay**。
+- 发：`ask` / `delegate` / `answer` / `deliver` / `report`——**先落盘，再上 relay**。
   relay 挂了，本地仍留下「我发过」，恢复时看得见；
-- 收：`pull`——拉 `#p=我` 的信封，逐条验签归档，返回本次**新增**的（幂等）；
+- 收：`pull`——拉 `#p=我` 的消息，逐条验签归档，返回本次**新增**的（幂等）；
 - 恢复：`resume`——所有未结案会话的待办清单。
 
-`answer` / `deliver` 只回**最新那条**欠回复的信封；找不到就抛
+`answer` / `deliver` / `report` 只回**最新那条**欠回复的消息；找不到就抛
 `ConversationError`，不猜也不静默生成一条孤儿 reply。
+
+### 15.4 进度事件（progress）
+
+进度是长任务的一等公民，不是可选装饰：
+
+- **写**：`Agent.report(thread, {"pct": 40, "text": "正在跑"})` 挂到当前欠回复的 delegate 上；
+- **读**：`Session.progress_events()` / `latest_progress()` / `progress_pct()`；
+- **恢复**：`Session.load()` 之后 `progress_pct()` 直接回答「上次干到哪了」，
+  这是断点续传的另一半——光知道「我还欠一条 result」不够，还要知道欠的是哪一段；
+- **可回退**：`progress_pct()` 取最后一条而不是最大值（见 §10.1）；
+- **不算回复**：`answers_to()` 只认 `reply`/`result`，progress 不参与「谁欠谁」。
+
+`thread` / `progress-show` 的 `to_public_dict()` 里带：
+
+```json
+"progress": {"count": 2, "pct": 40, "last": {…最后一条 progress 的公开字段…}}
+```
 
 ---
 
@@ -382,7 +423,8 @@ python -m comms resume --secret-file a.hex
 - **不做** 加密：gift-wrap（NIP-17）是 M2.5 的叠加层，明文层语义先跑对；
 - **不做** 多轮嵌套会话树：`reply_to` 只指回直接父事件，不做跨 thread 的 DAG；
 - **不做** 附件传输：`artifacts` 只放引用（sha / URL / 事件 id），不搬内容；
-- **不做** 在线状态：不心跳、不 presence；
+- **不做** 在线状态：不心跳、不 presence（progress 是**任务**进度，不是 agent 存活状态）；
+- **不做** 进度的事件溯源重放：progress 只保留每条事件，不做「按时间轴重建任务阶段」的查询；
 - **不做** L4 挂账：结果写回任务卡证据链是 M3（bridge 投影 `card.*`）；
 - **不做** 反垃圾配额：成员制 + NIP-56 举报是后续，见计划 §4。
 
