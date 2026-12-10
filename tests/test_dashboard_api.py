@@ -691,3 +691,104 @@ def test_dashboard_passes_data_time_through(tmp_path, cards):
     assert meta["generated_at"] == "2026-12-08T00:55:00+08:00"
     assert meta["fetched_at"] != meta["data_generated_at"]
     assert meta["data_level"] == "critical"
+
+# ---------------------------------------------------------- /api/tasks.json
+# T-0749 交付物 4：公开目录必须有界（只回 ready、条数硬上限、超了要标出来）。
+def _serve(cards, *, max_tasks=api.DEFAULT_MAX_TASKS):
+    dashboard = api.Dashboard(api.StaticStatus(cards), ttl=60.0,
+                              cache_file=None, source_label="test")
+    dashboard.refresh(force=True)
+    srv = api.make_server(dashboard, host="127.0.0.1", port=0,
+                          allowed_origins=api.DEFAULT_ORIGINS,
+                          stream_interval=0.15, first_wait=1.0,
+                          max_tasks=max_tasks)
+    thread = threading.Thread(target=srv.serve_forever,
+                              kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    return srv, thread
+
+
+def _stop(srv, thread):
+    srv.shutdown()
+    srv.server_close()
+    thread.join(timeout=3)
+
+
+def _ready_card(tid, **extra):
+    card = {"id": tid, "title": "可领的 " + tid, "state": "ready", "owner": "",
+            "priority": "P1", "repo": "hiveteam", "series": "series-x",
+            "needs": ["code"], "paths": ["scripts"],
+            "verify": ["bash scripts/p5_submission_check.sh"],
+            "complexity": "medium",
+            "updated_at": _iso(TODAY, "01:00:00")}
+    card.update(extra)
+    return card
+
+
+def test_tasks_json_only_ready_with_bounded_projection(cards):
+    srv, thread = _serve(cards)
+    try:
+        status, headers, body = _get(srv, "/api/tasks.json")
+    finally:
+        _stop(srv, thread)
+    assert status == 200
+    payload = json.loads(body)
+    assert payload["total_ready"] == 1
+    assert [t["id"] for t in payload["tasks"]] == ["T-0004"]
+    task = payload["tasks"][0]
+    # 外部只需要「拿什么活、怎么验」，内部字段（owner/result/summary）不该出现
+    assert set(task) == {"id", "title", "repo", "priority", "series", "needs",
+                         "paths", "verify", "complexity", "updated_at"}
+    assert "owner" not in task and "result" not in task
+    assert payload["truncated"] is False
+    assert payload["limit"] == api.DEFAULT_MAX_TASKS
+
+
+def test_tasks_json_limit_is_hard_capped(cards):
+    srv, thread = _serve(cards)
+    try:
+        status, _, body = _get(srv, "/api/tasks.json?limit=99999")
+    finally:
+        _stop(srv, thread)
+    payload = json.loads(body)
+    assert status == 200
+    assert payload["limit"] == api.HARD_MAX_TASKS
+    assert payload["limit_clamped"] is True
+
+
+def test_tasks_json_rejects_bad_limit(cards):
+    srv, thread = _serve(cards)
+    try:
+        for bad in ("abc", "0", "-3"):
+            status, _, body = _get(srv, "/api/tasks.json?limit=" + bad)
+            assert status == 400, bad
+            assert json.loads(body)["error"] == "bad_limit"
+    finally:
+        _stop(srv, thread)
+
+
+def test_tasks_json_truncates_and_says_so():
+    many = [_ready_card("T-%04d" % i) for i in range(5)]
+    srv, thread = _serve(many, max_tasks=2)
+    try:
+        status, _, body = _get(srv, "/api/tasks.json")
+        assert status == 200
+        payload = json.loads(body)
+        assert payload["count"] == 2
+        assert payload["total_ready"] == 5
+        assert payload["truncated"] is True
+        assert len(payload["tasks"]) == 2
+        # limit 参数可以在默认值之内再收窄
+        _, _, body2 = _get(srv, "/api/tasks.json?limit=1")
+        assert json.loads(body2)["count"] == 1
+    finally:
+        _stop(srv, thread)
+
+
+def test_make_server_clamps_max_tasks(cards):
+    dashboard = api.Dashboard(api.StaticStatus(cards), ttl=60.0, cache_file=None)
+    srv = api.make_server(dashboard, host="127.0.0.1", port=0, max_tasks=9999)
+    try:
+        assert srv.max_tasks == api.HARD_MAX_TASKS
+    finally:
+        srv.server_close()

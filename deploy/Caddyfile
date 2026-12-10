@@ -83,7 +83,10 @@
 	# 含 /_liveness、WS 订阅、SSE、NIP-11（Accept: application/nostr+json）、Web 静态资源。
 	# relay 自身提供 Buzz Web 端（BUZZ_WEB_DIR=/srv/buzz/web）与 /_liveness。
 	handle {
-		reverse_proxy relay:3000 {
+		# T-0749 M0 护栏：默认 relay:3000 原样直连；带 deploy/compose.limits.yml
+		# 起栈时叠加层注入 RELAY_UPSTREAM=relay-guard:3100，WS 先过只读护栏
+		# （连接/订阅/单次查询上限）。回滚＝不带叠加层重启，一行配置都不改。
+		reverse_proxy {$RELAY_UPSTREAM:relay:3000} {
 			# 保留 Host 供 NIP-98 / NIP-42 校验；反代不得改写成 relay:3000。
 			header_up Host {http.request.host}
 			header_up X-Forwarded-Host {http.request.host}
