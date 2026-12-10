@@ -259,6 +259,21 @@
   .ser.warn .bar > i{background:linear-gradient(90deg,#ffb340,#ffd98a)}
   .ser.full .bar > i{background:linear-gradient(90deg,#2fd39a,#8ef7ce)}
 
+  /* ---------- 战绩榜（T-0753，非货币声誉） ---------- */
+  .board{padding:6px 18px 16px}
+  .board-row{
+    display:grid;grid-template-columns:26px minmax(120px,1.4fr) 56px 1.6fr .9fr;
+    align-items:baseline;gap:12px;padding:9px 0;font-size:13px;
+    border-bottom:1px dashed var(--line-soft);font-variant-numeric:tabular-nums;
+  }
+  .board-row:last-child{border-bottom:none}
+  .board-rank{color:var(--muted);text-align:right}
+  .board-ref{color:#cfe4ff;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .board-score{color:#8ef7ce;font-weight:700;text-align:right}
+  .board-meta{color:var(--muted)}
+  .board-dom{color:#9fb6d4;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .board-empty{margin:8px 0 4px;color:var(--muted);font-size:13px}
+
   /* ---------- 事件流 ---------- */
   .events{margin-bottom:6px}
   .ev-list{max-height:330px;overflow:auto;padding:6px 0;scrollbar-width:thin;scrollbar-color:#243a58 transparent}
@@ -516,6 +531,17 @@
       </section>
     </div>
 
+    <!-- 战绩榜（T-0753） -->
+    <section class="panel" aria-label="战绩榜">
+      <div class="panel-head">
+        <h2>战绩榜</h2>
+        <span class="hint">非货币声誉分：只由过护栏的真实合入累积，按分数与通过率排</span>
+        <div class="spacer"></div>
+        <span class="tag" id="boardTag">近 30 天</span>
+      </div>
+      <div class="board" id="board"><p class="board-empty">正在读取战绩榜…</p></div>
+    </section>
+
     <!-- 事件流 -->
     <section class="panel events" aria-label="最近状态变化">
       <div class="panel-head">
@@ -560,6 +586,7 @@
     summary: "/api/summary",
     stream: "/api/stream",
     card: "/api/card/",
+    leaderboard: "/api/leaderboard.json",
     demo: "sample-summary.json"
   };
   var POLL_MS = 5000;        // 降级轮询间隔
@@ -1689,6 +1716,51 @@
     }
   }
 
+  /* ---------------- 战绩榜（T-0753） ---------------- */
+  /* 只显示后端给的公开字段：ref / score / 交付 / 通过率 / 领域。
+     声誉分是非货币值，页面不提供任何「兑换」「结算」入口。 */
+  var BOARD_URL = API.leaderboard + "?window=30d&limit=10";
+  var BOARD_EMPTY = "还没有可验证交付 —— 声誉只来自过护栏的真实合入";
+
+  function renderBoard(payload) {
+    var box = $("board");
+    if (!box) return;
+    var items = (payload && payload.items) || [];
+    var tag = $("boardTag");
+    if (tag) tag.textContent = payload && payload.available === false
+      ? "暂无数据" : "近 30 天 · " + items.length + " 位";
+    if (!items.length) {
+      box.innerHTML = '<p class="board-empty">' +
+        esc((payload && payload.detail) || BOARD_EMPTY) + "</p>";
+      return;
+    }
+    box.innerHTML = items.map(function (row, i) {
+      var rate = Math.round((Number(row.pass_rate) || 0) * 100);
+      var dom = (row.domains || []).join(" / ") || "-";
+      return '<div class="board-row">' +
+        '<span class="board-rank">' + (i + 1) + "</span>" +
+        '<code class="board-ref" title="对外标识（npub 或不可逆假名）">' + esc(row.ref) + "</code>" +
+        '<span class="board-score">' + esc(row.score) + "</span>" +
+        '<span class="board-meta">交付 ' + esc(row.deliveries) + " · 通过率 " + rate + "%" +
+          (Number(row.reverted) ? " · revert " + esc(row.reverted) : "") + "</span>" +
+        '<span class="board-dom">' + esc(dom) + "</span>" +
+      "</div>";
+    }).join("");
+  }
+
+  function loadBoard() {
+    fetch(BOARD_URL, { headers: { Accept: "application/json" } })
+      .then(function (res) {
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        return res.json();
+      })
+      .then(renderBoard)
+      .catch(function () {
+        var box = $("board");
+        if (box) box.innerHTML = '<p class="board-empty">战绩榜暂不可用（接口没起来或没有快照）</p>';
+      });
+  }
+
   function boot() {
     bindTooltip();
     bindCardDetail();
@@ -1696,6 +1768,8 @@
     setInterval(tickClock, 30000);
     setInterval(function () { $("nowText").textContent = clockText(); }, 1000);
     setMode("boot");
+    loadBoard();
+    setInterval(loadBoard, 60000);
 
     var forceDemo = /(?:^|[?&])demo=1(?:&|$)/.test(location.search);
 

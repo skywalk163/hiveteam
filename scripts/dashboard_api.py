@@ -510,6 +510,85 @@ class MarketIndex:
             return self._error
 
 
+# T-0753：声誉榜快照（scripts/reputation.py build 的产物）只读视图。
+LEADERBOARD_WINDOWS = ("7d", "30d", "all")
+LEADERBOARD_FIELDS = ("ref", "score", "deliveries", "clean", "reverted",
+                      "pass_rate", "domains", "last_at", "window")
+LEADERBOARD_TTL = 60
+HARD_MAX_LEADERBOARD = 50
+# 合法的对外标识：npub / npub?（bech32 解码失败时的降级形状）/ agent-<8 hex>
+_REF_RE = re.compile(r"^(npub1[0-9a-z]{20,}|npub\?[0-9a-f]{8,}|agent-[0-9a-f]{8})$")
+
+
+class LeaderboardFile:
+    """读声誉快照；快照缺字段/形状不对一律按空榜处理，不 500、不泄内部名。"""
+
+    def __init__(self, path, ttl=LEADERBOARD_TTL, log=None):
+        self.path = Path(path) if path else None
+        self.ttl = float(ttl)
+        self._log = log or (lambda *a, **k: None)
+        self._lock = threading.Lock()
+        self._loaded_at = 0.0
+        self._data: dict | None = None
+        self._error = ""
+
+    def _reload(self) -> None:
+        data, error = None, ""
+        if self.path is None:
+            error = "未配置声誉快照"
+        else:
+            try:
+                data = json.loads(self.path.read_text(encoding="utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError("快照顶层不是对象")
+            except (OSError, ValueError) as exc:
+                data, error = None, str(exc)
+        with self._lock:
+            self._data = data
+            self._loaded_at = time.time()
+            self._error = error
+
+    def payload(self, window="all", limit=10) -> dict:
+        win = str(window or "all").strip().lower()
+        if win not in LEADERBOARD_WINDOWS:
+            win = "all"
+        cap = max(1, min(int(limit or 10), HARD_MAX_LEADERBOARD))
+        with self._lock:
+            fresh = self._data is not None and (time.time() - self._loaded_at) <= self.ttl
+        if not fresh:
+            self._reload()
+        with self._lock:
+            data, error = self._data, self._error
+        if not data:
+            return {"available": False, "currency": "none", "window": win,
+                    "count": 0, "items": [], "generated_at": None,
+                    "detail": error or "还没有声誉快照"}
+        boards = data.get("leaderboard") if isinstance(data.get("leaderboard"), dict) else {}
+        rows = boards.get(win) or boards.get("all") or []
+        items = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            clean = {}
+            for key in LEADERBOARD_FIELDS:
+                if key in row:
+                    clean[key] = row[key]
+            ref = str(clean.get("ref") or "")
+            # 形状不对的 ref 视为脏数据：走 mask_agent，绝不把内部账户名递出去
+            clean["ref"] = ref if _REF_RE.match(ref) else mask_agent(ref)
+            clean["window"] = win
+            items.append(clean)
+        return {"available": True, "currency": "none", "window": win,
+                "count": len(items[:cap]), "items": items[:cap],
+                "generated_at": data.get("generated_at"),
+                "schema": str(data.get("schema") or ""),
+                "scan": {"rows": data.get("rows"), "skipped": data.get("skipped")}}
+
+    def error(self) -> str:
+        with self._lock:
+            return self._error
+
+
 # --------------------------------------------------------------------------
 # 聚合：hive 卡片 → 看板 JSON（字段与 web/sample-summary.json 对齐）
 # --------------------------------------------------------------------------
@@ -1226,7 +1305,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path in ("/api", ""):
             self._send_json({"service": "hive-dashboard", "endpoints": [
                 "/api/summary", "/api/tasks.json", "/api/stream",
-                "/api/card/<tid>", "/api/healthz"]})
+                "/api/card/<tid>", "/api/leaderboard.json", "/api/healthz"]})
             return
         if path == "/api/healthz":
             snap = self.server.dashboard.cached()
@@ -1248,6 +1327,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/tasks.json":
             self._handle_tasks(parsed.query)
             return
+        if path == "/api/leaderboard.json":
+            self._handle_leaderboard(parsed.query)
+            return
         if path == "/api/stream":
             self._handle_stream()
             return
@@ -1260,7 +1342,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._send_error_json(404, "not_found", f"没有这个接口：{path}",
                               endpoints=["/api/summary", "/api/tasks.json",
                                          "/api/stream", "/api/card/<tid>",
-                                         "/api/healthz"])
+                                         "/api/leaderboard.json", "/api/healthz"])
 
     # -- 具体接口 ---------------------------------------------------------
     def _handle_summary(self):
@@ -1422,6 +1504,39 @@ class DashboardHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
 
+    def _handle_leaderboard(self, query):
+        """战绩榜（T-0753）：非货币声誉分，对外只给 ref，不泄内部账户名。"""
+        server = self.server
+        window = "all"
+        limit = 10
+        if query:
+            params = parse_qs(query)
+            raw_window = (params.get("window") or [""])[0].strip().lower()
+            if raw_window:
+                if raw_window not in LEADERBOARD_WINDOWS:
+                    self._send_error_json(
+                        400, "bad_window",
+                        "window 只接受 " + " / ".join(LEADERBOARD_WINDOWS))
+                    return
+                window = raw_window
+            raw_limit = (params.get("limit") or [""])[0].strip()
+            if raw_limit:
+                try:
+                    limit = int(raw_limit)
+                except ValueError:
+                    self._send_error_json(400, "bad_limit", "limit 必须是正整数")
+                    return
+                if limit < 1:
+                    self._send_error_json(400, "bad_limit", "limit 必须 ≥ 1")
+                    return
+        board = getattr(server, "leaderboard", None)
+        if board is None:
+            self._send_json({"available": False, "currency": "none",
+                             "window": window, "count": 0, "items": [],
+                             "detail": "没有配置声誉快照（REPUTATION_FILE）"})
+            return
+        self._send_json(board.payload(window, limit=limit))
+
     def _handle_static(self, path):
         """可选静态目录：让 /dashboard 与 /api/* 走同一个 origin（本地联调/单容器部署）。
 
@@ -1469,7 +1584,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
 def make_server(dashboard, *, host=DEFAULT_HOST, port=DEFAULT_PORT,
                 allowed_origins=None, stream_interval=DEFAULT_STREAM_INTERVAL,
                 first_wait=0.0, verbose=False, web_dir=None,
-                max_tasks=DEFAULT_MAX_TASKS, tasks_mode=DEFAULT_TASKS_MODE):
+                max_tasks=DEFAULT_MAX_TASKS, tasks_mode=DEFAULT_TASKS_MODE,
+                leaderboard=None):
     server = ThreadingHTTPServer((host, int(port)), DashboardHandler)
     server.daemon_threads = True
     server.dashboard = dashboard
@@ -1482,6 +1598,8 @@ def make_server(dashboard, *, host=DEFAULT_HOST, port=DEFAULT_PORT,
     server.max_tasks = max(1, min(int(max_tasks or DEFAULT_MAX_TASKS), HARD_MAX_TASKS))
     # 公开目录准入模式：auto / open / all（T-0751）
     server.tasks_mode = tasks_mode if tasks_mode in TASKS_MODES else DEFAULT_TASKS_MODE
+    # 声誉榜快照（T-0753）：LeaderboardFile 或 None（接口回空榜，不 500）
+    server.leaderboard = leaderboard
     return server
 
 
@@ -1507,6 +1625,13 @@ def _default_hive_dir() -> Path:
         if (root / "hive.py").is_file():
             return root
     return here.parents[1].parent / "hive"
+
+
+def _default_leaderboard_file(hive_dir) -> Path:
+    env = os.environ.get("REPUTATION_FILE")
+    if env:
+        return Path(env)
+    return Path(hive_dir) / ".hive" / "reputation.json"
 
 
 def _default_cache_file() -> Path:
@@ -1570,6 +1695,11 @@ def build_parser(argv=None):
     parser.add_argument("--allow-autosync", action="store_true",
                         help="允许 hive 自己 autosync（默认关闭，看板不改协调仓）")
     parser.add_argument("--no-cache", action="store_true", help="等价 --cache-file ''")
+    parser.add_argument("--leaderboard-file", default="",
+                        help="声誉快照 JSON（默认 $REPUTATION_FILE 或 <hive>/.hive/reputation.json）")
+    parser.add_argument("--leaderboard-ttl", type=float,
+                        default=float(os.environ.get("REPUTATION_TTL", LEADERBOARD_TTL)),
+                        help=f"声誉快照重读间隔秒数（默认 {LEADERBOARD_TTL:.0f}）")
     parser.add_argument("-v", "--verbose", action="store_true")
     return parser
 
@@ -1636,6 +1766,9 @@ def main(argv=None) -> int:
 
     origins = tuple(args.allow_origin) if args.allow_origin else DEFAULT_ORIGINS
     dashboard.load_cache()
+    board_file = (Path(args.leaderboard_file) if args.leaderboard_file
+                  else _default_leaderboard_file(args.hive_dir))
+    leaderboard = LeaderboardFile(board_file, ttl=args.leaderboard_ttl, log=log)
     server = make_server(
         dashboard,
         host=args.host,
@@ -1647,6 +1780,7 @@ def main(argv=None) -> int:
         web_dir=args.web_dir or None,
         max_tasks=args.max_tasks,
         tasks_mode=args.tasks_mode,
+        leaderboard=leaderboard,
     )
     refresher = Refresher(dashboard, interval=args.refresh, log=log)
     refresher.start()
