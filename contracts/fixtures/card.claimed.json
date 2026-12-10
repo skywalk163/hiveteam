@@ -1,6 +1,6 @@
 {
-  "id": "f28798fd655bf428bf3b75c268301b2209dd03780795d1c0b3085d825d31085d",
-  "pubkey": "d1b629353ad66fff7c966e78a4edb79b68419afce960339279316da0c8895ff2",
+  "id": "d564bee28971872aabf9bfdaf88cdc21e4c1eb0e0134beda13c8b60070b0dd71",
+  "pubkey": "466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27",
   "created_at": 1796509874,
   "kind": 45003,
   "tags": [
@@ -24,9 +24,9 @@
     ],
     [
       "p",
-      "d1b629353ad66fff7c966e78a4edb79b68419afce960339279316da0c8895ff2"
+      "466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27"
     ]
   ],
-  "content": "{\"actor\":{\"id\":\"lightharness-fb98\",\"kind\":\"agent\",\"pubkey\":\"d1b629353ad66fff7c966e78a4edb79b68419afce960339279316da0c8895ff2\"},\"card\":{\"agent\":\"lightharness-fb98\",\"branch\":\"task/T-0649\",\"lease_expires_at\":\"2026-12-06T13:04:34Z\",\"lease_id\":\"e5e9ab8e\",\"worktree\":\"/home/skywalk/.hive/wt/T-0649\"},\"channel\":\"task-T-0649\",\"event\":\"card.claimed\",\"idem\":\"T-0649:card.claimed:1\",\"occurred_at\":\"2026-12-05T22:34:34Z\",\"repo\":\"hiveteam\",\"revision\":1,\"state\":\"claimed\",\"tid\":\"T-0649\",\"v\":0}",
-  "sig": "376f076d4cfb844e7a16a7e36e354d275e6dc695e0a3dbf27eb0b0e09a381314aa73f3cfa40860a9e0d871c9ed586ff7e59e30c2df561539da0da011ffbb749a"
+  "content": "{\"actor\":{\"id\":\"lightharness-fb98\",\"kind\":\"agent\",\"pubkey\":\"466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27\"},\"card\":{\"agent\":\"lightharness-fb98\",\"branch\":\"task/T-0649\",\"lease_expires_at\":\"2026-12-06T13:04:34Z\",\"lease_id\":\"e5e9ab8e\",\"worktree\":\"/home/skywalk/.hive/wt/T-0649\"},\"channel\":\"task-T-0649\",\"event\":\"card.claimed\",\"idem\":\"T-0649:card.claimed:1\",\"occurred_at\":\"2026-12-05T22:34:34Z\",\"repo\":\"hiveteam\",\"revision\":1,\"state\":\"claimed\",\"tid\":\"T-0649\",\"v\":0,\"task_ref\":\"ht_2xkpg2yfnqb76kscioi2pw\",\"internal_id\":\"T-0649\"}",
+  "sig": "71f9b91a25f842f60f3395391391ebf6a4abe603d96e5c49cceaea0b87966924a65458a4adf00382424ba2505d4d34918763a0bd7716976961d228eede9df538"
 }

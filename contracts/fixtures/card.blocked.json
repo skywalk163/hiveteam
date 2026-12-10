@@ -1,6 +1,6 @@
 {
-  "id": "3fd02cb295b7410e1acefcfe5131547882d736054cc1c961c212df51fa5087c3",
-  "pubkey": "d1b629353ad66fff7c966e78a4edb79b68419afce960339279316da0c8895ff2",
+  "id": "d4cdb761be76acd521a0aa987f97c126074b920844be5da45b7d33c7ba4764c1",
+  "pubkey": "466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27",
   "created_at": 1796524200,
   "kind": 45003,
   "tags": [
@@ -24,9 +24,9 @@
     ],
     [
       "p",
-      "d1b629353ad66fff7c966e78a4edb79b68419afce960339279316da0c8895ff2"
+      "466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27"
     ]
   ],
-  "content": "{\"actor\":{\"id\":\"lightharness-fb98\",\"kind\":\"agent\",\"pubkey\":\"d1b629353ad66fff7c966e78a4edb79b68419afce960339279316da0c8895ff2\"},\"card\":{\"detail\":\"43002 不在 required_scope_for_kind 白名单，relay 返回 restricted: unknown event kind\",\"reason_code\":\"upstream_kind_missing\",\"retry_after_s\":3600,\"since\":\"2026-12-06T02:30:00Z\"},\"channel\":\"task-T-0649\",\"event\":\"card.blocked\",\"idem\":\"T-0649:card.blocked:2\",\"occurred_at\":\"2026-12-06T02:30:00Z\",\"repo\":\"hiveteam\",\"revision\":2,\"state\":\"blocked\",\"tid\":\"T-0649\",\"v\":0}",
-  "sig": "6357b6678bb1d06619833e05ca3b88caccbf2d0532839fdeac83effc837a362359991c4c2284fa0937781306618b91fdaf2f69ad1a59df0b68803f08e0862228"
+  "content": "{\"actor\":{\"id\":\"lightharness-fb98\",\"kind\":\"agent\",\"pubkey\":\"466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27\"},\"card\":{\"detail\":\"43002 不在 required_scope_for_kind 白名单，relay 返回 restricted: unknown event kind\",\"reason_code\":\"upstream_kind_missing\",\"retry_after_s\":3600,\"since\":\"2026-12-06T02:30:00Z\"},\"channel\":\"task-T-0649\",\"event\":\"card.blocked\",\"idem\":\"T-0649:card.blocked:2\",\"occurred_at\":\"2026-12-06T02:30:00Z\",\"repo\":\"hiveteam\",\"revision\":2,\"state\":\"blocked\",\"tid\":\"T-0649\",\"v\":0,\"task_ref\":\"ht_2xkpg2yfnqb76kscioi2pw\",\"internal_id\":\"T-0649\"}",
+  "sig": "c56b6e583b0e4f96267179159ebe66c19366b6782eb06cc9396c62d9223baeebe86626c54d0b6253fb96146219e5e6beac144513d94d16637fd5a57cea90555d"
 }

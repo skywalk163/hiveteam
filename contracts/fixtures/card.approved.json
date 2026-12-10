@@ -1,6 +1,6 @@
 {
-  "id": "3356ee69f17e118ff6705d7a310d8bc818839ce96bfb8fcff3acd950a00e76c8",
-  "pubkey": "d2fddfa3119f6d758f2603002959a243aa6c5328c703e2bd159851f4c52d2841",
+  "id": "c1caeb65e4043dbc255059901fe815a595d31a54595b20a1a326c2a596dde2cd",
+  "pubkey": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
   "created_at": 1796526131,
   "kind": 45003,
   "tags": [
@@ -24,9 +24,9 @@
     ],
     [
       "p",
-      "d2fddfa3119f6d758f2603002959a243aa6c5328c703e2bd159851f4c52d2841"
+      "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa"
     ]
   ],
-  "content": "{\"actor\":{\"id\":\"skywalk\",\"kind\":\"human\",\"pubkey\":\"d2fddfa3119f6d758f2603002959a243aa6c5328c703e2bd159851f4c52d2841\"},\"card\":{\"approver\":\"skywalk\",\"approver_kind\":\"human\",\"checks\":[{\"cmd\":\"python3 scripts/validate_contract.py\",\"rc\":0}],\"commit\":\"61afd4961c7eb0fb0bebac81318d207bb2b33e46\"},\"channel\":\"task-T-0649\",\"event\":\"card.approved\",\"idem\":\"T-0649:card.approved:1\",\"occurred_at\":\"2026-12-06T03:02:11Z\",\"repo\":\"hiveteam\",\"revision\":1,\"state\":\"approved\",\"tid\":\"T-0649\",\"v\":0}",
-  "sig": "391ff6b4c29c98566b9423f7a7e9c5eec22396e78546c06941b542ef229b8312d897414454c17e8acd898cfbe25cacef88b210a115ad12ee7bce2898e23d34e7"
+  "content": "{\"actor\":{\"id\":\"skywalk\",\"kind\":\"human\",\"pubkey\":\"4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa\"},\"card\":{\"approver\":\"skywalk\",\"approver_kind\":\"human\",\"checks\":[{\"cmd\":\"python3 scripts/validate_contract.py\",\"rc\":0}],\"commit\":\"61afd4961c7eb0fb0bebac81318d207bb2b33e46\"},\"channel\":\"task-T-0649\",\"event\":\"card.approved\",\"idem\":\"T-0649:card.approved:1\",\"occurred_at\":\"2026-12-06T03:02:11Z\",\"repo\":\"hiveteam\",\"revision\":1,\"state\":\"approved\",\"tid\":\"T-0649\",\"v\":0,\"task_ref\":\"ht_2xkpg2yfnqb76kscioi2pw\",\"internal_id\":\"T-0649\"}",
+  "sig": "4357cb3fb94db56ecbed0ab7ad08c3b6fc9e6cc50189b59484c77b250a28b2884fec385ca1c1da2a3b631ad48cb7a8063d862a20319b57fc432809d90e09f3d1"
 }

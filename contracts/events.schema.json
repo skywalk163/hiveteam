@@ -64,7 +64,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "v", "event", "idem", "tid", "repo", "revision",
+        "v", "event", "idem", "tid", "task_ref", "repo", "revision",
         "occurred_at", "channel", "state", "actor", "card"
       ],
       "properties": {
@@ -77,6 +77,8 @@
           "pattern": "^T-[0-9]{4}:card\\.(created|claimed|approved|landed|blocked):[1-9][0-9]*$"
         },
         "tid": { "type": "string", "pattern": "^T-[0-9]{4}$" },
+        "task_ref": { "type": "string", "pattern": "^ht_[a-z2-7]{22}$" },
+        "internal_id": { "type": "string", "pattern": "^T-[0-9]{4}$" },
         "repo": { "type": "string", "minLength": 1, "maxLength": 64 },
         "revision": { "type": "integer", "minimum": 1, "maximum": 100000 },
         "occurred_at": { "$ref": "#/$defs/time-string" },
@@ -154,7 +156,7 @@
     "landedCard": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["branch", "commit", "merged_at", "verify"],
+      "required": ["branch", "commit", "merged_at", "verify", "evidence"],
       "properties": {
         "branch": { "type": "string", "pattern": "^task/T-[0-9]{4}$" },
         "commit": { "type": "string", "pattern": "^[0-9a-f]{7,64}$" },
@@ -162,6 +164,57 @@
         "verify": {
           "type": "array", "minItems": 1, "maxItems": 32,
           "items": { "$ref": "#/$defs/check" }
+        },
+        "evidence": { "$ref": "#/$defs/evidence" }
+      }
+    },
+    "evidenceCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cmd", "code"],
+      "properties": {
+        "cmd": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "code": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "log_hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["commit", "verify"],
+      "properties": {
+        "commit": { "type": "string", "pattern": "^[0-9a-f]{7,64}$" },
+        "base": { "type": "string", "pattern": "^[0-9a-f]{7,64}$" },
+        "diffstat": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["files"],
+          "properties": {
+            "files": { "type": "integer", "minimum": 0, "maximum": 100000 },
+            "insertions": { "type": "integer", "minimum": 0, "maximum": 1000000 },
+            "deletions": { "type": "integer", "minimum": 0, "maximum": 1000000 }
+          }
+        },
+        "diff_hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "verify": {
+          "type": "array", "minItems": 1, "maxItems": 32,
+          "items": { "$ref": "#/$defs/evidenceCheck" }
+        },
+        "env": {
+          "type": "object", "maxProperties": 16,
+          "additionalProperties": { "type": "string", "maxLength": 64 }
+        },
+        "artifacts": {
+          "type": "array", "maxItems": 32,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "hash"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1, "maxLength": 256 },
+              "hash": { "type": "string", "minLength": 1, "maxLength": 128 }
+            }
+          }
         }
       }
     },

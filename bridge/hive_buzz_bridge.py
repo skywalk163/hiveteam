@@ -250,6 +250,35 @@ def time_string(epoch: int) -> str:
 # --------------------------------------------------------------------------
 # 卡片（md front matter 子集 + hive task list --json 覆盖）
 # --------------------------------------------------------------------------
+# 任务指针（T-0754）：bridge 可能被单独拷到协调仓，所以 import 失败时退回
+# 同公式的本地实现；tests/test_task_ref.py 断言两条路径结果一致。
+try:  # pragma: no cover - 正常部署走 import
+    from pointers import evidence_from_result as _evidence_from_result
+    from pointers import task_ref_for as _task_ref_for
+except Exception:  # pragma: no cover
+    _task_ref_for = None
+    _evidence_from_result = None
+
+
+def _fallback_task_ref(repo: str, tid: str) -> str:
+    import base64 as _b64
+    digest = hashlib.blake2b(("%s:%s" % (str(repo).lower(), str(tid).upper())).encode(),
+                             digest_size=16).digest()
+    return "ht_" + _b64.b32encode(digest).decode().rstrip("=").lower()[:22]
+
+
+def task_ref_of(card: "Card") -> str:
+    repo = card.repo or "hiveteam"
+    if _task_ref_for is not None:
+        return _task_ref_for(repo, card.tid)
+    return _fallback_task_ref(repo, card.tid)
+
+
+def envelope_refs(card: "Card") -> dict:
+    """对外身份：指针 + 内部编号（internal_id 只给排障，不参与寻址）。"""
+    return {"task_ref": task_ref_of(card), "internal_id": card.tid}
+
+
 @dataclass
 class Card:
     tid: str
@@ -909,12 +938,17 @@ def verify_checks(result: dict | None) -> list:
 
 
 def landed_card_payload(result: dict) -> dict:
-    return {
+    payload = {
         "branch": str(result.get("branch") or ""),
         "commit": str(result.get("head") or ""),
         "merged_at": time_string(parse_iso_epoch(result.get("finished_at")) or 0),
         "verify": verify_checks(result),
     }
+    # 证据包（T-0754 §3.3）：只搬结果里真实存在的字段，缺 head 就没有 evidence。
+    evidence = _evidence_from_result(result) if _evidence_from_result is not None else None
+    if evidence:
+        payload["evidence"] = evidence
+    return payload
 
 
 def approved_card_payload(approval: dict, result: dict) -> dict:
@@ -1126,6 +1160,7 @@ def plan(cfg: Config, cards: dict, leases: dict, ledger: Ledger, signers: dict,
             "event": event,
             "idem": idem,
             "tid": tid,
+            **envelope_refs(card),
             "repo": card.repo or cfg.project,
             "revision": revision,
             "occurred_at": time_string(occurred),

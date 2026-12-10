@@ -1,6 +1,6 @@
 {
-  "id": "07cf532038452cc40c5a5a5ba75936dd373c78cbcba487bad1547c832124b281",
-  "pubkey": "d2fddfa3119f6d758f2603002959a243aa6c5328c703e2bd159851f4c52d2841",
+  "id": "e43db1a6924daa98b5ad6ed78d61220a88969029b6e75d994d6f2ff7bf913f55",
+  "pubkey": "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
   "created_at": 1796488205,
   "kind": 45001,
   "tags": [
@@ -18,9 +18,9 @@
     ],
     [
       "p",
-      "d2fddfa3119f6d758f2603002959a243aa6c5328c703e2bd159851f4c52d2841"
+      "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa"
     ]
   ],
-  "content": "{\"actor\":{\"id\":\"skywalk\",\"kind\":\"human\",\"pubkey\":\"d2fddfa3119f6d758f2603002959a243aa6c5328c703e2bd159851f4c52d2841\"},\"card\":{\"depends_on\":[\"T-0648\"],\"needs\":[\"code\",\"verify\",\"node\"],\"paths\":[\"docs\",\"contracts\",\"scripts\"],\"priority\":\"P1\",\"series\":\"hiveteam-d1d3\",\"source\":{\"path\":\"hive/tasks/hiveteam/T-0649.md\",\"sha256\":\"aca77c13ff99349d0a15eb5d36d1c03ded51acba2e7009bfa89472feb5d072b8\"},\"timeout_minutes\":240,\"title\":\"D2 事件映射契约：hive 卡片 ↔ Buzz 签名事件\",\"verify\":[\"python3 scripts/validate_contract.py\"]},\"channel\":\"task-T-0649\",\"event\":\"card.created\",\"idem\":\"T-0649:card.created:1\",\"occurred_at\":\"2026-12-05T16:30:05Z\",\"repo\":\"hiveteam\",\"revision\":1,\"state\":\"ready\",\"tid\":\"T-0649\",\"v\":0}",
-  "sig": "abce6ece0c98b55a489689a08261496bd099f5c8d96bf27d337169cd062428ad479c9f5f8d73082fb38b665094a86e2e0f91dadd9311ced7eb8ab07a8ed60932"
+  "content": "{\"actor\":{\"id\":\"skywalk\",\"kind\":\"human\",\"pubkey\":\"4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa\"},\"card\":{\"depends_on\":[\"T-0648\"],\"needs\":[\"code\",\"verify\",\"node\"],\"paths\":[\"docs\",\"contracts\",\"scripts\"],\"priority\":\"P1\",\"series\":\"hiveteam-d1d3\",\"source\":{\"path\":\"hive/tasks/hiveteam/T-0649.md\",\"sha256\":\"aca77c13ff99349d0a15eb5d36d1c03ded51acba2e7009bfa89472feb5d072b8\"},\"timeout_minutes\":240,\"title\":\"D2 事件映射契约：hive 卡片 ↔ Buzz 签名事件\",\"verify\":[\"python3 scripts/validate_contract.py\"]},\"channel\":\"task-T-0649\",\"event\":\"card.created\",\"idem\":\"T-0649:card.created:1\",\"occurred_at\":\"2026-12-05T16:30:05Z\",\"repo\":\"hiveteam\",\"revision\":1,\"state\":\"ready\",\"tid\":\"T-0649\",\"v\":0,\"task_ref\":\"ht_2xkpg2yfnqb76kscioi2pw\",\"internal_id\":\"T-0649\"}",
+  "sig": "1f98bb95e4e395b010064faa68a9c9e21b9ef16dc2dec6b371fa03d9bbcc2abad7ea2ec17d06bbc7dc4cfb48c993f4633c8452c440c2c8aa1fa5ae31ab593db4"
 }
