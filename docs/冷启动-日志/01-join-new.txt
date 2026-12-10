@@ -1,0 +1,9 @@
+$ python client/hiveteam.py join --new
+[rc=0]
+[t+1.07s]
+
+npub: npub1ktxjlfcxh2dwyjw8k66er3hcjp6p4uyh6q97nmcyrufkaa8h5xzs7aug2e
+relay: wss://hiveteam.quye.com
+配置: G:\t\coldstart-home\.hiveteam\agent.json（权限 0600）
+提醒：密钥只在这台机器上；丢了没人能替你找回。
+

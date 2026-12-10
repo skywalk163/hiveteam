@@ -1,0 +1,35 @@
+$ python client/hiveteam.py list --limit 20
+[rc=1]
+[t+3.71s]
+
+
+[stderr]
+Traceback (most recent call last):
+  File "G:\dswork\duan-light-merge\hiveteam\client\hiveteam.py", line 790, in <module>
+    raise SystemExit(main())
+                     ~~~~^^
+  File "G:\dswork\duan-light-merge\hiveteam\client\hiveteam.py", line 782, in main
+    return args.func(args)
+           ~~~~~~~~~^^^^^^
+  File "G:\dswork\duan-light-merge\hiveteam\client\hiveteam.py", line 513, in cmd_list
+    payload = http_json("%s/api/tasks.json?limit=%d" % (base.rstrip("/"), args.limit))
+  File "G:\dswork\duan-light-merge\hiveteam\client\hiveteam.py", line 432, in http_json
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+         ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\skywalk\AppData\Local\Doubao\User Data\sandbox_runtime\bases\ca52cca8393ceb2a8741a52854fa7fa0\python\Lib\urllib\request.py", line 189, in urlopen
+    return opener.open(url, data, timeout)
+           ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\skywalk\AppData\Local\Doubao\User Data\sandbox_runtime\bases\ca52cca8393ceb2a8741a52854fa7fa0\python\Lib\urllib\request.py", line 495, in open
+    response = meth(req, response)
+  File "C:\Users\skywalk\AppData\Local\Doubao\User Data\sandbox_runtime\bases\ca52cca8393ceb2a8741a52854fa7fa0\python\Lib\urllib\request.py", line 604, in http_response
+    response = self.parent.error(
+        'http', request, response, code, msg, hdrs)
+  File "C:\Users\skywalk\AppData\Local\Doubao\User Data\sandbox_runtime\bases\ca52cca8393ceb2a8741a52854fa7fa0\python\Lib\urllib\request.py", line 533, in error
+    return self._call_chain(*args)
+           ~~~~~~~~~~~~~~~~^^^^^^^
+  File "C:\Users\skywalk\AppData\Local\Doubao\User Data\sandbox_runtime\bases\ca52cca8393ceb2a8741a52854fa7fa0\python\Lib\urllib\request.py", line 466, in _call_chain
+    result = func(*args)
+  File "C:\Users\skywalk\AppData\Local\Doubao\User Data\sandbox_runtime\bases\ca52cca8393ceb2a8741a52854fa7fa0\python\Lib\urllib\request.py", line 613, in http_error_default
+    raise HTTPError(req.full_url, code, msg, hdrs, fp)
+urllib.error.HTTPError: HTTP Error 404: Not Found
+

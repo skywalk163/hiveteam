@@ -1,0 +1,22 @@
+$ python client/hiveteam.py claim T-0754 --dry-run
+[rc=0]
+[t+6.65s]
+
+{
+  "pubkey": "b2cd2fa706ba9ae249c7b6b591c6f890741af097d00be9ef041f136ef4f7a185",
+  "created_at": 1796920168,
+  "kind": 9,
+  "tags": [
+    [
+      "h",
+      "00000000-0000-0000-0000-00000000d5a1"
+    ]
+  ],
+  "content": "claim T-0754",
+  "id": "341deb3178c1626b7f4c072c81ac7c5cbc0682f23de35f24d4a1de80a66fa171",
+  "sig": "f85f7c49da76cf5110d4af82327748bc615d253121666ce44a48bf2d895da01081c3f436c7276435fc18994ebb15ddcf4dcf1ebf0f46e4e0a9c778a46b0452d0"
+}
+
+[stderr]
+dry-run：未联网；真实 h 标签是发时发现的 task-T-0754 频道 uuid。
+

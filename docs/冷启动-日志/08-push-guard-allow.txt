@@ -1,0 +1,4 @@
+$ agent_push_guard.py（pre-receive 钩子同一入口）
+[rc=0]
+
+[ALLOW] refs/heads/task/T-0761 — 1 个文件，未触碰硬禁区与他人卡

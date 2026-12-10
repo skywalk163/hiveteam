@@ -1,0 +1,12 @@
+$ python client/hiveteam.py whoami
+[rc=0]
+[t+2.22s]
+
+{
+  "npub": "npub1ktxjlfcxh2dwyjw8k66er3hcjp6p4uyh6q97nmcyrufkaa8h5xzs7aug2e",
+  "relay": "wss://hiveteam.quye.com",
+  "http": "https://hiveteam.quye.com",
+  "config": "G:\\t\\coldstart-home\\.hiveteam\\agent.json",
+  "joined_at": "2026-12-10T16:29:01Z"
+}
+

@@ -1,0 +1,91 @@
+$ AutoLander.evaluate(T-0761, card.paths=[docs], result.head=296e0a616b9a)
+
+{
+  "allow": false,
+  "task": "T-0761",
+  "action": "manual",
+  "reasons": [
+    "paths: 撞主控面硬拒绝：scripts/sneak.py",
+    "intent: 超出 auto-land.paths：scripts/sneak.py"
+  ],
+  "guards": [
+    {
+      "guard": "card",
+      "ok": true,
+      "detail": "auto-land: allow"
+    },
+    {
+      "guard": "verify",
+      "ok": true,
+      "detail": "1 条 verify 全绿"
+    },
+    {
+      "guard": "fencing",
+      "ok": true,
+      "detail": "fence=1 ≥ 卡面 1"
+    },
+    {
+      "guard": "paths",
+      "ok": false,
+      "detail": "撞主控面硬拒绝：scripts/sneak.py"
+    },
+    {
+      "guard": "size",
+      "ok": true,
+      "detail": "1 文件 / 1 行（上限 8 / 200）"
+    },
+    {
+      "guard": "intent",
+      "ok": false,
+      "detail": "超出 auto-land.paths：scripts/sneak.py"
+    },
+    {
+      "guard": "audit",
+      "ok": true,
+      "detail": "合入后写 card.landed（含 commit + 快照）"
+    },
+    {
+      "guard": "breaker",
+      "ok": true,
+      "detail": "未接熔断状态（按未降级处理）"
+    }
+  ],
+  "snapshot": {
+    "task": "T-0761",
+    "checked_at": "2026-12-11T00:29:49+0800",
+    "policy": {
+      "task": "T-0761",
+      "allow": true,
+      "paths": [
+        "docs"
+      ],
+      "max_lines": 200,
+      "max_files": 8,
+      "card_paths": [
+        "docs"
+      ],
+      "open": false
+    },
+    "result": {
+      "status": "done",
+      "agent": "coldstart-fresh-identity",
+      "branch": "task/T-0761",
+      "head": "296e0a616b9a36046b0058eab9921d86cf634e59",
+      "fence": 1,
+      "lease_id": null,
+      "duration_s": null
+    },
+    "claim": {
+      "lease_id": null,
+      "fence": null
+    },
+    "diff": {
+      "files": [
+        "scripts/sneak.py"
+      ],
+      "lines": 1,
+      "base": "f68c81d69eb8fbf7fcf40c5e5c04a6141f92611e",
+      "head": "296e0a616b9a36046b0058eab9921d86cf634e59"
+    }
+  }
+}

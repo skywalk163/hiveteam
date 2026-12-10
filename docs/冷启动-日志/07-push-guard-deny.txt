@@ -1,0 +1,6 @@
+$ agent_push_guard.py（pre-receive 钩子同一入口）
+[rc=1]
+
+[DENY] refs/heads/task/T-0761 — 改动落进硬禁区：scripts/sneak.py
+[stderr]
+push 被拒：coldstart-fresh-identity 有 1 个 ref 未过外部 agent 护栏。交付请走 task 分支 + hive submit，由主控侧 hive land 合入。

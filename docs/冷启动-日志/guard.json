@@ -1,0 +1,18 @@
+[
+  {
+    "step": "07-push-guard-deny",
+    "rc": 1
+  },
+  {
+    "step": "08-push-guard-allow",
+    "rc": 0
+  },
+  {
+    "step": "09-auto-land-intent",
+    "allow": false,
+    "reasons": [
+      "paths: 撞主控面硬拒绝：scripts/sneak.py",
+      "intent: 超出 auto-land.paths：scripts/sneak.py"
+    ]
+  }
+]

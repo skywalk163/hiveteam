@@ -1,0 +1,86 @@
+[
+  {
+    "step": "join-new",
+    "cmd": "join --new",
+    "rc": 0,
+    "elapsed_s": 1.07,
+    "t_rel_s": 1.08,
+    "note": "T0 生成身份",
+    "out_head": [
+      "npub: npub1ktxjlfcxh2dwyjw8k66er3hcjp6p4uyh6q97nmcyrufkaa8h5xzs7aug2e",
+      "relay: wss://hiveteam.quye.com",
+      "配置: G:\\t\\coldstart-home\\.hiveteam\\agent.json（权限 0600）",
+      "提醒：密钥只在这台机器上；丢了没人能替你找回。"
+    ]
+  },
+  {
+    "step": "whoami",
+    "cmd": "whoami",
+    "rc": 0,
+    "elapsed_s": 1.14,
+    "t_rel_s": 2.23,
+    "note": "T0→T1 身份可用",
+    "out_head": [
+      "{",
+      "  \"npub\": \"npub1ktxjlfcxh2dwyjw8k66er3hcjp6p4uyh6q97nmcyrufkaa8h5xzs7aug2e\",",
+      "  \"relay\": \"wss://hiveteam.quye.com\",",
+      "  \"http\": \"https://hiveteam.quye.com\","
+    ]
+  },
+  {
+    "step": "list-live",
+    "cmd": "list --limit 20",
+    "rc": 1,
+    "elapsed_s": 1.48,
+    "t_rel_s": 3.73,
+    "note": "T1 拉线上任务目录（预期 404）",
+    "out_head": [
+      "[stderr]",
+      "Traceback (most recent call last):",
+      "  File \"G:\\dswork\\duan-light-merge\\hiveteam\\client\\hiveteam.py\", line 790, in <module>",
+      "    raise SystemExit(main())"
+    ]
+  },
+  {
+    "step": "list-offline",
+    "cmd": "list --json --offline --fixture G:\\dswork\\duan-light-merge\\hiveteam\\client\\tests\\fixtures\\tasks.json",
+    "rc": 0,
+    "elapsed_s": 1.24,
+    "t_rel_s": 4.97,
+    "note": "离线夹具目录",
+    "out_head": [
+      "{",
+      "  \"count\": 2,",
+      "  \"tasks\": [",
+      "    {"
+    ]
+  },
+  {
+    "step": "claim-dryrun",
+    "cmd": "claim T-0754 --dry-run",
+    "rc": 0,
+    "elapsed_s": 1.67,
+    "t_rel_s": 6.66,
+    "note": "认领事件（离线构建）",
+    "out_head": [
+      "{",
+      "  \"pubkey\": \"b2cd2fa706ba9ae249c7b6b591c6f890741af097d00be9ef041f136ef4f7a185\",",
+      "  \"created_at\": 1796920168,",
+      "  \"kind\": 9,"
+    ]
+  },
+  {
+    "step": "submit-dryrun",
+    "cmd": "submit T-0754 --dry-run --no-push",
+    "rc": 1,
+    "elapsed_s": 1.76,
+    "t_rel_s": 8.42,
+    "note": "回执（离线构建）",
+    "out_head": [
+      "[stderr]",
+      "Traceback (most recent call last):",
+      "  File \"G:\\dswork\\duan-light-merge\\hiveteam\\client\\hiveteam.py\", line 790, in <module>",
+      "    raise SystemExit(main())"
+    ]
+  }
+]
