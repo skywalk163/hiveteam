@@ -1376,7 +1376,28 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if card is None:
             self._send_error_json(404, "card_not_found", f"没有这张卡：{tid}")
             return
+        self._attach_audit(card)
         self._send_json(card)
+
+    def _attach_audit(self, card):
+        """T-0763：把 `results/<task_ref>/audit.json` 的结论补进卡片证据。
+
+        只补一个 verdict 字段，投影/白名单仍归 T-0755 的 projector。
+        """
+        results_dir = getattr(self.server, "results_dir", None)
+        if not results_dir:
+            return
+        keys = [card.get("task_ref"), card.get("id")]
+        for key in [k for k in keys if k]:
+            path = Path(results_dir) / str(key) / "audit.json"
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            verdict = str(payload.get("verdict") or "")
+            if verdict:
+                card["audit_verdict"] = verdict
+                return
 
     # -- 提案接口（T-0759）：业务在 proposals_api，这里只做路由与限流 ----------
     def _send_route(self, result):
@@ -1665,7 +1686,7 @@ def make_server(dashboard, *, host=DEFAULT_HOST, port=DEFAULT_PORT,
                 allowed_origins=None, stream_interval=DEFAULT_STREAM_INTERVAL,
                 first_wait=0.0, verbose=False, web_dir=None,
                 max_tasks=DEFAULT_MAX_TASKS, tasks_mode=DEFAULT_TASKS_MODE,
-                leaderboard=None, proposals_file="", proposals_repo=""):
+                leaderboard=None, proposals_file="", proposals_repo="", results_dir=""):
     server = ThreadingHTTPServer((host, int(port)), DashboardHandler)
     server.daemon_threads = True
     server.dashboard = dashboard
@@ -1689,6 +1710,7 @@ def make_server(dashboard, *, host=DEFAULT_HOST, port=DEFAULT_PORT,
         server.proposals_module = _proposals_api
         server.proposal_store = _proposals_api.ProposalStore(str(proposals_file))
         server.proposal_limiter = _proposals_api.RateLimiter()
+    server.results_dir = str(results_dir or "")
     return server
 
 
@@ -1793,6 +1815,8 @@ def build_parser(argv=None):
                         help="提案库 JSON（T-0759）；传空串则 /api/proposals 回 503")
     parser.add_argument("--proposals-repo", default="",
                         help="提案闸门读 base 的仓库根（默认本仓）")
+    parser.add_argument("--results-dir", default=os.environ.get("HIVE_RESULTS_DIR", ""),
+                        help="T-0762 的 results/ 目录：卡详情补审计结论（默认关闭）")
     parser.add_argument("-v", "--verbose", action="store_true")
     return parser
 
@@ -1876,6 +1900,7 @@ def main(argv=None) -> int:
         leaderboard=leaderboard,
         proposals_file=args.proposals_file,
         proposals_repo=args.proposals_repo or ROOT_DIR,
+        results_dir=args.results_dir,
     )
     refresher = Refresher(dashboard, interval=args.refresh, log=log)
     refresher.start()

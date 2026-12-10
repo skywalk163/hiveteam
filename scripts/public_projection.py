@@ -162,6 +162,12 @@ def evidence_summary(card: dict) -> dict:
     files = _as_int(diffstat.get("files")) if diffstat else _as_int(card.get("changed_files_count"))
     if files is not None:
         out["files"] = files
+    added = _as_int(diffstat.get("added")) if diffstat else _as_int(card.get("changed_lines_added"))
+    removed = _as_int(diffstat.get("removed")) if diffstat else _as_int(card.get("changed_lines_removed"))
+    if added is not None:
+        out["added"] = added
+    if removed is not None:
+        out["removed"] = removed
     if checks:
         out["verify"] = checks
     if card.get("audit_verdict"):

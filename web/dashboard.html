@@ -1441,6 +1441,43 @@
       ? '<div class="detail-sec"><h4>结果摘要</h4><pre class="detail-summary">' +
         esc(summary) + "</pre></div>" : "";
 
+    // T-0763：证据段（commit / 改动量 / verify 结果码 / 审计结论 / revert 次数）
+    // 只给事实与结论，**不展示日志正文**。
+    var ev = c.evidence_summary && typeof c.evidence_summary === "object" ? c.evidence_summary : null;
+    var evidenceHtml = "";
+    if (ev && (ev.commit || ev.files !== undefined || ev.audit || ev.verify || ev.reverts !== undefined)) {
+      var parts = [];
+      if (ev.commit) parts.push('<div><div class="k">提交</div><div class="v"><code>' + esc(String(ev.commit).slice(0, 12)) + "</code></div></div>");
+      if (ev.files !== undefined) {
+        var delta = "";
+        if (ev.added !== undefined || ev.removed !== undefined) {
+          delta = "（+" + num(ev.added) + " / −" + num(ev.removed) + " 行）";
+        }
+        parts.push('<div><div class="k">改动量</div><div class="v">' + num(ev.files) + " 个文件" + esc(delta) + "</div></div>");
+      }
+      if (ev.audit) {
+        var auditOk = String(ev.audit) === "pass";
+        parts.push('<div><div class="k">审计结论</div><div class="v"><span class="verify-code ' +
+          (auditOk ? "ok" : "bad") + '">' + esc(ev.audit) + "</span></div></div>");
+      }
+      if (ev.reverts !== undefined) {
+        parts.push('<div><div class="k">被撤回</div><div class="v">' + num(ev.reverts) + " 次</div></div>");
+      }
+      var verifyChips = "";
+      if (Array.isArray(ev.verify) && ev.verify.length) {
+        verifyChips = ev.verify.map(function (v) {
+          var code = num(v && v.code);
+          return '<span class="verify-code ' + (code === 0 ? "ok" : "bad") + '">' +
+            esc(String((v && v.cmd) || "verify").slice(0, 40)) + " → " + code + "</span>";
+        }).join(" ");
+      }
+      evidenceHtml = '<div class="detail-sec"><h4>证据</h4><div class="detail-grid">' +
+        parts.join("") + "</div>" +
+        (verifyChips ? '<div style="margin-top:8px">' + verifyChips + "</div>" : "") +
+        '<div class="detail-state" style="padding:8px 12px;margin-top:8px">' +
+        "只列结论，不含日志正文；完整证据见 <code>results/&lt;task_ref&gt;/audit.json</code>。</div></div>";
+    }
+
     // T-0751：市场化字段。全都没有就不渲染这一节（老卡详情字节不变）。
     var hasMarket = c.open === true || c.difficulty || c.domain ||
       c.est_hours !== undefined || c.reward_rep !== undefined;
@@ -1475,6 +1512,7 @@
       "</div>" +
       '<div class="detail-sec"><h4>验收命令（verify）</h4>' + verifyHtml + "</div>" +
       marketHtml +
+      evidenceHtml +
       summaryHtml;
   }
 

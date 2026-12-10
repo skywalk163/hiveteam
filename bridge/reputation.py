@@ -419,3 +419,43 @@ def write_snapshot(book: ReputationBook, out, *, now=None) -> dict:
     out.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
                    encoding="utf-8")
     return payload
+
+
+# --------------------------------------------------------------------------- #
+# 纯函数入口（T-0763）：谁算都必须走这里，公式只有一份
+# --------------------------------------------------------------------------- #
+def details(book: ReputationBook) -> dict:
+    """逐 agent 明细：每条交付的 task/commit/domain/reverted。
+
+    键用 `rep.ref`（npub 或 agent-<sha8>），**不出现内部机器账户名**。
+    这里只放「凭什么算这个分」的事实，不放日志、路径、机器名。
+    """
+    out = {}
+    for _name, agent_rep in sorted(book.agents().items()):
+        rows = []
+        for delivery in agent_rep.deliveries:
+            rows.append({
+                "task": delivery.task,
+                "commit": delivery.commit[:40],
+                "domain": delivery.domain,
+                "reverted": bool(delivery.reverted),
+                "at": delivery.at,
+            })
+        rows.sort(key=lambda r: (r["at"] or 0, r["task"]))
+        out[agent_rep.ref] = {
+            "score": agent_rep.score,
+            "deliveries": agent_rep.landed,
+            "clean": agent_rep.clean,
+            "reverted": agent_rep.reverted,
+            "rows": rows,
+        }
+    return out
+
+
+def recompute(rows, *, now=None) -> tuple:
+    """审计行 → (对外快照, 明细)。`scripts/reputation.py build` 与 `rep_replay` 共用。
+
+    快照部分与 `build` 的落盘内容逐字段一致（同一 `now` 下可断言相等）。
+    """
+    book = ReputationBook().extend(rows or ())
+    return book.to_dict(now=now), details(book)
