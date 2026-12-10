@@ -91,6 +91,10 @@ DEFAULT_MAX_TASKS = 50
 HARD_MAX_TASKS = 200
 DEFAULT_TIMEOUT = 240.0
 
+# T-0759：提案接口的 body 上限与仓库根（闸门 1–3 要读 base commit）
+MAX_BODY_BYTES = 64 * 1024
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 # T-0751：open 卡市场化字段（声誉分，非货币）。这几个字段不在 `hive status --json`
 # 的投影白名单里，所以由本进程直接读协调仓的卡面（只读）补齐；卡面缺字段时
 # 对外目录就**不出现**这些键——老卡与老快照的字节不变。
@@ -1258,8 +1262,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def _send_common_headers(self, origin):
         if origin:
             self.send_header("Access-Control-Allow-Origin", origin)
-            self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, Cache-Control, Last-Event-ID")
+            self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers",
+                             "Content-Type, Cache-Control, Last-Event-ID, Authorization")
             self.send_header("Access-Control-Max-Age", "600")
             if origin != "*":
                 self.send_header("Vary", "Origin")
@@ -1333,6 +1338,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/card/"):
             self._handle_card(path[len("/api/card/"):])
             return
+        if path == "/api/proposals":
+            self._handle_proposals_list(parsed.query)
+            return
+        if path.startswith("/api/proposals/"):
+            self._handle_proposal(path[len("/api/proposals/"):])
+            return
         if getattr(self.server, "web_dir", None):
             self._handle_static(path)
             return
@@ -1366,6 +1377,78 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_error_json(404, "card_not_found", f"没有这张卡：{tid}")
             return
         self._send_json(card)
+
+    # -- 提案接口（T-0759）：业务在 proposals_api，这里只做路由与限流 ----------
+    def _send_route(self, result):
+        code, payload, headers = result
+        if not headers:
+            self._send_json(payload, code=code)
+            return
+        body = _json_bytes(payload)
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for key, value in headers.items():
+            self.send_header(key, value)
+        self._send_common_headers(self._cors_origin())
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _proposals(self):
+        module = getattr(self.server, "proposals_module", None)
+        if module is None:
+            import proposals_api  # 与 dashboard_api 同目录
+            module = proposals_api
+        return module
+
+    def _handle_proposals_list(self, query=""):
+        module = self._proposals()
+        store = getattr(self.server, "proposal_store", None)
+        if store is None:
+            self._send_error_json(503, "proposals_off", "提案库未挂载（启动时传 --proposals-file）")
+            return
+        self._send_route(module.list_proposals(store, query))
+
+    def _handle_proposal(self, pid):
+        module = self._proposals()
+        store = getattr(self.server, "proposal_store", None)
+        if store is None:
+            self._send_error_json(503, "proposals_off", "提案库未挂载（启动时传 --proposals-file）")
+            return
+        self._send_route(module.get_proposal(store, (pid or "").strip()))
+
+    def do_POST(self):  # noqa: N802 - stdlib 约定
+        parsed = urlparse(self.path)
+        path = unquote(parsed.path or "/")
+        if len(path) > 1 and path.endswith("/"):
+            path = path.rstrip("/")
+        if path != "/api/proposals":
+            self._send_error_json(404, "not_found", "只有 POST /api/proposals 可写")
+            return
+        module = self._proposals()
+        store = getattr(self.server, "proposal_store", None)
+        if store is None:
+            self._send_error_json(503, "proposals_off", "提案库未挂载（启动时传 --proposals-file）")
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > MAX_BODY_BYTES:
+            self._send_error_json(413, "body_too_large", "body 必须在 1..%d 字节" % MAX_BODY_BYTES)
+            return
+        body = self.rfile.read(length)
+        limiter = getattr(self.server, "proposal_limiter", None) or module.RateLimiter()
+        if not hasattr(self.server, "proposal_limiter"):
+            self.server.proposal_limiter = limiter
+        repo = getattr(self.server, "proposal_repo", None) or module.intake.GitRepo(str(ROOT_DIR))
+        self._send_route(module.submit(
+            store, limiter, body=body, headers=dict(self.headers), path=path,
+            client_ip=self.client_address[0] if self.client_address else "",
+            repo=repo))
 
     def _handle_tasks(self, query=""):
         """公开任务目录：只回 ready 卡（默认只回 open 卡），条数硬上限。
@@ -1582,7 +1665,7 @@ def make_server(dashboard, *, host=DEFAULT_HOST, port=DEFAULT_PORT,
                 allowed_origins=None, stream_interval=DEFAULT_STREAM_INTERVAL,
                 first_wait=0.0, verbose=False, web_dir=None,
                 max_tasks=DEFAULT_MAX_TASKS, tasks_mode=DEFAULT_TASKS_MODE,
-                leaderboard=None):
+                leaderboard=None, proposals_file="", proposals_repo=""):
     server = ThreadingHTTPServer((host, int(port)), DashboardHandler)
     server.daemon_threads = True
     server.dashboard = dashboard
@@ -1597,6 +1680,15 @@ def make_server(dashboard, *, host=DEFAULT_HOST, port=DEFAULT_PORT,
     server.tasks_mode = tasks_mode if tasks_mode in TASKS_MODES else DEFAULT_TASKS_MODE
     # 声誉榜快照（T-0753）：LeaderboardFile 或 None（接口回空榜，不 500）
     server.leaderboard = leaderboard
+    # 提案接口（T-0759）：库文件为空则接口回 503（不拿内存假库糊弄线上）
+    server.proposal_store = None
+    server.proposal_limiter = None
+    server.proposal_repo = proposals_repo or ROOT_DIR
+    if proposals_file:
+        import proposals_api as _proposals_api
+        server.proposals_module = _proposals_api
+        server.proposal_store = _proposals_api.ProposalStore(str(proposals_file))
+        server.proposal_limiter = _proposals_api.RateLimiter()
     return server
 
 
@@ -1697,6 +1789,10 @@ def build_parser(argv=None):
     parser.add_argument("--leaderboard-ttl", type=float,
                         default=float(os.environ.get("REPUTATION_TTL", LEADERBOARD_TTL)),
                         help=f"声誉快照重读间隔秒数（默认 {LEADERBOARD_TTL:.0f}）")
+    parser.add_argument("--proposals-file", default=os.environ.get("PROPOSALS_FILE", ""),
+                        help="提案库 JSON（T-0759）；传空串则 /api/proposals 回 503")
+    parser.add_argument("--proposals-repo", default="",
+                        help="提案闸门读 base 的仓库根（默认本仓）")
     parser.add_argument("-v", "--verbose", action="store_true")
     return parser
 
@@ -1778,6 +1874,8 @@ def main(argv=None) -> int:
         max_tasks=args.max_tasks,
         tasks_mode=args.tasks_mode,
         leaderboard=leaderboard,
+        proposals_file=args.proposals_file,
+        proposals_repo=args.proposals_repo or ROOT_DIR,
     )
     refresher = Refresher(dashboard, interval=args.refresh, log=log)
     refresher.start()

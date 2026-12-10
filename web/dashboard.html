@@ -418,6 +418,20 @@
   @media (prefers-reduced-motion:reduce){
     *{animation:none!important;transition:none!important}
   }
+  /* 提案队列（T-0759）：四列只读，理由折叠 */
+  .proposal-cols{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+  .proposal-col{background:var(--panel-2,rgba(255,255,255,.03));border:1px solid var(--line,rgba(255,255,255,.08));border-radius:10px;padding:10px}
+  .proposal-col h3{margin:0 0 8px;font-size:13px;letter-spacing:.04em;opacity:.85}
+  .proposal-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+  .proposal-item{border-left:3px solid var(--line,rgba(255,255,255,.16));padding:6px 8px;border-radius:6px;background:rgba(255,255,255,.02)}
+  .proposal-item .pid{font-family:ui-monospace,monospace;font-size:12px;opacity:.7}
+  .proposal-item .ptitle{display:block;font-size:13px;margin:2px 0}
+  .proposal-item details summary{cursor:pointer;font-size:12px;opacity:.8}
+  .proposal-item ul{margin:4px 0 0 14px;padding:0;font-size:12px;line-height:1.5}
+  .proposal-empty{font-size:12px;opacity:.6}
+  @media (max-width:720px){
+    .proposal-cols{grid-template-columns:1fr 1fr}
+  }
 </style>
 </head>
 <body>
@@ -551,6 +565,34 @@
         <span class="tag" id="eventTag">0 条</span>
       </div>
       <div class="ev-list" id="events"></div>
+    </section>
+
+    <!-- 提案队列（T-0759）：只读，没有建卡按钮 —— 建卡是主控动作 -->
+    <section class="panel proposals" aria-label="提案队列">
+      <div class="panel-head">
+        <h2>提案</h2>
+        <span class="hint">闸门裁决后的提案队列；建卡仍由主控执行</span>
+        <div class="spacer"></div>
+        <span class="tag" id="proposalTag">–</span>
+      </div>
+      <div class="proposal-cols">
+        <div class="proposal-col" data-state="screened">
+          <h3>待审</h3>
+          <ul class="proposal-list" id="proposals-screened"><li class="proposal-empty">暂无提案</li></ul>
+        </div>
+        <div class="proposal-col" data-state="needs_info">
+          <h3>需补充</h3>
+          <ul class="proposal-list" id="proposals-needs_info"><li class="proposal-empty">暂无提案</li></ul>
+        </div>
+        <div class="proposal-col" data-state="accepted">
+          <h3>已通过</h3>
+          <ul class="proposal-list" id="proposals-accepted"><li class="proposal-empty">暂无提案</li></ul>
+        </div>
+        <div class="proposal-col" data-state="rejected">
+          <h3>已拒</h3>
+          <ul class="proposal-list" id="proposals-rejected"><li class="proposal-empty">暂无提案</li></ul>
+        </div>
+      </div>
     </section>
   </main>
 
@@ -1761,6 +1803,64 @@
       });
   }
 
+  function loadProposals() {
+    var states = ["screened", "needs_info", "accepted", "rejected"];
+    fetch("/api/proposals?limit=50", {cache: "no-store"})
+      .then(function (resp) {
+        if (!resp.ok) throw new Error("HTTP " + resp.status);
+        return resp.json();
+      })
+      .then(function (payload) {
+        var rows = payload.proposals || [];
+        var tag = $("proposalTag");
+        if (tag) tag.textContent = rows.length + " 条";
+        states.forEach(function (state) {
+          var box = $("proposals-" + state);
+          if (!box) return;
+          box.innerHTML = "";
+          var mine = rows.filter(function (row) { return row.state === state; });
+          if (!mine.length) {
+            var empty = document.createElement("li");
+            empty.className = "proposal-empty";
+            empty.textContent = "暂无提案";
+            box.appendChild(empty);
+            return;
+          }
+          mine.forEach(function (row) {
+            var li = document.createElement("li");
+            li.className = "proposal-item";
+            var pid = document.createElement("span");
+            pid.className = "pid";
+            pid.textContent = row.id + " · " + (row.difficulty || "-");
+            var title = document.createElement("span");
+            title.className = "ptitle";
+            title.textContent = row.title || "（无标题）";
+            li.appendChild(pid);
+            li.appendChild(title);
+            if (row.reasons && row.reasons.length) {
+              var details = document.createElement("details");
+              var summary = document.createElement("summary");
+              summary.textContent = "理由（" + row.reasons.length + "）";
+              details.appendChild(summary);
+              var ul = document.createElement("ul");
+              row.reasons.forEach(function (reason) {
+                var item = document.createElement("li");
+                item.textContent = reason;
+                ul.appendChild(item);
+              });
+              details.appendChild(ul);
+              li.appendChild(details);
+            }
+            box.appendChild(li);
+          });
+        });
+      })
+      .catch(function () {
+        var tag = $("proposalTag");
+        if (tag) tag.textContent = "接口未开启";
+      });
+  }
+
   function boot() {
     bindTooltip();
     bindCardDetail();
@@ -1770,6 +1870,8 @@
     setMode("boot");
     loadBoard();
     setInterval(loadBoard, 60000);
+    loadProposals();
+    setInterval(loadProposals, 60000);
 
     var forceDemo = /(?:^|[?&])demo=1(?:&|$)/.test(location.search);
 
