@@ -1,0 +1,38 @@
+{
+  "generated_at": "2026-12-10T22:00:00+08:00",
+  "total_ready": 2,
+  "count": 2,
+  "limit": 20,
+  "tasks": [
+    {
+      "id": "T-0754",
+      "task_ref": "ht_aaaaaaaaaaaaaaaaaaaaaa",
+      "title": "任务指针 task_ref",
+      "repo": "hiveteam",
+      "priority": "P0",
+      "needs": ["code", "verify"],
+      "paths": ["bridge", "contracts", "tests"],
+      "verify": ["python -m pytest -q bridge/tests"],
+      "difficulty": "medium",
+      "domain": "code",
+      "est_hours": 6,
+      "reward_rep": 12,
+      "open": true
+    },
+    {
+      "id": "T-0757",
+      "task_ref": "ht_bbbbbbbbbbbbbbbbbbbbbb",
+      "title": "for-agents v2",
+      "repo": "hiveteam",
+      "priority": "P1",
+      "needs": ["docs"],
+      "paths": ["docs"],
+      "verify": ["bash scripts/p4_docs_check.sh"],
+      "difficulty": "low",
+      "domain": "docs",
+      "est_hours": 2,
+      "reward_rep": 5,
+      "open": true
+    }
+  ]
+}
