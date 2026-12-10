@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hiveteam.local/contracts/public-card.schema.json",
+  "title": "hiveteam public card projection v1",
+  "description": "对外可见的卡面字段白名单（T-0755）。additionalProperties=false：新增卡面字段默认不公开，必须先改本文件并写理由。列表接口用 PUBLIC_CARD_FIELDS，单卡详情再加 detail 扩展字段。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "title", "state"],
+  "properties": {
+    "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "task_ref": { "type": "string", "pattern": "^ht_[a-z2-7]{22}$" },
+    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "state": { "type": "string", "minLength": 1, "maxLength": 32 },
+    "owner": { "type": "string", "maxLength": 64 },
+    "priority": { "type": "string", "maxLength": 8 },
+    "repo": { "type": "string", "maxLength": 64 },
+    "series": { "type": "string", "maxLength": 64 },
+    "updated_at": { "type": "string", "maxLength": 40 },
+    "finished_at": { "type": "string", "maxLength": 40 },
+    "open": { "type": "boolean" },
+    "difficulty": { "type": "string", "maxLength": 16 },
+    "domain": { "type": "string", "maxLength": 32 },
+    "est_hours": { "type": "number", "minimum": 0, "maximum": 10000 },
+    "reward_rep": { "type": "number", "minimum": 0, "maximum": 1000000 },
+    "complexity": { "type": "string", "maxLength": 16 },
+
+    "paths": {
+      "type": "array", "maxItems": 32,
+      "items": { "type": "string", "pattern": "^[A-Za-z0-9._/-]+$" }
+    },
+    "needs": {
+      "type": "array", "maxItems": 32,
+      "items": { "type": "string", "maxLength": 32 }
+    },
+    "verify": {
+      "type": "array", "maxItems": 32,
+      "items": { "type": "string", "maxLength": 512 }
+    },
+    "depends_on": {
+      "type": "array", "maxItems": 32,
+      "items": { "type": "string", "maxLength": 16 }
+    },
+    "timeout_minutes": { "type": "integer", "minimum": 0, "maximum": 10080 },
+    "created": { "type": "string", "maxLength": 40 },
+    "claim_agent": { "type": "string", "maxLength": 64 },
+    "result_agent": { "type": "string", "maxLength": 64 },
+    "commit": { "type": "string", "maxLength": 64 },
+    "result": { "type": "string", "maxLength": 16 },
+    "result_summary": { "type": "string", "maxLength": 2000 },
+    "detail_truncated": { "type": "boolean" },
+    "evidence_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "commit": { "type": "string", "maxLength": 64 },
+        "files": { "type": "integer", "minimum": 0, "maximum": 100000 },
+        "verify": {
+          "type": "array", "maxItems": 32,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["cmd", "code"],
+            "properties": {
+              "cmd": { "type": "string", "maxLength": 200 },
+              "code": { "type": "integer", "minimum": 0, "maximum": 255 }
+            }
+          }
+        },
+        "audit": { "type": "string", "maxLength": 16 },
+        "reverts": { "type": "integer", "minimum": 0, "maximum": 100000 }
+      }
+    }
+  }
+}

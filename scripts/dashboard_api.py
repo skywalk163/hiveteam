@@ -49,6 +49,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+# T-0755：对外字段只从白名单投影，默认不公开。
+import public_projection  # noqa: E402
+
 __all__ = [
     "STATES",
     "DASHBOARD_STATES",
@@ -593,34 +600,24 @@ class LeaderboardFile:
 # 聚合：hive 卡片 → 看板 JSON（字段与 web/sample-summary.json 对齐）
 # --------------------------------------------------------------------------
 def _card_view(card: dict) -> dict:
-    return {
-        "id": str(card.get("id") or ""),
-        "title": str(card.get("title") or ""),
-        "state": str(card.get("state") or "unknown").strip().lower(),
-        "owner": mask_agent(card.get("owner")),
-        "priority": str(card.get("priority") or ""),
-        "repo": str(card.get("repo") or ""),
-        "series": str(card.get("series") or ""),
-        "updated_at": _activity(card),
-        "finished_at": str(card.get("finished_at") or ""),
-    }
+    """列表卡片：只出白名单字段（T-0755）。"""
+    enriched = dict(card)
+    enriched["updated_at"] = _activity(card)
+    return public_projection.project_card(enriched, mask=mask_agent)
 
 
 def _card_detail(card: dict) -> dict:
-    """单卡详情：原卡面全字段 + 派生字段，前端要的 result/verify 都在里面。
+    """单卡详情：白名单 + 详情扩展字段；未知字段一律丢弃。
 
-    T-0743：这是对外端点 `/api/card/<tid>` 的投影，凡是可能装真实账户名的
-    字段统一走 `mask_agent`，避免从详情页绕过 `/api/summary` 的脱敏。
+    T-0743：凡是可能装真实账户名的字段统一走 `mask_agent`。
+    T-0755：不再 `dict(card)` 全量外发——自由文本 `summary` 换成洗过的
+    `result_summary`，`source_path` / `worktree` / 内部备注都不出。
     """
-    detail = dict(card)
-    detail["state"] = str(card.get("state") or "unknown").strip().lower()
-    detail["updated_at"] = _activity(card)
-    detail.setdefault("series", "")
-    detail.setdefault("owner", "")
-    for field in ("owner", "agent", "claim_agent", "result_agent"):
-        if field in detail:
-            detail[field] = mask_agent(detail[field])
-    return detail
+    enriched = dict(card)
+    enriched["updated_at"] = _activity(card)
+    enriched.setdefault("series", "")
+    enriched["commit"] = str(card.get("commit") or card.get("head") or "")
+    return public_projection.project_card(enriched, detail=True, mask=mask_agent)
 
 
 def _repo_key(sync: dict) -> str:
