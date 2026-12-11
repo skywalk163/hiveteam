@@ -70,9 +70,20 @@ def main(argv=None) -> int:
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
-        ctx = browser.new_context(extra_http_headers={"Accept": "application/nostr+json"})
+        # 注意：Accept: application/nostr+json 绝不能放在 context 级 header。
+        # 上下文级 header 会被 Chromium 透传到 WebSocket 升级握手，
+        # relay 对该 Accept 头的 WSS 连接直接拒绝（1006），造成 browser-ws-auth 假红。
+        # NIP-11 的 Accept 只在 ctx.request.get 那一处单请求指定（见下文 nip11-json）。
+        ctx = browser.new_context()
         page = ctx.new_page()
-        page.on("console", lambda msg: console.append({"type": msg.type, "text": msg.text[:200]}))
+        def on_console(msg):
+            # favicon.ico 是浏览器自动请求，站点 Caddy 未放行 -> 404 会记一条
+            # console error，但这是浏览器噪音，不是看板应用的错误。只忽略这一条。
+            loc = (msg.location or {}).get("url", "") or ""
+            if msg.type == "error" and "favicon.ico" in loc:
+                return
+            console.append({"type": msg.type, "text": msg.text[:200]})
+        page.on("console", on_console)
         page.on("pageerror", lambda exc: page_errors.append(str(exc)[:200]))
 
         resp = page.goto(url, wait_until="domcontentloaded", timeout=30000)
