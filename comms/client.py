@@ -165,6 +165,16 @@ class RelayClient:
                 elif msg[0] == "CLOSED" and len(msg) > 1 and msg[1] == subid:
                     reason = msg[2] if len(msg) > 2 else "closed"
                     raise QueryClosed(str(reason))
+                elif msg[0] == "NOTICE":
+                    # 2026-12-11 实测：本 relay 对未认证/越权订阅回 NOTICE 而不是 CLOSED：
+                    #   ["NOTICE","auth-required: authenticate before subscribing"]
+                    #   ["NOTICE","restricted: p-gated events require #p matching your pubkey"]
+                    # 若不当终止，调用方会一直等到 EOSE 超时（默认 20s），把「明确拒绝」
+                    # 误报成「查询超时」。这里只对「拒绝类」NOTICE 终止，其它广播照旧忽略。
+                    text = " ".join(str(x) for x in msg[1:])
+                    low = text.lower()
+                    if "auth-required" in low or "restricted:" in low:
+                        raise QueryClosed(text)
             raise RelayError("查询等待 EOSE 超时")
         finally:
             try:

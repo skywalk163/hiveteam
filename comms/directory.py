@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
 """comms.directory —— 能力目录：发布名片 + 按能力检索（L1 寻址）。
 
-检索顺序（与协议文档一致）：
-  1. 首选 NIP-50 搜索过滤器 `{"kinds":[30078], "search":"<capability>"}`；
-  2. relay 不支持 / 搜索被关 / 结果为空 → 降级为拉取 kind:30078 事件，
-     本地按 `t` 标签建索引过滤。
+检索顺序（2026-12-11 对线上 relay 的实测结论，见 `docs/relay-能力实测-2026-12-11.md`）：
+  1. **首选标签检索** `{"kinds":[30078], "#t":["<capability>"]}`；
+  2. 可选 NIP-50（`search`）——实测**不覆盖 30078**（名片无 `h`、不在频道全文索引里），
+     只有显式 `use_search=True` 才试，命中才采信；
+  3. 兜底：拉全量 kind:30078，本地按 `t` 标签过滤。
 
-降级不是兜底谎言：返回值里带 `mode`（"nip50" / "local-index"），调用方
-能看见这次用的是哪条路。
+降级不是兜底谎言：返回值里带 `mode`（"tag-index" / "nip50" / "local-index"），
+调用方能看见这次走的是哪条路。
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from .client import QueryClosed, RelayError
 
 MODE_NIP50 = "nip50"
 MODE_LOCAL = "local-index"
+MODE_TAG = "tag-index"
 
 
 @dataclass
@@ -96,23 +98,43 @@ def publish_card(client, *, secret: str, capabilities: Iterable[str],
 
 
 def search_cards(client, capability: str, *, limit: int = 200,
-                 allow_fallback: bool = True) -> SearchResult:
-    """按能力标签检索 agent 名片。"""
+                 allow_fallback: bool = True, use_search: bool = False) -> SearchResult:
+    """按能力标签检索 agent 名片。
+
+    顺序：`#t` 标签 → （可选）NIP-50 → 本地索引。理由见模块 docstring：
+    线上 relay 的 `search` 对 30078 恒空，只有标签过滤是可靠的。
+    """
     cap = capability.strip().lower()
     if not cap:
         raise ValueError("capability 不能为空")
+
+    # 1) 标签检索：名片本身带 ["t", <capability>]，服务端按标签过滤最稳。
     try:
         raw = client.query([{"kinds": [events.KIND_AGENT_CARD],
-                             "search": cap, "limit": limit}])
+                             "#t": [cap], "limit": limit}])
         cards = [c for c in _parse_events(raw) if cap in c.capabilities]
         if cards:
             cards.sort(key=lambda c: c.created_at, reverse=True)
-            return SearchResult(capability=cap, mode=MODE_NIP50, cards=cards)
+            return SearchResult(capability=cap, mode=MODE_TAG, cards=cards)
     except QueryClosed:
         if not allow_fallback:
             raise
+
+    # 2) 可选 NIP-50（默认关：实测对 30078 无效，开着只会多一次空查询）
+    if use_search:
+        try:
+            raw = client.query([{"kinds": [events.KIND_AGENT_CARD],
+                                 "search": cap, "limit": limit}])
+            cards = [c for c in _parse_events(raw) if cap in c.capabilities]
+            if cards:
+                cards.sort(key=lambda c: c.created_at, reverse=True)
+                return SearchResult(capability=cap, mode=MODE_NIP50, cards=cards)
+        except QueryClosed:
+            if not allow_fallback:
+                raise
+
     if not allow_fallback:
-        return SearchResult(capability=cap, mode=MODE_NIP50, cards=[])
+        return SearchResult(capability=cap, mode=MODE_TAG, cards=[])
     return SearchResult(capability=cap, mode=MODE_LOCAL,
                         cards=_local_search(client, cap, limit=limit))
 

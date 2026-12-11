@@ -22,13 +22,15 @@ class FakeRelay:
     """内存 relay：只实现本卡用到的 NIP-01/NIP-33 语义。
 
     - publish：验签后按 (kind, pubkey, d) 覆盖（NIP-33 参数化可替换）；
-    - query：支持 kinds / limit，`search` 用简单子串匹配模拟 NIP-50；
-      构造时 supports_search=False 就抛 CLOSED，触发本地索引降级。
+    - query：支持 kinds / limit / `#t` 标签过滤，`search` 用简单子串匹配模拟 NIP-50；
+      构造时 supports_search=False 就抛 CLOSED；
+      `honor_tags=False` 模拟「relay 不支持 #t 过滤（CLOSED）」，用来测降级。
     """
 
-    def __init__(self, supports_search: bool = True):
+    def __init__(self, supports_search: bool = True, honor_tags: bool = True):
         self.store: dict[tuple[int, str, str], dict] = {}
         self.supports_search = supports_search
+        self.honor_tags = honor_tags
         self.published: list[dict] = []
 
     def publish(self, event: dict) -> None:
@@ -47,6 +49,13 @@ class FakeRelay:
             for evt in self.store.values():
                 if "kinds" in flt and int(evt["kind"]) not in flt["kinds"]:
                     continue
+                if "#t" in flt and not self.honor_tags:
+                    raise QueryClosed("tag filter is not supported by this relay")
+                if "#t" in flt and self.honor_tags:
+                    want = {str(x).lower() for x in flt["#t"]}
+                    have = {str(v).lower() for v in events.tag_values(evt, "t")}
+                    if not (want & have):
+                        continue
                 if "search" in flt:
                     needle = str(flt["search"]).lower()
                     hay = (evt["content"] + " " + json.dumps(evt["tags"])).lower()
@@ -141,19 +150,20 @@ def test_publish_is_idempotent_replace_not_append():
     assert card.created_at == 200
 
 
-def test_search_prefers_nip50():
+def test_search_uses_tag_filter_first():
+    """2026-12-11 实测：线上 relay 的 NIP-50 不覆盖 kind:30078，`#t` 才是可靠路径。"""
     relay = FakeRelay(supports_search=True)
     directory.publish_card(relay, secret=SK, capabilities=["pytest"], created_at=100)
     directory.publish_card(relay, secret="22" * 32, capabilities=["docs"],
                            created_at=110)
     res = directory.search_cards(relay, "pytest")
-    assert res.mode == directory.MODE_NIP50
+    assert res.mode == directory.MODE_TAG
     assert [c.pubkey for c in res.cards] == [PUB]
     assert res.to_public_dict()["count"] == 1
 
 
-def test_search_falls_back_to_local_index_when_search_unsupported():
-    relay = FakeRelay(supports_search=False)
+def test_search_falls_back_to_local_index_when_relay_ignores_tags():
+    relay = FakeRelay(supports_search=False, honor_tags=False)
     directory.publish_card(relay, secret=SK, capabilities=["pytest"], created_at=100)
     directory.publish_card(relay, secret="22" * 32, capabilities=["pytest"],
                            created_at=120)
@@ -161,6 +171,14 @@ def test_search_falls_back_to_local_index_when_search_unsupported():
     assert res.mode == directory.MODE_LOCAL
     assert len(res.cards) == 2
     assert res.cards[0].created_at == 120  # 新的在前
+
+
+def test_search_uses_nip50_only_when_explicitly_asked():
+    relay = FakeRelay(supports_search=True, honor_tags=False)
+    directory.publish_card(relay, secret=SK, capabilities=["pytest"], created_at=100)
+    res = directory.search_cards(relay, "pytest", use_search=True)
+    assert res.mode == directory.MODE_NIP50
+    assert [c.pubkey for c in res.cards] == [PUB]
 
 
 def test_index_ignores_tampered_and_foreign_events():

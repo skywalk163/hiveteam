@@ -341,6 +341,47 @@ def cmd_pubkey(args):
     return 0
 
 
+# --------------------------------------------------------------------------- #
+# 治理门禁（T-0774/T-0771）：加成员/移除成员属于高危操作，需董事会凭证。
+# 策略：**policy 里配了有效席位就强制**；一个都没配则只告警放行，
+# 避免治理未就绪时把真实入会流程锁死（回滚方式：删掉 policy.json 即退回告警放行）。
+# --------------------------------------------------------------------------- #
+def _governance_gate(op, params, receipt_path):
+    import json as _json
+    import sys as _sys
+    from pathlib import Path as _Path
+
+    root = str(_Path(__file__).resolve().parents[1])
+    if root not in _sys.path:
+        _sys.path.insert(0, root)
+    try:
+        from governance.gate import open_gate
+    except Exception as exc:                      # 治理包缺失/损坏 → 告警放行
+        return True, "治理模块不可用（%s），仅告警放行" % exc
+
+    try:
+        gate = open_gate()
+        policy = gate.policy()
+    except Exception as exc:
+        return True, "治理策略读不了（%s），仅告警放行" % exc
+    if not policy.configured_seats():
+        return True, "治理未配置席位：仅告警放行（配好席位后自动转为强制）"
+
+    rec = None
+    if receipt_path:
+        try:
+            rec = _json.loads(_Path(receipt_path).expanduser().read_text(encoding="utf-8"))
+        except OSError as exc:
+            return False, "凭证读不了：%s" % exc
+        except ValueError as exc:
+            return False, "凭证不是合法 JSON：%s" % exc
+    report = gate.check(op, rec)
+    if report.get("ok"):
+        return True, "治理凭证 %s 通过（%s）" % (
+            str(report.get("receipt_id") or "")[:12], ",".join(report.get("signed") or []))
+    return False, "治理门禁拒绝：" + "；".join(report.get("problems") or ["未知原因"])
+
+
 def cmd_publish(args):
     sk = load_key(args)
     evt = sign_event(
@@ -356,6 +397,13 @@ def cmd_publish(args):
     if not ok:
         for p in problems:
             print("FAIL  " + p)
+        return 1
+    op = "member.remove" if args.revoke else "member.add"
+    gate_ok, gate_note = _governance_gate(
+        op, {"channel": args.channel, "pubkey": args.pubkey,
+             "role": args.role, "revoke": bool(args.revoke)}, args.receipt)
+    print(("PASS  " if gate_ok else "FAIL  ") + gate_note)
+    if not gate_ok:
         return 1
     try:
         accepted, reason = _run_publish(args.relay, evt, sk)

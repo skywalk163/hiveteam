@@ -70,6 +70,27 @@ def _stores(args):
     return lander, breaker, audit
 
 
+def _gov_auto_land_block():
+    """董事会全局开关（`governance/auto_land_state.json`）。
+
+    规则（T-0774）：
+      * 文件不存在 → 返回 None，**完全回落到原有 `HIVE_AUTO_LAND` 环境变量行为**；
+      * `enabled=false` → 返回原因，`plan/apply` 一律退回人工；
+      * `enabled=true`  → 返回 None（不覆盖单卡护栏）。
+    回滚：删掉该文件即回到 env 单层开关，无需改代码。
+    """
+    base = os.environ.get("HIVE_GOVERNANCE_DIR") or str(Path(__file__).resolve().parents[1] / "governance")
+    path = Path(base) / "auto_land_state.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if data.get("enabled") is False:
+        return "governance/auto_land_state.json: enabled=false（凭证 %s，by %s）" % (
+            str(data.get("receipt") or "-")[:12], ",".join(data.get("by") or []) or "-")
+    return None
+
+
 def _emit(obj, as_json):
     if as_json:
         print(json.dumps(obj, ensure_ascii=False, indent=2))
@@ -78,6 +99,10 @@ def _emit(obj, as_json):
 
 
 def cmd_plan(args) -> int:
+    blocked = _gov_auto_land_block()
+    if blocked:
+        print("全局 auto-land 已被董事会关闭 -> 退回人工。%s" % blocked)
+        return 1
     lander, _breaker, _audit = _stores(args)
     decision = lander.evaluate(args.task)
     if args.json:
@@ -92,6 +117,10 @@ def cmd_plan(args) -> int:
 
 
 def cmd_apply(args) -> int:
+    blocked = _gov_auto_land_block()
+    if blocked:
+        print("全局 auto-land 已被董事会关闭 -> 不自动合入。%s" % blocked)
+        return 1
     lander, _breaker, audit = _stores(args)
     decision = lander.evaluate(args.task)
     if not decision.allow:

@@ -38,12 +38,20 @@ AUDIT_REL = Path(".hive") / AUDIT_NAME
 # （= 白做一次还倒贴，互刷 revert 只会两败俱伤）。
 SCORE_PER_LAND = 10
 SCORE_PER_REVERT = 15
+# v2：主控侧明确 reject 一次 -5；派单未接（dispatch_miss）每次 -2，最多计 10 次。
+SCORE_PER_REJECT = 5
+SCORE_PER_MISS = 2
+MAX_MISS = 10
+# 担保连坐只降不升，且不得超过本人硬分（正值部分）的 30%。
+GUARANTEE_CAP = 0.3
 
 # 战绩榜时段
 WINDOW_ALL = "all"
 WINDOWS = {"7d": 7 * 86400, "30d": 30 * 86400, "all": None}
 
-RECORD_SCHEMA = "hiveteam.agent-record/v1"
+RECORD_SCHEMA = "hiveteam.agent-record/v2"
+RECORD_SCHEMA_V1 = "hiveteam.agent-record/v1"
+SNAPSHOT_SCHEMA = "hiveteam.reputation/v2"
 RECORD_MAX_DOMAINS = 8
 
 _EPOCH_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
@@ -147,6 +155,16 @@ class AgentReputation:
     agent: str = ""
     pubkey: str = ""
     deliveries: list[Delivery] = field(default_factory=list)
+    # v2：主控侧 reject 次数 / 派单未接次数 / 担保连坐动量（只降，取值由 guarantees 计算）
+    rejected: int = 0
+    dispatch_miss: int = 0
+    guarantee_penalty: float = 0.0
+    rejections: list[dict] = field(default_factory=list)
+
+    def apply_guarantee(self, penalty: float) -> float:
+        """记一笔担保连坐动量（只增不减，实际扣分在 `guarantee_applied` 里封顶）。"""
+        self.guarantee_penalty = round(max(self.guarantee_penalty, 0.0) + max(penalty, 0.0), 2)
+        return self.guarantee_applied
 
     @property
     def landed(self) -> int:
@@ -167,8 +185,24 @@ class AgentReputation:
         return round(self.clean / float(self.landed), 4)
 
     @property
+    def base(self) -> float:
+        """过护栏事实分（不含 miss 与担保连坐）。"""
+        return (self.clean * SCORE_PER_LAND - self.reverted * SCORE_PER_REVERT
+                - self.rejected * SCORE_PER_REJECT)
+
+    @property
+    def miss_penalty(self) -> int:
+        return SCORE_PER_MISS * min(max(self.dispatch_miss, 0), MAX_MISS)
+
+    @property
+    def guarantee_applied(self) -> float:
+        """实际扣掉的担保连坐：不超过 base 正值的 30%，且不把分推到更负。"""
+        cap = GUARANTEE_CAP * max(self.base, 0.0)
+        return round(min(max(self.guarantee_penalty, 0.0), cap), 2)
+
+    @property
     def score(self) -> int:
-        return self.clean * SCORE_PER_LAND - self.reverted * SCORE_PER_REVERT
+        return int(round(self.base - self.miss_penalty - self.guarantee_applied))
 
     @property
     def domains(self) -> list[str]:
@@ -189,6 +223,8 @@ class AgentReputation:
             "deliveries": self.landed,
             "clean": self.clean,
             "reverted": self.reverted,
+            "rejected": self.rejected,
+            "dispatch_miss": self.dispatch_miss,
             "pass_rate": self.pass_rate,
             "domains": self.domains,
             "last_at": max((d.at or 0) for d in self.deliveries) if self.deliveries else None,
@@ -198,11 +234,15 @@ class AgentReputation:
         """写进 NIP-33 名片的 `record` 字段（只放公开、可聚合的数字与标签）。"""
         return {
             "schema": RECORD_SCHEMA,
+            "ref": self.ref,
             "deliveries": self.landed,
             "clean": self.clean,
             "reverted": self.reverted,
+            "rejected": self.rejected,
+            "dispatch_miss": self.dispatch_miss,
             "pass_rate": self.pass_rate,
             "domains": self.domains,
+            "guarantee": self.guarantee_applied,
             "score": self.score,
             "currency": "none",
             "updated_at": int(now if now is not None else time.time()),
@@ -224,16 +264,38 @@ class ReputationBook:
         if not isinstance(row, dict):
             self.skipped += 1
             return False
-        if row.get("type") != "card.landed":
+        rtype = str(row.get("type") or "").strip()
+        agent = str(row.get("agent") or "").strip()
+
+        # v2：派单未接（主控侧派了、agent 没接）——只记次数，不涉及交付。
+        if rtype == "dispatch.miss":
+            if not agent:
+                self.skipped += 1
+                return False
+            self.rows += 1
+            self._agent(agent, _row_pubkey(row)).dispatch_miss += 1
+            return True
+
+        if rtype not in ("card.landed", "card.rejected"):
             self.skipped += 1
             return False
-        agent = str(row.get("agent") or "").strip()
         commit = str(row.get("commit") or "").strip()
         task = str(row.get("task") or "").strip()
-        action = str(row.get("action") or "auto-land").strip()
+        action = str(row.get("action") or ("reject" if rtype == "card.rejected" else "auto-land")).strip()
         if not agent or not commit or len(commit) < 7:
             self.skipped += 1
             return False
+
+        # v2：主控侧明确 reject（没进主干的那次交付）——单独计数，不产生正分。
+        if action in ("reject", "rejected"):
+            self.rows += 1
+            rep = self._agent(agent, _row_pubkey(row))
+            rep.rejected += 1
+            rep.rejections.append({
+                "task": task or "-", "commit": commit,
+                "at": _epoch(row.get("at")), "domain": row_domain(row),
+            })
+            return True
 
         if action == "revert":
             self.rows += 1
@@ -310,7 +372,7 @@ class ReputationBook:
 
     def to_dict(self, *, now=None) -> dict:
         return {
-            "schema": "hiveteam.reputation/v1",
+            "schema": SNAPSHOT_SCHEMA,
             "currency": "none",
             "generated_at": int(now if now is not None else time.time()),
             "rows": self.rows,
@@ -366,8 +428,9 @@ def build_card_event(*, secret: str, capabilities, record: dict,
 
 def _assert_record_public(record: dict) -> None:
     """名片公开性：record 只允许数字/标签，禁止出现任何身份或路径形状。"""
-    allowed = {"schema", "deliveries", "clean", "reverted", "pass_rate",
-               "domains", "score", "currency", "updated_at"}
+    allowed = {"schema", "ref", "deliveries", "clean", "reverted", "rejected",
+               "dispatch_miss", "pass_rate", "domains", "guarantee", "score",
+               "currency", "updated_at"}
     extra = set(record) - allowed
     if extra:
         raise ValueError("record 含未允许字段：" + ",".join(sorted(extra)))
@@ -444,10 +507,16 @@ def details(book: ReputationBook) -> dict:
         rows.sort(key=lambda r: (r["at"] or 0, r["task"]))
         out[agent_rep.ref] = {
             "score": agent_rep.score,
+            "base": agent_rep.base,
             "deliveries": agent_rep.landed,
             "clean": agent_rep.clean,
             "reverted": agent_rep.reverted,
+            "rejected": agent_rep.rejected,
+            "dispatch_miss": agent_rep.dispatch_miss,
+            "guarantee": agent_rep.guarantee_applied,
             "rows": rows,
+            "rejections": list(agent_rep.rejections),
+            "pubkey": agent_rep.pubkey,
         }
     return out
 
