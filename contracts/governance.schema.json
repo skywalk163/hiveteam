@@ -1,0 +1,46 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://hiveteam.quye.com/contracts/governance.schema.json",
+  "title": "hiveteam 治理决策凭证 v1",
+  "description": "链下治理的唯一事实：一条高危操作 = 一条签名凭证。不进 relay，进 git。",
+  "type": "object",
+  "required": ["schema", "op", "params", "params_hash", "prev", "epoch", "seq", "issued_at", "id", "mode", "approvals"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "hiveteam.governance-receipt/v1"},
+    "op": {
+      "type": "string",
+      "enum": ["member.add", "member.remove", "auto_land.global", "relay.config", "policy.change", "seat.recover"]
+    },
+    "params": {"type": "object"},
+    "params_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "prev": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "上一条凭证文件的 sha256；创世为 64 个 0"
+    },
+    "epoch": {"type": "integer", "minimum": 1},
+    "seq": {"type": "integer", "minimum": 1},
+    "issued_at": {"type": "integer", "minimum": 0},
+    "id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "sha256(canonical({schema,op,params,params_hash,prev,epoch,seq,issued_at}))"
+    },
+    "mode": {"enum": ["multisig-detached", "frost"]},
+    "approvals": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["seat", "pubkey", "sig"],
+        "additionalProperties": false,
+        "properties": {
+          "seat": {"type": "string", "minLength": 1},
+          "pubkey": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "sig": {"type": "string", "pattern": "^[0-9a-f]{128}$"}
+        }
+      }
+    }
+  }
+}

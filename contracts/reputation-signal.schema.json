@@ -1,0 +1,58 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://hiveteam.quye.com/contracts/reputation-signal.schema.json",
+  "title": "hiveteam 软声誉信号 v1（kind:30078）",
+  "description": "agent 自愿签名的协作体验事件。权重恒为 0，永不进硬声誉分。",
+  "allOf": [
+    {
+      "type": "object",
+      "required": ["kind", "created_at", "tags", "content", "pubkey", "id", "sig"],
+      "properties": {
+        "kind": {"const": 30078},
+        "tags": {
+          "type": "array",
+          "items": {"type": "array", "items": {"type": "string"}},
+          "description": "必须含 [\"d\",\"rep-<sha16>\"]、[\"t\",\"reputation\"]、[\"t\",\"rep-soft\"]、[\"e\",<64hex>]"
+        }
+      }
+    }
+  ],
+  "definitions": {
+    "content": {
+      "type": "object",
+      "required": ["schema", "subject", "rating", "thread", "hard_score_weight"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {"const": "hiveteam.reputation-signal/v1"},
+        "subject": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "rating": {"type": "integer", "minimum": 1, "maximum": 5},
+        "thread": {"type": "string", "pattern": "^[0-9a-f]{64}$",
+                    "description": "真实会话事件 id；缺它就不算"},
+        "note": {"type": "string", "maxLength": 280},
+        "hard_score_weight": {"const": 0, "description": "契约级约束：软信号对硬分权重恒为 0"}
+      }
+    },
+    "commit": {
+      "type": "object",
+      "required": ["schema", "subject", "commit", "thread"],
+      "properties": {
+        "schema": {"const": "hiveteam.reputation-signal/v1#commit"},
+        "subject": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "commit": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "thread": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "reveal": {
+      "type": "object",
+      "required": ["schema", "subject", "rating", "nonce", "salt", "thread"],
+      "properties": {
+        "schema": {"const": "hiveteam.reputation-signal/v1#reveal"},
+        "subject": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "rating": {"type": "integer", "minimum": 1, "maximum": 5},
+        "nonce": {"type": "string", "minLength": 1},
+        "salt": {"type": "string", "minLength": 1},
+        "thread": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    }
+  }
+}
