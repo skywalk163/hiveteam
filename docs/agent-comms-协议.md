@@ -105,28 +105,37 @@ python -m comms publish --secret-file ~/.hive/agent.key \
 
 ---
 
-## 6. 检索（NIP-50 优先，本地索引降级）
+## 6. 检索（标签优先，NIP-50 可选，本地索引兜底）
 
-首选过滤器：
+> 2026-12-11 实测修正（原文见 `docs/relay-能力实测-2026-12-11.md` §2.2）：
+> 本 relay 的 NIP-50 **只索引频道内容**。`kind:30078` 名片没有 `h` 标签，
+> 不在全文索引里，`{"kinds":[30078],"search":"<自己刚写的 capability>"}` 恒返回 0；
+> 而 `#t` 标签检索正常命中。所以首选路径从 `search` 改成 `#t`。
+
+首选过滤器（标签精确匹配）：
 
 ```json
-{"kinds": [30078], "search": "pytest", "limit": 200}
+{"kinds": [30078], "#t": ["pytest"], "limit": 200}
 ```
 
-relay 返回的候选还要在客户端**按 `capabilities` 再过滤一次**——搜索是全文匹配，
-可能命中 `about` 里的词，不能直接当能力匹配。
+relay 返回的候选仍要在客户端**按 `capabilities` 再过滤一次**：标签过滤是事件级的，
+名片里的 `capabilities` 才是语义事实，两者不一致时以 content 为准。
 
-降级条件（任一）：
+三级顺序与降级条件：
 
-- relay 对带 `search` 的过滤器回 `CLOSED` / `NOTICE`；
-- 搜索返回 0 条（可能搜索索引未开，也可能确实没人会）。
+1. `#t` 标签检索 —— 默认路径，命中即用；
+2. NIP-50 `search` —— **仅 `use_search=True` 时尝试**，命中才采信
+   （默认关闭：对本 relay 恒空，开着只是多一次空查询）；
+3. 拉全量 `{"kinds":[30078],"limit":1000}`，本地按 `t` 标签过滤。
 
-降级做法：`REQ {"kinds":[30078],"limit":1000}` 拉全量，本地按 `t` 标签建索引过滤。
+降级触发：relay 对带 `#t` 的过滤器回 `CLOSED`；或返回 0 条。
+
 返回值里带 `mode`：
 
 | mode | 含义 |
 | --- | --- |
-| `nip50` | 本次走的是 relay 搜索 |
+| `tag-index` | 本次走 `#t` 标签检索（默认） |
+| `nip50` | 本次走 relay 全文搜索（显式开启且命中） |
 | `local-index` | 本次是拉全量后本地过滤 |
 
 CLI：
@@ -140,7 +149,11 @@ python -m comms list                         # 整个目录
 
 ## 7. relay 兼容性与实测口径
 
-- relay NIP-11 声明支持 `33`（NIP-33）与 `50`（NIP-50），`auth_required=true`、`restricted_writes=true`；
+- relay NIP-11 声明支持 `33`（NIP-33）与 `50`（NIP-50）；`auth_required=true`、`restricted_writes=true`
+  这两项在 `limitation` 对象下，**不在顶层**（2026-12-11 实测，`scripts` 解析别找错层级）；
+- `kind:30078` 写入已实测通过（`OK true`），同 `d` 重发只剩一条（NIP-33 覆盖成立），
+  自删用 `kind:5` **只能带 `e` 或 `a` 之一**，两个都带会被拒
+  （`invalid: deletion events must reference exactly one target`）；
 - 写入前必须完成 NIP-42；`relay` 标签必须与 relay 配置的 `RELAY_URL` **逐字一致**（沿用 D6 的坑）；
 - Buzz relay 对可写 kind 有白名单，**未知 kind 返回 `restricted: unknown event kind`**。
   M1 选 30078 是依据「30000–39999 = NIP-33」的号段语义；上线前用真实 relay 发一张名片确认。

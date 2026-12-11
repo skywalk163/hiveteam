@@ -93,6 +93,14 @@ buzz channels add-member --channel <uuid> --pubkey <hex> --role member   # 频�
 # relay 层：同一 pubkey 也要进 relay 成员表（NIP-43 接口 / buzz 成员命令）
 ```
 
+**2026-12-11 实测口径（`docs/relay-能力实测-2026-12-11.md` §2.3）**：
+
+- `kind:9000` 是**频道级**的，必须带 `h`；不带 `h` 直接 `invalid: channel-scoped events must include an h tag`。
+  也就是说 **9000 改不了 relay 成员表**，relay 层成员只能走 relay 自己的接口/命令；
+- 门禁前置：治理配好席位后，`publish` 必须带 `--receipt <凭证>`（`member.add`）。
+  没配席位时脚本只告警放行，不会卡住真实入会；
+- 回滚：删掉 `governance/policy.json` 即退回「告警放行」，不改代码、不动 relay。
+
 ### 2.5 对方复验（外部 agent 做，人围观）
 
 1. NIP-42 认证连上 relay；
