@@ -364,3 +364,70 @@ def test_javascript_syntax_with_node(script: str):
             capture_output=True, text=True, timeout=60,
         )
         assert proc.returncode == 0, proc.stderr
+
+
+# ------------------------------------------------- 新鲜度口径（T-0783）
+
+def _js_function(script: str, name: str) -> str:
+    """按花括号配对截出一个 function 定义，供 node 单独跑。"""
+    m = re.search(r"function\s+" + re.escape(name) + r"\s*\([^)]*\)\s*\{", script)
+    assert m, f"页面脚本里找不到函数 {name}"
+    depth = 0
+    for idx in range(m.end() - 1, len(script)):
+        ch = script[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return script[m.start():idx + 1]
+    raise AssertionError(f"函数 {name} 的花括号不配对")
+
+
+def test_freshness_thresholds_not_hardcoded(script: str):
+    """阈值不许写死 600/1800，必须跟采集周期走。"""
+    assert not re.search(r"DATA_(WARN|CRITICAL)_S\s*=", script), "还留着写死的阈值常量"
+    for token in ("poll_interval_s", "DEFAULT_POLL_S", "2 * poll", "6 * poll"):
+        assert token in script, f"缺少 {token}"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="本机没有 node，跳过 JS 行为检查")
+def test_data_freshness_follows_poll_interval(script: str):
+    """等级由「年龄 ÷ 采集周期」决定：warn=2×poll、critical=6×poll。"""
+    fns = "\n".join(
+        _js_function(script, n)
+        for n in ("parseTime", "pollIntervalS", "freshnessThresholds", "dataFreshness")
+    )
+    consts = "".join(re.findall(r"var\s+(?:DEFAULT_POLL_S|MIN_POLL_S)\s*=\s*[^;]+;", script))
+    assert "DEFAULT_POLL_S" in consts and "MIN_POLL_S" in consts, "缺周期常量定义"
+    cases = [
+        ({"data_age_s": 7569, "poll_interval_s": 7200}, "ok"),        # 2.1h，一个周期内
+        ({"data_age_s": 7569}, "ok"),                                  # 缺字段回落 2h 周期
+        ({"data_age_s": 7569, "poll_interval_s": 3600}, "warn"),       # 1h 周期下才算滞后
+        ({"data_age_s": 50000, "poll_interval_s": 7200}, "critical"),
+        ({"data_age_s": 100, "poll_interval_s": 7200}, "ok"),
+        ({"data_age_s": 30, "poll_interval_s": 5}, "ok"),              # 非法周期→回落，不崩
+        ({"data_age_s": None, "data_level": "critical", "data_generated_at": ""}, "critical"),
+        ({"data_age_s": None, "data_level": "bogus"}, "unknown"),
+    ]
+    harness = (
+        consts + "\n" + fns
+        + "\nvar cases = " + json.dumps([c[0] for c in cases]) + ";\n"
+        + "console.log(JSON.stringify(cases.map(function (m) { return dataFreshness(m); })));\n"
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "fresh.js"
+        path.write_text(harness, encoding="utf-8")
+        proc = subprocess.run(["node", str(path)], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    got = [row["level"] for row in json.loads(proc.stdout)]
+    assert got == [c[1] for c in cases], f"等级序列不符：{got}"
+
+
+def test_footer_text_separates_file_mtime_from_api_down(script: str):
+    """file-mtime 只说明「上游没写」，不能写成「数据不可信」。"""
+    fn = _js_function(script, "renderFooter")
+    assert "file-mtime" in fn, "页脚没区分 file-mtime 来源"
+    assert "上游状态文件" in fn
+    assert "数据不可信" in fn, "对 unknown / 非 file-mtime 仍应保留这句"
+

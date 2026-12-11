@@ -701,26 +701,59 @@
   }
 
   // T-0738：数据时刻来自后端 meta.data_generated_at，绝不拿刷新时刻冒充。
-  // 后端给的 data_level/data_age_s 优先；缺失时用前端阈值兜底（与后端默认一致）。
-  var DATA_WARN_S = 600;
-  var DATA_CRITICAL_S = 1800;
+  // T-0783：新鲜度阈值跟采集周期走，不再写死 600/1800——那套阈值比数据源的真实
+  //   刷新周期（约 2 小时）还短，导致「数据是活的」也永远显示「严重滞后」。
+  //   约定：meta.poll_interval_s = 采集周期（秒），warn = 2×poll、critical = 6×poll；
+  //        缺失或不合法时回落 DEFAULT_POLL_S（2 小时，即 4h / 12h）。
+  //   后端 meta.data_level 仍保留，但只在 age 完全算不出来时兜底：线上后端的
+  //   阈值来自 --data-warn-seconds/--data-critical-seconds，与采集周期无关。
+  var DEFAULT_POLL_S = 7200;
+  var MIN_POLL_S = 60;
+
+  function pollIntervalS(meta) {
+    meta = meta || {};
+    var n = Number(meta.poll_interval_s);
+    if (!isFinite(n) || n < MIN_POLL_S) return DEFAULT_POLL_S;
+    return n;
+  }
+
+  function freshnessThresholds(meta) {
+    var poll = pollIntervalS(meta);
+    return { poll_s: poll, warn_s: 2 * poll, critical_s: 6 * poll };
+  }
 
   function dataFreshness(meta) {
     meta = meta || {};
-    var level = String(meta.data_level || "");
+    var th = freshnessThresholds(meta);
     var age = meta.data_age_s;
     if (typeof age !== "number" || !isFinite(age)) {
       age = null;
       var dt = parseTime(meta.data_generated_at);
       if (dt) age = Math.max(0, Math.floor((Date.now() - dt) / 1000));
     }
-    if (["ok", "warn", "critical", "unknown"].indexOf(level) < 0) {
-      if (age === null) level = "unknown";
-      else if (age > DATA_CRITICAL_S) level = "critical";
-      else if (age > DATA_WARN_S) level = "warn";
-      else level = "ok";
+    var level;
+    if (age === null) {
+      level = String(meta.data_level || "unknown");
+      if (["ok", "warn", "critical", "unknown"].indexOf(level) < 0) level = "unknown";
+    } else if (age > th.critical_s) {
+      level = "critical";
+    } else if (age > th.warn_s) {
+      level = "warn";
+    } else {
+      level = "ok";
     }
-    return { level: level, age_s: age };
+    return {
+      level: level, age_s: age,
+      poll_s: th.poll_s, warn_s: th.warn_s, critical_s: th.critical_s
+    };
+  }
+
+  function durText(sec) {
+    if (typeof sec !== "number" || !isFinite(sec) || sec < 0) return "未知";
+    if (sec < 60) return Math.round(sec) + " 秒";
+    if (sec < 3600) return Math.round(sec / 60) + " 分钟";
+    if (sec < 86400) return Math.round(sec / 3600) + " 小时";
+    return Math.round(sec / 86400) + " 天";
   }
 
   function ageText(age) {
@@ -1263,23 +1296,35 @@
 
   function renderFooter(d) {
     // T-0738：页脚时钟显示"数据时刻"，不再显示刷新时刻。
+    // T-0783：文案要区分「上游状态文件多久没写」与「看板/API 挂了」，
+    //   后者才配「数据不可信」；前者只说明采样慢，别吓人。
     var meta = d.meta || {};
     var dataTime = parseTime(meta.data_generated_at);
     var fresh = dataFreshness(meta);
     var warn = fresh.level === "warn";
     var bad = fresh.level === "critical" || fresh.level === "unknown";
+    var src = String(meta.data_time_source || "");
     var label = fresh.level === "unknown" ? "数据时刻未知（无法判定新鲜度）"
       : (dataTime ? "数据截至 " + relativeTime(dataTime) + "（" + clockText(dataTime) + "）" : "数据时刻未知");
     if (fresh.age_s !== null) label += " · 距今 " + ageText(fresh.age_s).replace(/^数据\s*/, "");
-    if (warn) label += " · 数据已滞后 10 分钟";
-    if (bad) label += " · 数据不可信，请勿据此判断现场";
+    if (warn) label += " · 超过 " + durText(fresh.warn_s) + "（2×采集周期 " + durText(fresh.poll_s) + "）未更新";
+    if (fresh.level === "critical") {
+      label += src === "file-mtime"
+        ? " · 上游状态文件已 " + durText(fresh.age_s) + " 未写入，看板照旧展示最后一次快照"
+        : " · 数据不可信，请勿据此判断现场";
+    } else if (fresh.level === "unknown") {
+      label += " · 数据不可信，请勿据此判断现场";
+    }
     $("footGenerated").textContent = label;
     $("footGenerated").className = fresh.level === "warn" ? "data-warn"
       : fresh.level === "critical" ? "data-critical" : "";
 
     var pill = $("dataPill");
     pill.className = "pill data-" + fresh.level;
-    pill.title = "数据本身的时间；data_time_source=" + esc(String(meta.data_time_source || "unknown"));
+    pill.title = "数据本身的时间；data_time_source=" + esc(String(meta.data_time_source || "unknown"))
+      + "；poll_interval_s=" + fresh.poll_s
+      + "；warn=" + fresh.warn_s + "s；critical=" + fresh.critical_s + "s"
+      + "；后端 data_level=" + esc(String(meta.data_level || "—"));
     $("dataText").textContent = ageText(fresh.age_s)
       + (fresh.level === "warn" ? " · 滞后" : "")
       + (fresh.level === "critical" ? " · 严重滞后" : "")
