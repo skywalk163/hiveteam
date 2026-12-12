@@ -1,0 +1,107 @@
+{
+  "generated_at": "2026-12-12T16:05:15.407Z",
+  "states": [
+    "normal",
+    "stale",
+    "cold503",
+    "empty",
+    "offline"
+  ],
+  "viewports": [
+    "1440x900",
+    "768x1024",
+    "390x844"
+  ],
+  "shots": [
+    {
+      "state": "normal",
+      "viewport": "1440x900",
+      "file": "baseline/normal-1440x900.jpg",
+      "bytes": 192533
+    },
+    {
+      "state": "stale",
+      "viewport": "1440x900",
+      "file": "baseline/stale-1440x900.jpg",
+      "bytes": 195147
+    },
+    {
+      "state": "cold503",
+      "viewport": "1440x900",
+      "file": "baseline/cold503-1440x900.jpg",
+      "bytes": 69007
+    },
+    {
+      "state": "empty",
+      "viewport": "1440x900",
+      "file": "baseline/empty-1440x900.jpg",
+      "bytes": 198033
+    },
+    {
+      "state": "offline",
+      "viewport": "1440x900",
+      "file": "baseline/offline-1440x900.jpg",
+      "bytes": 195903
+    },
+    {
+      "state": "normal",
+      "viewport": "768x1024",
+      "file": "baseline/normal-768x1024.jpg",
+      "bytes": 181129
+    },
+    {
+      "state": "stale",
+      "viewport": "768x1024",
+      "file": "baseline/stale-768x1024.jpg",
+      "bytes": 183821
+    },
+    {
+      "state": "cold503",
+      "viewport": "768x1024",
+      "file": "baseline/cold503-768x1024.jpg",
+      "bytes": 65701
+    },
+    {
+      "state": "empty",
+      "viewport": "768x1024",
+      "file": "baseline/empty-768x1024.jpg",
+      "bytes": 187774
+    },
+    {
+      "state": "offline",
+      "viewport": "768x1024",
+      "file": "baseline/offline-768x1024.jpg",
+      "bytes": 185493
+    },
+    {
+      "state": "normal",
+      "viewport": "390x844",
+      "file": "baseline/normal-390x844.jpg",
+      "bytes": 157725
+    },
+    {
+      "state": "stale",
+      "viewport": "390x844",
+      "file": "baseline/stale-390x844.jpg",
+      "bytes": 161093
+    },
+    {
+      "state": "cold503",
+      "viewport": "390x844",
+      "file": "baseline/cold503-390x844.jpg",
+      "bytes": 61499
+    },
+    {
+      "state": "empty",
+      "viewport": "390x844",
+      "file": "baseline/empty-390x844.jpg",
+      "bytes": 164174
+    },
+    {
+      "state": "offline",
+      "viewport": "390x844",
+      "file": "baseline/offline-390x844.jpg",
+      "bytes": 161921
+    }
+  ]
+}

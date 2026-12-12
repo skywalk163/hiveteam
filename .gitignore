@@ -7,3 +7,4 @@ web/build-info.json
 
 # T-0809 开发期令牌：注册表/会话/审计都是本机运行态，不进仓库
 tokens/
+tests/visual/actual/

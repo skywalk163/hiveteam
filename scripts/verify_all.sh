@@ -1,5 +1,5 @@
 #!/bin/sh
-# T-0806 全链路统一验证入口：一条离线命令跑完「契约 → bridge 投影 → 看板 API → HTML」。
+# 全链路统一验证入口：一条离线命令跑完「契约 → bridge 投影 → 看板 API → HTML → 看板可用性自检」。
 #
 # 设计口径：
 #   * POSIX sh，不依赖 bash；只用仓里已有的 python3 与标准库；
@@ -25,8 +25,8 @@ usage() {
     cat <<'USAGE'
 用法：sh scripts/verify_all.sh [--offline|--live] [--report <path>]
 
-  --offline   默认。契约 / bridge 投影 / 看板 API / HTML 四段，全离线。
-  --live      在离线四段之后追加 scripts/d14_e2e.sh（真 relay + buzz 签名）；
+  --offline   默认。契约 / bridge 投影 / 看板 API / HTML / 看板可用性自检 五段，全离线。
+  --live      在离线五段之后追加 scripts/d14_e2e.sh（真 relay + buzz 签名）；
               找不到 buzz 二进制时记 SKIP，不算 PASS。
   --report    把逐段结果写成 JSON（没有这个参数就只打印到终端）。
 
@@ -157,13 +157,18 @@ run_stage 3 "看板 API（聚合 / 缓存 / HTTP / 版本戳 / 运维指标）" 
 run_stage 4 "看板 HTML 结构与降级" \
     "$PYTHON" -m pytest -q tests/test_dashboard_html.py
 
-# 5（仅 --live）真签名 smoke：缺 buzz 只能 SKIP
+# 5 看板可用性：只跑无浏览器自检（选择器 / 配置 / 基线清单），不依赖 Playwright
+# 完整截图回归是 bash scripts/visual_check.sh（本段只跑 --selftest，保证 CI 不加浏览器依赖）
+run_stage 5 "看板可用性自检（视觉回归选择器 + 基线清单）" \
+    env PYTHON="$PYTHON" bash scripts/visual_check.sh --selftest
+
+# 6（仅 --live）真签名 smoke：缺 buzz 只能 SKIP
 if [ "$MODE" = "live" ]; then
     BUZZ_BIN=${BUZZ_BIN:-$(command -v buzz 2>/dev/null || true)}
     if [ -z "${BUZZ_BIN:-}" ] || [ ! -x "${BUZZ_BIN:-/nonexistent}" ]; then
-        skip_stage 5 "live smoke（d14_e2e.sh）" "找不到 buzz 二进制（BUZZ_BIN 未设置或不可执行）"
+        skip_stage 6 "live smoke（d14_e2e.sh）" "找不到 buzz 二进制（BUZZ_BIN 未设置或不可执行）"
     else
-        BUZZ_BIN="$BUZZ_BIN" run_stage 5 "live smoke（d14_e2e.sh，真签名）" \
+        BUZZ_BIN="$BUZZ_BIN" run_stage 6 "live smoke（d14_e2e.sh，真签名）" \
             env BUZZ_BIN="$BUZZ_BIN" sh scripts/d14_e2e.sh
     fi
 fi
