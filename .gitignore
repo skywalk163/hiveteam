@@ -4,3 +4,6 @@ __pycache__/
 
 # T-0807 构建戳产物（部署时由 scripts/stamp_build.py 生成）
 web/build-info.json
+
+# T-0809 开发期令牌：注册表/会话/审计都是本机运行态，不进仓库
+tokens/
