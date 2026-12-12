@@ -150,8 +150,8 @@ run_stage 2 "bridge 投影（全链路 e2e + bridge 单测）" \
     "$PYTHON" -m pytest -q tests/test_pipeline_e2e.py bridge/tests
 
 # 3 看板 API：聚合口径 + 缓存 + HTTP 契约 + 只读铁律
-run_stage 3 "看板 API（聚合 / 缓存 / HTTP / 版本戳）" \
-    "$PYTHON" -m pytest -q tests/test_dashboard_api.py tests/test_release_verify.py
+run_stage 3 "看板 API（聚合 / 缓存 / HTTP / 版本戳 / 运维指标）" \
+    "$PYTHON" -m pytest -q tests/test_dashboard_api.py tests/test_release_verify.py tests/test_dashboard_metrics.py
 
 # 4 HTML：单文件页面结构 / 五列 / KPI / 详情浮层
 run_stage 4 "看板 HTML 结构与降级" \

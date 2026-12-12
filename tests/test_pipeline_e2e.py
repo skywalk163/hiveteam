@@ -218,6 +218,8 @@ def bridge_env(tmp_path, monkeypatch):
     hive_dir = tmp_path / "hive"
     write_card(hive_dir)
     cfg = make_config(tmp_path, hive_dir)
+    # 别把 metrics.json 写到真实家目录（T-0808 起 bridge 每轮都会写）
+    monkeypatch.setenv("BRIDGE_METRICS_FILE", str(tmp_path / "bridge" / "metrics.json"))
 
     def ensure_channel(cfg, ledger, tid, signers):
         ledger.set_channel(tid, CHANNEL)
@@ -394,6 +396,7 @@ def test_schema_invalid_card_is_counted_and_not_published(relay, tmp_path, monke
     hive_dir = tmp_path / "hive"
     write_card(hive_dir, state="ready", priority="P9")
     cfg = make_config(tmp_path, hive_dir)
+    monkeypatch.setenv("BRIDGE_METRICS_FILE", str(tmp_path / "bridge" / "metrics.json"))
 
     monkeypatch.setattr(bridge, "ensure_channel",
                         lambda cfg, ledger, tid, signers: CHANNEL)
