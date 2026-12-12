@@ -173,6 +173,38 @@ def mask_agent(value) -> str:
         _anon_taken.add(candidate)
         return candidate
 
+# T-0807 部署一致性闸门：接口版本 + 构建信息的唯一读法
+API_VERSION = "1"
+UNKNOWN = "unknown"
+
+
+def build_info(root=None, environ=None) -> dict:
+    """读构建信息：`web/build-info.json`，环境变量可覆盖；取不到就是 unknown。
+
+    不伪造 commit、不把 build_time 回落成当前时间——「不知道」必须显示成 unknown，
+    否则发布校验会把旧版当新版放过去。
+    """
+    info = {"commit": UNKNOWN, "contract_version": UNKNOWN,
+            "build_time": UNKNOWN, "api_version": API_VERSION}
+    base = Path(root) if root is not None else Path(__file__).resolve().parents[1]
+    try:
+        raw = json.loads((base / "web" / "build-info.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = {}
+    if isinstance(raw, dict):
+        for key in ("commit", "contract_version", "build_time"):
+            value = str(raw.get(key) or "").strip()
+            if value:
+                info[key] = value
+    env = os.environ if environ is None else environ
+    for key, name in (("commit", "HIVETEAM_BUILD_COMMIT"),
+                      ("contract_version", "HIVETEAM_CONTRACT_VERSION"),
+                      ("build_time", "HIVETEAM_BUILD_TIME")):
+        value = str(env.get(name) or "").strip()
+        if value:
+            info[key] = value
+    return info
+
 
 # --------------------------------------------------------------------------
 # 时间工具：hive 输出的时间戳是带 +08:00 的 ISO 串
@@ -1307,7 +1339,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path in ("/api", ""):
             self._send_json({"service": "hive-dashboard", "endpoints": [
                 "/api/summary", "/api/tasks.json", "/api/stream",
-                "/api/card/<tid>", "/api/leaderboard.json", "/api/healthz"]})
+                "/api/card/<tid>", "/api/leaderboard.json", "/api/proposals",
+                "/api/healthz", "/api/version"]})
             return
         if path == "/api/healthz":
             snap = self.server.dashboard.cached()
@@ -1322,6 +1355,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                          critical_s=snap.data_critical_s)["data_level"] if snap else "unknown",
                 "last_error": self.server.dashboard.last_error(),
             })
+            return
+        if path == "/api/version":
+            info = build_info(getattr(self.server, "repo_root", None))
+            info["api_version"] = API_VERSION
+            self._send_json(info)
             return
         if path == "/api/summary":
             self._handle_summary()
@@ -1350,7 +1388,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._send_error_json(404, "not_found", f"没有这个接口：{path}",
                               endpoints=["/api/summary", "/api/tasks.json",
                                          "/api/stream", "/api/card/<tid>",
-                                         "/api/leaderboard.json", "/api/healthz"])
+                                         "/api/leaderboard.json", "/api/proposals",
+                                         "/api/healthz", "/api/version"])
 
     # -- 具体接口 ---------------------------------------------------------
     def _handle_summary(self):
@@ -1686,7 +1725,8 @@ def make_server(dashboard, *, host=DEFAULT_HOST, port=DEFAULT_PORT,
                 allowed_origins=None, stream_interval=DEFAULT_STREAM_INTERVAL,
                 first_wait=0.0, verbose=False, web_dir=None,
                 max_tasks=DEFAULT_MAX_TASKS, tasks_mode=DEFAULT_TASKS_MODE,
-                leaderboard=None, proposals_file="", proposals_repo="", results_dir=""):
+                leaderboard=None, proposals_file="", proposals_repo="", results_dir="",
+                repo_root=None):
     server = ThreadingHTTPServer((host, int(port)), DashboardHandler)
     server.daemon_threads = True
     server.dashboard = dashboard
@@ -1711,6 +1751,7 @@ def make_server(dashboard, *, host=DEFAULT_HOST, port=DEFAULT_PORT,
         server.proposal_store = _proposals_api.ProposalStore(str(proposals_file))
         server.proposal_limiter = _proposals_api.RateLimiter()
     server.results_dir = str(results_dir or "")
+    server.repo_root = Path(repo_root).resolve() if repo_root else None
     return server
 
 

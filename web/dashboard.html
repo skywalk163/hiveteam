@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- T-0807 构建戳：由 scripts/stamp_build.py 注入，页面本身仍单文件可离线；缺省 unknown 不伪造 -->
+<meta name="hiveteam-build" content="unknown/unknown">
 <title>蜂巢任务看板 · 系统在干什么</title>
 <style>
   :root{
@@ -598,6 +600,7 @@
 
   <footer>
     <span id="footSource">数据来源：<code>/api/summary</code></span>
+    <span id="footBuild" title="构建信息：commit / 契约版本">构建 unknown · 契约 unknown</span>
     <span id="footGenerated">–</span>
     <span class="spacer"></span>
     <span>只读看板 · 不写入任何任务</span>
@@ -623,6 +626,19 @@
 <script>
 (function () {
   "use strict";
+
+  function renderBuildStamp() {
+    var meta = document.querySelector('meta[name="hiveteam-build"]');
+    var raw = (meta && meta.getAttribute("content")) || "unknown/unknown";
+    var parts = String(raw).split("/");
+    var commit = parts[0] || "unknown";
+    var contract = parts[1] || "unknown";
+    var el = document.getElementById("footBuild");
+    if (!el) return;
+    var shortSha = commit === "unknown" ? "unknown" : commit.slice(0, 7);
+    el.textContent = "构建 " + shortSha + " · 契约 " + contract;
+    el.setAttribute("data-build", raw);
+  }
 
   var API = {
     summary: "/api/summary",
@@ -1945,6 +1961,7 @@
   }
 
   function boot() {
+    renderBuildStamp();
     bindTooltip();
     bindCardDetail();
     tickClock();

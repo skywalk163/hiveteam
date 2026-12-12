@@ -1,3 +1,6 @@
 
 __pycache__/
 *.pyc
+
+# T-0807 构建戳产物（部署时由 scripts/stamp_build.py 生成）
+web/build-info.json
