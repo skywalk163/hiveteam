@@ -100,7 +100,7 @@ for _c in python3 python; do
     if command -v "$_c" >/dev/null 2>&1 && "$_c" -c 'import sys' >/dev/null 2>&1; then PY=$_c; break; fi
 done
 if [ -n "$PY" ]; then
-    row PASS block "JSON 取值器" "$PY（精确取值）"
+    row PASS block "JSON 取值器" "${PY}（精确取值）"
 else
     row WARN block "JSON 取值器" "没有可用的 python，退化成 grep 取值（更粗，但能判真假）"
 fi
@@ -178,7 +178,7 @@ DASH_T=$TT
 if [ "$CODE" = 200 ]; then
     row PASS block "看板页 HTTP 200" "耗时 ${TT}s，${SIZE} 字节"
 else
-    row FAIL block "看板页 HTTP 200" "实际 $CODE（耗时 ${TT}s）"
+    row FAIL block "看板页 HTTP 200" "实际 ${CODE}（耗时 ${TT}s）"
 fi
 
 need 'id="kpiToday"'           "$WORK/dash.html" "关键区块：今日完成 KPI"
@@ -215,7 +215,7 @@ SUM_T=$TT
 if [ "$CODE" = 200 ]; then
     row PASS block "summary HTTP 200" "耗时 ${TT}s，${SIZE} 字节"
 else
-    row FAIL block "summary HTTP 200" "实际 $CODE（耗时 ${TT}s；冷启动可能还在 warming）"
+    row FAIL block "summary HTTP 200" "实际 ${CODE}（耗时 ${TT}s；冷启动可能还在 warming）"
 fi
 
 TOTAL=$(num "$WORK/summary.json" counts.total)
@@ -226,7 +226,7 @@ EVENTS=$(num "$WORK/summary.json" events.len)
 GEN=$(grep -o '"generated_at":"[^"]*"' "$WORK/summary.json" 2>/dev/null | head -n 1 | sed 's/.*:"//; s/"$//')
 
 if [ -n "${TOTAL:-}" ] && [ "$TOTAL" -gt 0 ] 2>/dev/null; then
-    row PASS block "卡片数 > 0" "counts.total=$TOTAL，明细 cards=$CARDS"
+    row PASS block "卡片数 > 0" "counts.total=${TOTAL}，明细 cards=$CARDS"
 else
     row FAIL block "卡片数 > 0" "取到 counts.total=${TOTAL:-空}"
 fi
@@ -287,7 +287,7 @@ EOF
     if [ "$CODE" = 200 ] && grep -q -- "\"$TID\"" "$WORK/card.json" 2>/dev/null; then
         row PASS block "单卡详情可查" "$TID → 200，${SIZE} 字节，耗时 ${TT}s"
     else
-        row FAIL block "单卡详情可查" "$TID → $CODE（耗时 ${TT}s）"
+        row FAIL block "单卡详情可查" "$TID → ${CODE}（耗时 ${TT}s）"
     fi
     CARD_T=${CARD_T:-0}
 fi
@@ -369,7 +369,7 @@ else
         if [ "$DRC" = 0 ]; then
             row PASS block "闭环真实跑通" "退出码 0，用时 ${DE}s（目标 <300s）"
         else
-            row FAIL block "闭环真实跑通" "退出码 $DRC，用时 ${DE}s"
+            row FAIL block "闭环真实跑通" "退出码 ${DRC}，用时 ${DE}s"
         fi
         if [ "$DE" -le 300 ]; then
             row PASS block "闭环 < 5 分钟" "${DE}s"
@@ -386,7 +386,7 @@ else
         if [ "$DRC" = 0 ] && grep -q '结论：达标' "$WORK/demo.log" 2>/dev/null; then
             row PASS block "演示脚本 dry-run 走通 6 步" "退出码 0，用时 ${DE}s"
         else
-            row FAIL block "演示脚本 dry-run 走通 6 步" "退出码 $DRC（看 docs/p3-演示剧本.md 的排错段）"
+            row FAIL block "演示脚本 dry-run 走通 6 步" "退出码 ${DRC}（看 docs/p3-演示剧本.md 的排错段）"
         fi
         DEMO_SECS=$DE
         printf '[信息] 本次为 dry-run；真实闭环用 `bash scripts/p3_accept.sh --real-demo`，\n'
