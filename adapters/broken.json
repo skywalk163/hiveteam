@@ -1,0 +1,15 @@
+{
+  "name": "broken",
+  "label": "指向不存在的命令（测「缺命令」这一类失败，别在真活里用）",
+  "command": ["hiveteam-cli-that-does-not-exist-9f2c"],
+  "prompt_mode": "stdin",
+  "prompt_file": "",
+  "output_parser": "exit-code",
+  "resume_args": [],
+  "env_allowlist": ["PATH", "HOME", "LANG", "TMPDIR"],
+  "cwd": "worktree",
+  "timeout_s": 30,
+  "auth_fail_patterns": [],
+  "writes_files": false,
+  "notes": "测试专用。"
+}

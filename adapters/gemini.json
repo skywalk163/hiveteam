@@ -1,0 +1,15 @@
+{
+  "name": "gemini",
+  "label": "Gemini CLI（`gemini -p` 无头模式；需要先完成登录）",
+  "command": ["gemini", "-p", "{prompt}", "--approval-mode", "yolo", "--skip-trust"],
+  "prompt_mode": "arg",
+  "prompt_file": "",
+  "output_parser": "exit-code",
+  "resume_args": [],
+  "env_allowlist": ["PATH", "HOME", "LANG", "TMPDIR", "GEMINI_API_KEY"],
+  "cwd": "worktree",
+  "timeout_s": 1800,
+  "auth_fail_patterns": ["not logged in", "Please login", "Unauthorized", "401", "quota"],
+  "writes_files": true,
+  "notes": "本机实测：未完成 OAuth 时会挂起（不是报错），所以默认 `--adapter generic`；要用它先 `gemini` 交互登录一次。"
+}
