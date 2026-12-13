@@ -432,6 +432,104 @@
   @media (max-width:720px){
     .proposal-cols{grid-template-columns:1fr 1fr}
   }
+
+  /* ---------- T-0813 首访路径：引导 / 搜索 / 试卡 ---------- */
+  button{font:inherit;color:inherit}
+  .ghost-btn,.primary-btn,.filter{
+    display:inline-flex;align-items:center;gap:7px;
+    padding:8px 13px;border-radius:9px;cursor:pointer;
+    border:1px solid var(--line);background:#111f33;color:#d7e6fa;
+    font-size:13px;line-height:1.2;white-space:nowrap;
+    transition:border-color .18s,background .18s,color .18s;
+  }
+  .ghost-btn:hover,.filter:hover{border-color:#31547a;background:#16283f}
+  .primary-btn{
+    border-color:rgba(56,225,255,.55);background:rgba(22,72,96,.55);color:#d6f7ff;font-weight:650;
+  }
+  .primary-btn:hover{background:rgba(26,92,120,.7);border-color:var(--cyan)}
+  .ghost-btn:disabled,.primary-btn:disabled,.filter:disabled{opacity:.55;cursor:not-allowed}
+  .ghost-btn:focus-visible,.primary-btn:focus-visible,.filter:focus-visible,
+  input:focus-visible,textarea:focus-visible,[tabindex]:focus-visible{
+    outline:2px solid var(--cyan);outline-offset:2px;
+  }
+
+  .toolbar{
+    display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+    padding:12px 14px;border-bottom:1px solid var(--line-soft);background:rgba(10,19,32,.55);
+  }
+  .toolbar .search{
+    flex:1 1 260px;min-width:200px;
+    padding:10px 13px;border-radius:10px;
+    border:1px solid var(--line);background:#0c1728;color:var(--text);
+    font-size:14px;
+  }
+  .toolbar .search::placeholder{color:#6f86a3}
+  .filters{display:flex;gap:8px;flex-wrap:wrap}
+  .filter[aria-pressed="true"]{
+    border-color:rgba(56,225,255,.6);background:rgba(24,80,104,.55);color:#d9f8ff;font-weight:650;
+  }
+  .search-stat{color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .empty-hint{
+    margin:0;padding:11px 14px;border-bottom:1px solid var(--line-soft);
+    color:#cfe0ff;font-size:13.5px;background:rgba(91,157,255,.07);
+  }
+  .empty-hint[hidden]{display:none}
+  .chip .ttl{
+    flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+    color:#c7dbf3;font-size:12.5px;
+  }
+  .chip[data-hit="1"]{border-color:var(--cyan);box-shadow:0 0 0 2px rgba(56,225,255,.45)}
+  .chip--demo{border-style:dashed;border-color:rgba(167,139,250,.65);background:rgba(52,40,90,.35)}
+
+  /* 试卡沙箱 */
+  .sandbox-body{display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:16px;padding:16px}
+  .sandbox-track{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+  .sb-cell{
+    border:1px dashed var(--line);border-radius:10px;padding:8px;min-height:92px;
+    display:flex;flex-direction:column;gap:6px;background:rgba(12,23,40,.5);
+  }
+  .sb-cell .sb-name{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px}
+  .sb-cell .sb-name i{width:6px;height:6px;border-radius:50%;background:#2b4666;flex:none}
+  .sb-cell[data-on="1"]{border-color:rgba(56,225,255,.45);background:rgba(20,48,68,.45)}
+  .sb-cell[data-on="1"] .sb-name i{background:var(--cyan)}
+  .sb-slot{flex:1;display:flex;align-items:center}
+  .sandbox-side{display:flex;flex-direction:column;gap:10px}
+  .sandbox-note{margin:0;color:var(--muted);font-size:13px;line-height:1.6}
+  .sandbox-actions{display:flex;gap:9px;flex-wrap:wrap}
+  .sandbox-tag{
+    display:inline-flex;align-items:center;gap:6px;color:#d9ccff;
+    border:1px solid rgba(167,139,250,.45);background:rgba(60,44,102,.4);
+    padding:5px 10px;border-radius:999px;font-size:12px;
+  }
+
+  /* 首访引导 */
+  .guide-mask{
+    position:fixed;inset:0;z-index:95;display:flex;align-items:center;justify-content:center;
+    padding:22px;background:rgba(3,8,16,.82);
+  }
+  .guide-mask[hidden]{display:none}
+  .guide{
+    position:relative;width:100%;max-width:560px;
+    border:1px solid var(--line);border-radius:16px;background:var(--panel);
+    padding:22px 22px 18px;box-shadow:0 24px 60px rgba(0,0,0,.5);
+  }
+  .guide h3{margin:4px 0 8px;font-size:19px}
+  .guide p{margin:0 0 10px;color:#c7dbf3;font-size:14px;line-height:1.7}
+  .guide ul,.guide ol{margin:0 0 6px 18px;padding:0;color:#c7dbf3;font-size:14px;line-height:1.75}
+  .guide-dots{display:flex;gap:6px;margin-bottom:10px}
+  .guide-dot{width:24px;height:4px;border-radius:2px;background:#243a58}
+  .guide-dot.on{background:var(--cyan)}
+  .guide-foot{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;margin-top:14px}
+  .guide .detail-close{position:absolute;top:10px;right:12px}
+
+  @media (max-width:900px){
+    .sandbox-body{grid-template-columns:1fr}
+    .sandbox-track{grid-template-columns:repeat(3,minmax(0,1fr))}
+  }
+  @media (max-width:560px){
+    .sandbox-track{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .toolbar{padding:10px 12px}
+  }
 </style>
 </head>
 <body>
@@ -452,6 +550,7 @@
       <div class="pill" id="nowPill" title="本地时间">
         <span class="dot" style="background:var(--blue);box-shadow:none"></span><span id="nowText">--:--:--</span>
       </div>
+      <button type="button" class="ghost-btn" id="guideOpen" aria-haspopup="dialog" title="三句话说明这块屏幕">这是啥</button>
     </div>
   </header>
 
@@ -492,6 +591,20 @@
         <div class="spacer"></div>
         <span class="tag" id="pipelineOther">其他状态：–</span>
       </div>
+      <div class="toolbar" role="search">
+        <label class="sr-only" for="searchInput">按卡号、标题或 agent 搜索</label>
+        <input id="searchInput" class="search" type="search" autocomplete="off"
+               placeholder="搜卡号 / 标题 / agent，比如 T-0813" aria-describedby="searchStat">
+        <div class="filters" role="group" aria-label="快捷筛选">
+          <button type="button" class="filter" data-filter="all" aria-pressed="true">全部</button>
+          <button type="button" class="filter" data-filter="active" aria-pressed="false">进行中</button>
+          <button type="button" class="filter" data-filter="ready" aria-pressed="false">待领取</button>
+          <button type="button" class="filter" data-filter="done" aria-pressed="false">已完成</button>
+        </div>
+        <span class="search-stat" id="searchStat" role="status" aria-live="polite">共 – 张</span>
+        <button type="button" class="ghost-btn" id="searchClear" hidden>清空</button>
+      </div>
+      <p class="empty-hint" id="emptyHint" hidden></p>
       <div class="cols">
         <div class="col" data-state="ready">
           <div class="col-head"><span class="name">就绪</span><span class="num" data-count="ready">0</span></div>
@@ -517,6 +630,32 @@
           <div class="col-head"><span class="name">已完成</span><span class="num" data-count="done">0</span></div>
           <div class="col-body" id="col-done"></div>
           <div class="col-foot" id="doneFoot">最近完成的卡</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 试卡沙箱（T-0813）：纯前端演示，不写任何真实任务 -->
+    <section class="panel sandbox" aria-label="示例试跑">
+      <div class="panel-head">
+        <h2>试一张卡</h2>
+        <span class="hint">想看一张卡怎么走完？这里跑的是浏览器里的演示，不动真实数据</span>
+        <div class="spacer"></div>
+        <span class="sandbox-tag" id="sandboxTag">示例，不写生产</span>
+      </div>
+      <div class="sandbox-body">
+        <div class="sandbox-track" id="sandboxTrack">
+          <div class="sb-cell" data-step="ready"><span class="sb-name"><i></i>就绪</span><div class="sb-slot"></div></div>
+          <div class="sb-cell" data-step="assigned"><span class="sb-name"><i></i>已分配</span><div class="sb-slot"></div></div>
+          <div class="sb-cell" data-step="running"><span class="sb-name"><i></i>进行中</span><div class="sb-slot"></div></div>
+          <div class="sb-cell" data-step="submitted"><span class="sb-name"><i></i>已提交</span><div class="sb-slot"></div></div>
+          <div class="sb-cell" data-step="done"><span class="sb-name"><i></i>已完成</span><div class="sb-slot"></div></div>
+        </div>
+        <div class="sandbox-side">
+          <p class="sandbox-note" id="sandboxNote">点下面的按钮，看一张示例卡从「就绪」一路走到「已完成」。它只活在当前页面，刷新就回到真实数据。</p>
+          <div class="sandbox-actions">
+            <button type="button" class="primary-btn" id="sandboxRun">试跑一张示例卡</button>
+            <button type="button" class="ghost-btn" id="sandboxReset">重置</button>
+          </div>
         </div>
       </div>
     </section>
@@ -606,6 +745,18 @@
 </div>
 
 <div id="tip" role="tooltip" aria-hidden="true"></div>
+<div class="guide-mask" id="guide" hidden>
+  <div class="guide" role="dialog" aria-modal="true" aria-labelledby="guideTitle" id="guideDialog" tabindex="-1">
+    <button type="button" class="detail-close" id="guideClose" aria-label="关闭说明">×</button>
+    <div class="guide-dots" id="guideDots" aria-hidden="true"></div>
+    <div id="guideBody"></div>
+    <div class="guide-foot">
+      <button type="button" class="ghost-btn" id="guidePrev">上一步</button>
+      <button type="button" class="primary-btn" id="guideNext">下一步</button>
+      <button type="button" class="ghost-btn" id="guideSkip">跳过</button>
+    </div>
+  </div>
+</div>
 <div class="detail-mask" id="cardDetail" hidden>
   <div class="detail" id="detailDialog" role="dialog" aria-modal="true" aria-labelledby="detailTitle" tabindex="-1">
     <div class="detail-head">
@@ -656,6 +807,31 @@
   var seenTids = Object.create(null);
   var detailTrigger = null;  // 打开详情的卡片，关闭后焦点回到它
   var detailTid = "";        // 当前浮层对应的卡号，防止旧请求覆盖新内容
+
+  // T-0813：首访路径的三个状态。都只活在前端，不落库、不发写请求。
+  var searchQuery = "";      // 归一化后的搜索词（小写、去掉 #）
+  var activeFilter = "all";  // all | active | ready | done
+  var guideStep = 0;
+  var pendingHashTid = "";
+  var sandboxTimer = null;
+  var sandboxStep = 0;
+
+  var GUIDE_KEY = "hiveteam.guide.v1";
+  var FILTER_STATES = {
+    active: ["assigned", "running", "submitted"],
+    ready: ["ready"],
+    done: ["done"]
+  };
+
+  // 四类状态各一套观众话术：冷启动 / 断网 / 空数据 / 权限不足。
+  // 一律不出现命令、端点名、HTTP 术语的裸写法。
+  var COPY = {
+    cold: "数据正在生成，通常一分钟内就好；页面会自动重连，这期间每 5 秒刷新一次。",
+    offline: "现在连不上市数据服务，先给你看一份示例数据，界面上的按钮都能试；真实数据恢复后会自动换回来。",
+    offlineHard: "看板暂时读不到数据。请稍后再打开；如果一直这样，联系值班同学确认服务是否在运行。",
+    empty: "看板现在还没有任务卡。新卡一创建就会出现在最左边「就绪」列。",
+    denied: "这份看板只对内部开放，当前访问没有查看权限。请联系管理员开通后重试。"
+  };
 
   var $ = function (id) { return document.getElementById(id); };
   var esc = function (s) {
@@ -1143,15 +1319,21 @@
     df.textContent = d.doneOverflow > 0 || d.cards_truncated
       ? "仅显示最近 " + MAX_DONE_SHOWN + " 张（共 " + num(d.counts.done) + " 张）"
       : "最近完成的卡";
+    updateSearchStat(d);
   }
 
   function renderColumn(colEl, cards, state) {
     if (!colEl) return;
+    var filtering = !!searchQuery || activeFilter !== "all";
+    cards = cards.filter(cardMatches);
     if (!cards.length) {
       if (!colEl.querySelector(".empty")) {
         colEl.innerHTML = '<div class="empty"><span class="big">○</span><span>' +
-          (state === "running" ? "暂时没有卡在跑" : state === "submitted" ? "没有等待验收的卡" : "暂无卡片") +
+          (filtering ? "这一列没有符合条件的卡" :
+            state === "running" ? "暂时没有卡在跑" : state === "submitted" ? "没有等待验收的卡" : "暂无卡片") +
           "</span></div>";
+      } else if (filtering) {
+        colEl.querySelector(".empty").innerHTML = '<span class="big">○</span><span>这一列没有符合条件的卡</span>';
       }
       return;
     }
@@ -1180,10 +1362,12 @@
         el.tabIndex = 0; // 键盘用户也能看到标题气泡
         el.setAttribute("role", "button");
         el.setAttribute("aria-haspopup", "dialog");
-        el.innerHTML = '<i class="pr"></i><span class="tid"></span><span class="who"></span>';
+        el.innerHTML = '<i class="pr"></i><span class="tid"></span><span class="ttl"></span><span class="who"></span>';
       }
       el.dataset.state = c.state;
       el.querySelector(".tid").textContent = c.id || "?";
+      var ttl = el.querySelector(".ttl");
+      if (ttl) ttl.textContent = c.title || "";
       var pr = el.querySelector(".pr");
       pr.dataset.p = c.priority || "";
       el.querySelector(".who").textContent = c.owner || "";
@@ -1438,7 +1622,9 @@
     if (status === 404) {
       msg = "没有找到这张卡（404）。它可能已被归档，或卡号有误。";
     } else if (status === 503) {
-      msg = "后端正在准备首份真实快照（503 warming），暂时还读不到详情。";
+      msg = "数据还在准备第一份快照，稍等一下再点开这张卡。";
+    } else if (status === 403) {
+      msg = "这张卡只对内部开放，当前访问没有查看权限。";
     } else if (!status) {
       msg = "网络不可用，读取详情失败。请检查连接后重试。";
     } else {
@@ -1577,7 +1763,11 @@
       .then(function (res) {
         if (timer) clearTimeout(timer);
         if (detailTid !== tid) return;  // 已经切换到别的卡或关掉了
-        if (!res.ok) { renderDetailError(tid, res.status, res.body); return; }
+        if (!res.ok) {
+          if (showDetailFromCache(tid)) return;
+          renderDetailError(tid, res.status, res.body);
+          return;
+        }
         if (!res.body || typeof res.body !== "object") {
           renderDetailError(tid, res.status, null);
           return;
@@ -1586,7 +1776,9 @@
       })
       .catch(function () {
         if (timer) clearTimeout(timer);
-        if (detailTid === tid) renderDetailError(tid, 0, null);
+        if (detailTid !== tid) return;
+        if (showDetailFromCache(tid)) return;
+        renderDetailError(tid, 0, null);
       });
   }
 
@@ -1595,6 +1787,7 @@
     if (!tid) return;
     detailTrigger = trigger || null;
     detailTid = tid;
+    setHash(tid);
     var mask = $("cardDetail");
     mask.hidden = false;
     mask.classList.add("show");
@@ -1614,6 +1807,7 @@
     var finishedTid = detailTid;
     detailTrigger = null;
     detailTid = "";
+    clearHash();
     if (back && document.contains(back)) {
       back.focus();
     } else if (finishedTid) {
@@ -1654,6 +1848,342 @@
     });
   }
 
+
+  /* ---------------- T-0813 首访：搜索 / 筛选 / 引导 / 试卡 / 深链 ---------------- */
+
+  function cardMatches(c) {
+    if (!c) return false;
+    var states = FILTER_STATES[activeFilter];
+    if (states && states.indexOf(c.state) < 0) return false;
+    if (!searchQuery) return true;
+    var hay = [c.id, c.title, c.owner, c.priority, c.repo, c.series]
+      .join(" ").toLowerCase();
+    return hay.indexOf(searchQuery) >= 0;
+  }
+
+  function visibleMatches(d) {
+    if (!d || !d.cards) return [];
+    return d.cards.filter(cardMatches);
+  }
+
+  function updateSearchStat(d) {
+    var stat = $("searchStat");
+    var clear = $("searchClear");
+    var hint = $("emptyHint");
+    var all = d.cards ? d.cards.length : 0;
+    var matched = visibleMatches(d).length;
+    var filtering = !!searchQuery || activeFilter !== "all";
+
+    if (stat) {
+      stat.textContent = filtering
+        ? "匹配 " + matched + " / " + all + " 张"
+        : "共 " + num(d.counts.total) + " 张";
+    }
+    if (clear) clear.hidden = !filtering;
+
+    if (hint) {
+      if (num(d.counts.total) === 0 && mode !== "demo" && mode !== "off") {
+        hint.hidden = false;
+        hint.textContent = COPY.empty;
+      } else if (filtering && matched === 0) {
+        hint.hidden = false;
+        hint.textContent = "没有找到「" + (searchQuery || "当前筛选") + "」相关的卡。换个卡号、标题或 agent 名，或点「全部」看看。";
+      } else {
+        hint.hidden = true;
+        hint.textContent = "";
+      }
+    }
+    highlightMatches();
+  }
+
+  function highlightMatches() {
+    var chips = document.querySelectorAll(".chip[data-tid]");
+    var hits = 0;
+    var first = null;
+    Array.prototype.forEach.call(chips, function (el) {
+      var hit = !!searchQuery && el._card && cardMatches(el._card);
+      if (hit) {
+        el.dataset.hit = "1";
+        hits += 1;
+        if (!first) first = el;
+      } else if (el.dataset.hit) {
+        delete el.dataset.hit;
+      }
+    });
+    // 只有一个命中时滚到它，别让观众自己在一屏里找
+    if (first && hits === 1) {
+      try { first.scrollIntoView({ block: "nearest" }); } catch (e) { first.scrollIntoView(); }
+    }
+  }
+
+  function normalizeQuery(v) {
+    return String(v == null ? "" : v).trim().replace(/^#/, "").toLowerCase();
+  }
+
+  function bindSearch() {
+    var input = $("searchInput");
+    if (!input) return;
+    input.addEventListener("input", function () {
+      searchQuery = normalizeQuery(input.value);
+      if (data) renderPipeline(data);
+    });
+    input.addEventListener("keydown", function (ev) {
+      if (ev.key !== "Enter") return;
+      if (!searchQuery) return;
+      var hit = visibleMatches(data)[0];
+      if (hit) {
+        ev.preventDefault();
+        openCardDetail(hit.id, input);
+      }
+    });
+    var buttons = document.querySelectorAll(".filter");
+    Array.prototype.forEach.call(buttons, function (btn) {
+      btn.addEventListener("click", function () {
+        activeFilter = btn.getAttribute("data-filter") || "all";
+        Array.prototype.forEach.call(buttons, function (b) {
+          b.setAttribute("aria-pressed", b === btn ? "true" : "false");
+        });
+        if (data) renderPipeline(data);
+      });
+    });
+    var clear = $("searchClear");
+    if (clear) {
+      clear.addEventListener("click", function () {
+        input.value = "";
+        searchQuery = "";
+        activeFilter = "all";
+        Array.prototype.forEach.call(buttons, function (b) {
+          b.setAttribute("aria-pressed", b.getAttribute("data-filter") === "all" ? "true" : "false");
+        });
+        if (data) renderPipeline(data);
+        input.focus();
+      });
+    }
+  }
+
+  /* ----- 首访引导：3 步，可跳过，状态记在 localStorage ----- */
+
+  var GUIDE_STEPS = [
+    {
+      title: "这块屏幕在讲什么",
+      html: "<p>它把蜂巢里的任务画成一条流水线：<b>每张小方块就是一张卡，也就是一件正在做的事</b>。</p>" +
+        "<ul><li>越靠左：越早，还没人接</li><li>越靠右：越晚，已经做完并验过</li></ul>" +
+        "<p>顶上三个小胶囊分别是：连接状态、数据有多新、本机时间。</p>"
+    },
+    {
+      title: "一张卡怎么走",
+      html: "<p>顺序是：就绪 → 已分配 → 进行中 → 已提交 → 已完成。</p>" +
+        "<p>状态一变，小方块就往右挪一列。想看某一类，用上面的「进行中 / 待领取 / 已完成」；" +
+        "要找具体一张卡，直接在搜索框里输卡号、标题或 agent 名。</p>"
+    },
+    {
+      title: "点开一张卡看什么",
+      html: "<p>点任意一张卡，或用 Tab 选中后按回车，会打开详情：<b>状态、负责人、证据位置</b>都在里面。</p>" +
+        "<p>网址里带 <code>#T-0813</code> 这样的片段时，刷新或直接分享都会打开同一张卡。</p>" +
+        "<p>想先感受一下流程，下面有一张「示例卡」可以试跑，不会动真实数据。</p>"
+    }
+  ];
+
+  function guideSeen() {
+    try { return localStorage.getItem(GUIDE_KEY) === "1"; } catch (e) { return false; }
+  }
+
+  function markGuideSeen() {
+    try { localStorage.setItem(GUIDE_KEY, "1"); } catch (e) { /* 隐身模式/本地文件：记不住也不影响用 */ }
+  }
+
+  function paintGuide() {
+    var body = $("guideBody");
+    if (!body) return;
+    var step = GUIDE_STEPS[guideStep] || GUIDE_STEPS[0];
+    body.innerHTML = "<h3 id=\"guideTitle\">" + esc(step.title) + "</h3>" + step.html;
+    var dots = "";
+    GUIDE_STEPS.forEach(function (_, i) {
+      dots += '<span class="guide-dot' + (i === guideStep ? " on" : "") + '"></span>';
+    });
+    $("guideDots").innerHTML = dots;
+    $("guidePrev").disabled = guideStep === 0;
+    $("guideNext").textContent = guideStep === GUIDE_STEPS.length - 1 ? "开始看" : "下一步";
+  }
+
+  function showGuide(fromStep) {
+    guideStep = Math.max(0, Math.min(GUIDE_STEPS.length - 1, fromStep || 0));
+    paintGuide();
+    var mask = $("guide");
+    if (!mask) return;
+    mask.hidden = false;
+    var dlg = $("guideDialog");
+    if (dlg) { try { dlg.focus(); } catch (e) {} }
+  }
+
+  function closeGuide() {
+    var mask = $("guide");
+    if (!mask || mask.hidden) return;
+    mask.hidden = true;
+    markGuideSeen();
+    var opener = $("guideOpen");
+    if (opener) { try { opener.focus(); } catch (e) {} }
+  }
+
+  function bindGuide() {
+    var open = $("guideOpen");
+    if (open) open.addEventListener("click", function () { showGuide(0); });
+    var close = $("guideClose");
+    if (close) close.addEventListener("click", closeGuide);
+    var skip = $("guideSkip");
+    if (skip) skip.addEventListener("click", closeGuide);
+    var prev = $("guidePrev");
+    if (prev) prev.addEventListener("click", function () {
+      guideStep = Math.max(0, guideStep - 1);
+      paintGuide();
+    });
+    var next = $("guideNext");
+    if (next) next.addEventListener("click", function () {
+      if (guideStep >= GUIDE_STEPS.length - 1) { closeGuide(); return; }
+      guideStep += 1;
+      paintGuide();
+    });
+    var mask = $("guide");
+    if (mask) mask.addEventListener("click", function (ev) {
+      if (ev.target === mask) closeGuide();
+    });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key !== "Escape") return;
+      if (mask && !mask.hidden) { ev.preventDefault(); closeGuide(); }
+    });
+    if (!guideSeen()) showGuide(0);
+  }
+
+  /* ----- 试卡沙箱：纯前端，只改 DOM ----- */
+
+  function sandboxChip() {
+    var chip = document.createElement("div");
+    chip.className = "chip chip--demo";
+    chip.innerHTML = '<i class="pr"></i><span class="tid">T-DEMO</span><span class="ttl">示例卡（不写生产）</span>';
+    return chip;
+  }
+
+  function paintSandbox() {
+    var track = $("sandboxTrack");
+    if (!track) return;
+    var cells = track.querySelectorAll(".sb-cell");
+    Array.prototype.forEach.call(cells, function (cell, i) {
+      var slot = cell.querySelector(".sb-slot");
+      if (slot) slot.innerHTML = "";
+      if (i === sandboxStep) cell.setAttribute("data-on", "1");
+      else cell.removeAttribute("data-on");
+    });
+    var cell = cells[sandboxStep];
+    if (cell) {
+      var slot = cell.querySelector(".sb-slot");
+      if (slot) slot.appendChild(sandboxChip());
+    }
+    var notes = [
+      "刚建好的卡，等人领。真实看板里，它出现在最左边「就绪」列。",
+      "有台机器领走了它，准备开工。",
+      "正在写代码 / 跑测试，这一步通常最久。",
+      "做完了，等验收。真实流程里，这里会带上提交与验收记录。",
+      "验收通过，任务结束。证据会留在卡详情里，随时能回看。"
+    ];
+    var note = $("sandboxNote");
+    if (note) {
+      note.textContent = "第 " + (sandboxStep + 1) + " 步（共 5 步）：" + notes[sandboxStep] +
+        " 这是示例，不写生产。";
+    }
+  }
+
+  function resetSandbox(silent) {
+    if (sandboxTimer) { clearInterval(sandboxTimer); sandboxTimer = null; }
+    sandboxStep = 0;
+    paintSandbox();
+    var run = $("sandboxRun");
+    if (run) run.disabled = false;
+    if (!silent) return;
+  }
+
+  function runSandbox() {
+    resetSandbox(true);
+    var run = $("sandboxRun");
+    if (run) run.disabled = true;
+    sandboxTimer = setInterval(function () {
+      if (sandboxStep >= 4) {
+        clearInterval(sandboxTimer);
+        sandboxTimer = null;
+        if (run) run.disabled = false;
+        var note = $("sandboxNote");
+        if (note) {
+          note.textContent = "走完了：这张示例卡已完成。真实看板里，它的证据会出现在卡详情里。刷新页面就回到真实数据。";
+        }
+        return;
+      }
+      sandboxStep += 1;
+      paintSandbox();
+    }, 900);
+  }
+
+  function bindSandbox() {
+    var run = $("sandboxRun");
+    if (run) run.addEventListener("click", runSandbox);
+    var reset = $("sandboxReset");
+    if (reset) reset.addEventListener("click", function () { resetSandbox(false); });
+    paintSandbox();
+  }
+
+  /* ----- 深链 #T-xxxx ----- */
+
+  function tidFromHash() {
+    var raw = String(location.hash || "").replace(/^#/, "").trim();
+    var m = raw.match(/^(T-\d{3,5})$/i);
+    return m ? m[1].toUpperCase() : "";
+  }
+
+  function setHash(tid) {
+    try { history.replaceState(null, "", "#" + tid); }
+    catch (e) { location.hash = tid; }
+  }
+
+  function clearHash() {
+    try { history.replaceState(null, "", location.pathname + location.search); }
+    catch (e) { location.hash = ""; }
+  }
+
+  function bindHash() {
+    pendingHashTid = tidFromHash();
+    window.addEventListener("hashchange", function () {
+      var tid = tidFromHash();
+      if (!tid) return;
+      if (tid !== detailTid) openCardDetail(tid, null);
+    });
+  }
+
+  function cachedCard(tid) {
+    if (!data || !data.cards) return null;
+    for (var i = 0; i < data.cards.length; i += 1) {
+      if (data.cards[i].id === tid) return data.cards[i];
+    }
+    return null;
+  }
+
+  // 接口取不到时用页面里已有的卡兜底：示例数据/断网时点卡不该只有一句报错
+  function showDetailFromCache(tid) {
+    var c = cachedCard(tid);
+    if (!c) return false;
+    renderDetailCard({
+      id: c.id,
+      title: c.title || "（无标题）",
+      state: c.state,
+      owner: c.owner,
+      priority: c.priority,
+      repo: c.repo,
+      series: c.series,
+      updated_at: c.updated_at,
+      finished_at: c.finished_at,
+      detail_truncated: true,
+      result_summary: "（这份详情来自页面缓存；接上服务后可以看到完整验收记录。）"
+    });
+    return true;
+  }
+
   /* ---------------- 数据流 ---------------- */
 
   function applySummary(raw, sourceLabel) {
@@ -1662,6 +2192,12 @@
     data = next;
     render();
     announce(next);
+    // 深链：首屏数据到了再开，避免示例/断网时开了个空壳
+    if (pendingHashTid && !detailTid) {
+      var tid = pendingHashTid;
+      pendingHashTid = "";
+      openCardDetail(tid, null);
+    }
   }
 
   function announce(d) {
@@ -1743,7 +2279,7 @@
         // 冷启动首份快照要跑一次 60s 级的 hive status，503 warming 不是故障。
         if (err && err.status === 503 && tries < 5) {
           setMode("boot", "数据生成中…");
-          showBanner("数据正在生成，约 1 分钟，页面会自动重连（第 " + (tries + 1) + " 次）…", "info");
+          showBanner(COPY.cold + "（第 " + (tries + 1) + " 次尝试）", "info");
           return new Promise(function (resolve, reject) {
             setTimeout(function () {
               fetchSummary(tries + 1).then(resolve, reject);
@@ -1757,7 +2293,7 @@
   function startPolling() {
     if (pollTimer) return;
     setMode("poll");
-    showBanner("实时连接断开，<b>轮询中</b>：每 5 秒刷新一次，画面仍会自动更新。");
+    showBanner("实时连接断开，轮询中：每 5 秒自动刷新一次，画面会继续更新。");
     pollTimer = setInterval(function () {
       fetchSummary().catch(function () { /* 下一轮再试 */ });
     }, POLL_MS);
@@ -1814,6 +2350,7 @@
   }
 
   function loadDemo(reason) {
+    if (reason && window.console) console.warn("[dashboard] 降级到示例数据：" + reason);
     return fetch(API.demo, { cache: "no-store" })
       .then(function (r) {
         if (!r.ok) throw new Error("HTTP " + r.status);
@@ -1822,14 +2359,12 @@
       .then(function (json) {
         stopPolling();
         setMode("demo");
-        var text = '当前展示的是 <b>示例数据</b>（web/sample-summary.json），用于离线演示与联调。';
-        if (reason) text += " 原因：" + esc(reason) + "。";
-        showBanner(text, "info");
+        showBanner(COPY.offline, "info");
         applySummary(json, API.demo);
       })
       .catch(function () {
         setMode("off");
-        showBanner("连不上数据接口，也读不到示例数据。请确认已通过 HTTP 服务打开页面（例如 <b>python3 -m http.server 8080 --directory web</b>），而不是直接双击文件。");
+        showBanner(COPY.offlineHard);
       });
   }
 
@@ -1947,6 +2482,10 @@
   function boot() {
     bindTooltip();
     bindCardDetail();
+    bindSearch();
+    bindGuide();
+    bindSandbox();
+    bindHash();
     tickClock();
     setInterval(tickClock, 30000);
     setInterval(function () { $("nowText").textContent = clockText(); }, 1000);
@@ -1972,11 +2511,16 @@
         // 后端还在预热：宁可轮询等真实数据，也不要把示例数据当成现场状态。
         startPolling();
         setMode("poll", "数据生成中…");
-        showBanner("数据正在生成，约 1 分钟，页面会自动重连；已切换到每 5 秒轮询刷新。", "info");
+        showBanner(COPY.cold, "info");
+        return;
+      }
+      if (err && (err.status === 401 || err.status === 403)) {
+        setMode("off", "没有查看权限");
+        showBanner(COPY.denied);
         return;
       }
       // 接口没起：先用示例数据把页面点亮（不打 SSE，避免对不存在的 /api/stream 空转重连）
-      loadDemo("无法读取 " + API.summary + "（" + (err && err.message || "网络错误") + "）");
+      loadDemo();
     });
   }
 
