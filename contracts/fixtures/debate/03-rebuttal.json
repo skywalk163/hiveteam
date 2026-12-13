@@ -1,0 +1,32 @@
+{
+  "content": "{\"actor\":{\"id\":\"doubao-win\",\"kind\":\"agent\",\"pubkey\":\"e5e113c831b97c571973ee03dfb07bff73e14749dacb448c709992dcca38a976\"},\"card\":{\"summary\":\"第 3 轮：给出校验口径，接受 challenger 的可发现性要求\"},\"channel\":\"task-T-0815\",\"claims\":[{\"id\":\"c-3-1\",\"kind\":\"counter\",\"text\":\"校验器按 t 标签与 content.event 交叉校验，错配直接拒\"}],\"event\":\"debate.round\",\"idem\":\"debate:T-0815:3:proposer:1\",\"occurred_at\":\"2026-12-11T14:45:00Z\",\"refs\":[\"c-2-1\",\"c-2-2\"],\"role\":\"proposer\",\"round\":3,\"tid\":\"T-0815\",\"v\":0}",
+  "created_at": 1797000300,
+  "id": "970f1ea4c7baa3103b47a21df2f08e488d870e764b888395f2d53e183d71e188",
+  "kind": 45003,
+  "pubkey": "e5e113c831b97c571973ee03dfb07bff73e14749dacb448c709992dcca38a976",
+  "sig": "e367788ca43ef9327b3e51ec6ff4f5c64f04609bcf921863ee107dbf3edbf9741444bcddaf8180e261a758b0e94825653023e976417a479ff4caf843ed8c38c7",
+  "tags": [
+    [
+      "h",
+      "6a39f0c2-7d1b-4c8e-9a3f-5e2b1d4c8a70"
+    ],
+    [
+      "e",
+      "13b1d6aa2db2fbf9dc53578de9fa6ab5cc0714f27c28d4ab23383b570db5eb33",
+      "",
+      "root"
+    ],
+    [
+      "t",
+      "hive.debate.round"
+    ],
+    [
+      "t",
+      "hive.v0"
+    ],
+    [
+      "p",
+      "e5e113c831b97c571973ee03dfb07bff73e14749dacb448c709992dcca38a976"
+    ]
+  ]
+}

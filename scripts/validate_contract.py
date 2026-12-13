@@ -10,7 +10,9 @@
 3. 检查标签语义：h / e(root) / t(hive.card.<event>) / t(hive.v0) / p 与签名者一致；
 4. 检查幂等：idem = "<tid>:<event>:<revision>"，同一 idem 的重复投递必须是同一个 id；
 5. 检查文档：docs/事件映射契约.md 存在，且每个 kind 都能指到
-   ARCHITECTURE.md / NOSTR.md 的具体章节（§0 引用的章节名必须出现）。
+   ARCHITECTURE.md / NOSTR.md 的具体章节（§0 引用的章节名必须出现）；
+6. 校验 debate v0（docs/辩论机制.md）：45003 分型、轮次不跳、claim 引用、
+   每轮角色、judge 必须是人的 key，以及同一 idem 去重。
 
 退出码：0 = 全部通过；1 = 有检查失败（逐条打印）。
 """
@@ -25,6 +27,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCHEMA_PATH = os.path.join(ROOT, "contracts", "events.schema.json")
 FIXTURE_DIR = os.path.join(ROOT, "contracts", "fixtures")
 DOC_PATH = os.path.join(ROOT, "docs", "事件映射契约.md")
+DEBATE_SCHEMA_PATH = os.path.join(ROOT, "contracts", "debate.schema.json")
+DEBATE_FIXTURE_DIR = os.path.join(ROOT, "contracts", "fixtures", "debate")
+DEBATE_DOC_PATH = os.path.join(ROOT, "docs", "辩论机制.md")
 
 EVENT_TO_KIND = {
     "card.created": 45001,
@@ -43,6 +48,21 @@ EVENT_TO_STATE = {
 # relay 白名单（crates/buzz-relay/src/handlers/ingest.rs::required_scope_for_kind）里
 # 契约实际使用的 kind；job 系列 43001-43006 不在其中，见文档 §9。
 ALLOWED_KINDS = {45001, 45003}
+
+# --------------------------------------------------------------------------
+# debate v0（docs/辩论机制.md）：线程根 45001，四类回复 45003
+# --------------------------------------------------------------------------
+DEBATE_KIND = 45003
+DEBATE_EVENTS = ("debate.opened", "debate.round", "debate.verdict", "debate.closed")
+DEBATE_AGENT_ROLES = {"proposer", "challenger", "synthesizer"}
+DEBATE_ROLE_BY_ROUND = {
+    2: {"challenger"},
+    3: {"proposer", "challenger"},
+    4: {"synthesizer"},
+}
+DEBATE_IDEM = re.compile(
+    r"^debate:(T-[0-9]{4}):([1-9][0-9]*):(proposer|challenger|synthesizer|judge):([1-9][0-9]*)$"
+)
 
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 HEX128 = re.compile(r"^[0-9a-f]{128}$")
@@ -351,6 +371,380 @@ def check_event(where, event, schema):
 
 
 # --------------------------------------------------------------------------
+# debate 事件级检查（45003 回复）
+# --------------------------------------------------------------------------
+def debate_tag_for(event_type):
+    return "hive.debate." + event_type.split(".", 1)[1]
+
+
+def validate_debate_event(event, schema, expected_root=None):
+    """校验单个 debate 事件；返回 (content, errors)，错误消息不带文件名前缀。"""
+    errors = []
+
+    def add(msg):
+        errors.append(msg)
+
+    errs = validate(event, schema, schema)
+    for e in errs:
+        add("schema: " + e)
+    if errs:
+        return None, errors
+
+    if canonical_id(event) != event["id"]:
+        add("id 与 NIP-01 规范序列化不一致（%s != %s）" % (canonical_id(event), event["id"]))
+    if not bip340_verify(event["pubkey"], bytes.fromhex(event["id"]), event["sig"]):
+        add("BIP340 签名校验失败")
+
+    if event["kind"] != DEBATE_KIND:
+        add("kind 必须是 %d，实际 %r" % (DEBATE_KIND, event["kind"]))
+
+    try:
+        content = json.loads(event["content"])
+    except ValueError as exc:
+        add("content 不是合法 JSON：%s" % exc)
+        return None, errors
+
+    for e in validate(content, schema["$defs"]["content"], schema, "content"):
+        add("content schema: " + e)
+
+    event_type = content.get("event")
+    if event_type not in DEBATE_EVENTS:
+        add("content.event 不在四类分型内：%r" % (event_type,))
+        return content, errors
+
+    tid = content.get("tid")
+    rnd = content.get("round")
+    role = content.get("role")
+    idem = content.get("idem", "")
+    m = DEBATE_IDEM.match(idem) if isinstance(idem, str) else None
+    if not m:
+        add("idem 构造不符：%r" % (idem,))
+    elif (m.group(1), int(m.group(2)), m.group(3)) != (tid, rnd, role):
+        add("idem 与 tid/round/role 不一致：%r vs %r/%r/%r" % (idem, tid, rnd, role))
+    if content.get("channel") != "task-" + str(tid):
+        add("channel 应为 task-%s，实际 %r" % (tid, content.get("channel")))
+    actor = content.get("actor") or {}
+    if actor.get("pubkey") != event["pubkey"]:
+        add("actor.pubkey %r != 签名者 %s" % (actor.get("pubkey"), event["pubkey"]))
+
+    if event_type in ("debate.opened", "debate.round"):
+        if actor.get("kind") != "agent":
+            add("%s 应由 agent 签名，实际 actor.kind=%r" % (event_type, actor.get("kind")))
+    else:
+        if actor.get("kind") != "human":
+            add("%s 必须由人签名，实际 actor.kind=%r" % (event_type, actor.get("kind")))
+
+    # 标签
+    h_tags = tag_values(event["tags"], "h")
+    if len(h_tags) != 1 or not UUID.match(h_tags[0][1]):
+        add("必须恰好一个合法 uuid 的 h 标签，实际 %r" % (h_tags,))
+    t_tags = [t[1] for t in tag_values(event["tags"], "t")]
+    if debate_tag_for(event_type) not in t_tags:
+        add("缺 t=%s 标签，实际 %r" % (debate_tag_for(event_type), t_tags))
+    if "hive.v0" not in t_tags:
+        add("缺 t=hive.v0 版本标签，实际 %r" % (t_tags,))
+    p_tags = [t[1] for t in tag_values(event["tags"], "p")]
+    if event["pubkey"] not in p_tags:
+        add("p 标签应包含签名者 pubkey，实际 %r" % (p_tags,))
+
+    e_tags = tag_values(event["tags"], "e")
+    if len(e_tags) != 1:
+        add("必须恰好一个 e 标签（线程根），实际 %r" % (e_tags,))
+    else:
+        tag = e_tags[0]
+        if len(tag) != 4 or tag[2] != "" or tag[3] != "root":
+            add("e 标签必须是 [<root>, \"\", \"root\"]，实际 %r" % (tag,))
+        elif not HEX64.match(tag[1]):
+            add("e 标签根事件 id 不合法：%r" % (tag[1],))
+        elif expected_root and tag[1] != expected_root:
+            add("e 标签指向的线程根 %s != card.created id %s" % (tag[1], expected_root))
+
+    return content, errors
+
+
+def debate_sequence_errors(records):
+    """校验一条辩论线程的轮次/引用/角色/裁决；records: [{event, content}]。"""
+    errors = []
+
+    def add(msg):
+        errors.append(msg)
+
+    if not records:
+        return ["没有任何 debate 事件"]
+
+    tids = {r["content"].get("tid") for r in records}
+    if len(tids) != 1:
+        add("同一条线程的 tid 不一致：%r" % (sorted(str(t) for t in tids),))
+
+    opened = [r for r in records if r["content"]["event"] == "debate.opened"]
+    verdicts = [r for r in records if r["content"]["event"] == "debate.verdict"]
+    closed = [r for r in records if r["content"]["event"] == "debate.closed"]
+    if len(opened) != 1:
+        add("debate.opened 必须恰好 1 条，实际 %d" % len(opened))
+    if len(verdicts) > 1:
+        add("debate.verdict 最多 1 条，实际 %d" % len(verdicts))
+    if len(closed) > 1:
+        add("debate.closed 最多 1 条，实际 %d" % len(closed))
+
+    rounds = sorted({r["content"]["round"] for r in records})
+    if rounds:
+        expected = list(range(1, rounds[-1] + 1))
+        missing = sorted(set(expected) - set(rounds))
+        if missing:
+            add("轮次不可跳：缺 round %r（实际 %r）" % (missing, rounds))
+
+    # 每类事件的轮次/角色合法域
+    for r in records:
+        ev = r["content"]["event"]
+        rnd = r["content"]["round"]
+        role = r["content"]["role"]
+        if ev == "debate.opened":
+            if rnd != 1 or role != "proposer":
+                add("debate.opened 必须是 round=1/proposer，实际 round=%r role=%r" % (rnd, role))
+        elif ev == "debate.round":
+            allowed = DEBATE_ROLE_BY_ROUND.get(rnd)
+            if not allowed:
+                add("debate.round 的 round=%r 不在 2..4 内" % (rnd,))
+            elif role not in allowed:
+                add("round %d 不允许 role=%r（只允许 %r）" % (rnd, role, sorted(allowed)))
+        elif ev == "debate.verdict":
+            if rnd != 5 or role != "judge":
+                add("debate.verdict 必须是 round=5/judge，实际 round=%r role=%r" % (rnd, role))
+        elif ev == "debate.closed":
+            if role != "judge":
+                add("debate.closed 必须由 judge 关闭，实际 role=%r" % (role,))
+            if rnd < 2:
+                add("debate.closed 的 round 必须 ≥2，实际 %r" % (rnd,))
+
+    # claim 唯一、编号与轮次一致
+    claim_round = {}
+    for r in records:
+        for claim in r["content"].get("claims", []):
+            cid = claim.get("id")
+            if cid in claim_round:
+                add("claim id 重复：%s（round %r 与 %r）" % (cid, claim_round[cid], r["content"]["round"]))
+                continue
+            claim_round[cid] = r["content"]["round"]
+            try:
+                cid_round = int(str(cid).split("-")[1])
+            except (IndexError, ValueError):
+                cid_round = None
+            if cid_round != r["content"]["round"]:
+                add("claim id %r 的轮次前缀与 round=%r 不一致" % (cid, r["content"]["round"]))
+
+    # 引用必须存在、且只能指向更早轮次
+    for r in records:
+        rnd = r["content"]["round"]
+        refs = r["content"].get("refs", [])
+        for ref in refs:
+            if ref not in claim_round:
+                add("round %d 引用了不存在的 claim %r" % (rnd, ref))
+            elif claim_round[ref] >= rnd:
+                add("round %d 引用了非更早轮次的 claim %r（属于 round %d）"
+                    % (rnd, ref, claim_round[ref]))
+
+    # 每轮（≥2）至少引用上一轮一个 claim
+    claims_by_round = {}
+    for r in records:
+        rnd = r["content"]["round"]
+        claims_by_round.setdefault(rnd, set()).update(
+            c.get("id") for c in r["content"].get("claims", [])
+        )
+    for r in records:
+        rnd = r["content"]["round"]
+        if r["content"]["event"] == "debate.round" and rnd >= 2:
+            prev = claims_by_round.get(rnd - 1, set())
+            if not set(r["content"].get("refs", [])) & prev:
+                add("round %d 没有引用 round %d 的任何 claim" % (rnd, rnd - 1))
+        if r["content"]["event"] == "debate.verdict":
+            prev = claims_by_round.get(4, set())
+            if not set(r["content"].get("refs", [])) & prev:
+                add("verdict 没有引用 round 4 的任何 claim")
+
+    # 同一 pubkey 同一轮不得兼任 proposer 与 challenger；同一角色同一轮只能一个签名者
+    roles_by_round_pk = {}
+    signers_by_round_role = {}
+    for r in records:
+        rnd = r["content"]["round"]
+        role = r["content"]["role"]
+        pk = r["event"]["pubkey"]
+        if role in ("proposer", "challenger"):
+            roles_by_round_pk.setdefault((rnd, pk), set()).add(role)
+        if r["content"]["event"] != "debate.round":
+            continue
+        key = (rnd, role)
+        if key in signers_by_round_role and signers_by_round_role[key] != pk:
+            add("round %d 的 %s 有多个签名者：%s / %s"
+                % (rnd, role, signers_by_round_role[key], pk))
+        signers_by_round_role[key] = pk
+    for (rnd, pk), role_set in roles_by_round_pk.items():
+        if "proposer" in role_set and "challenger" in role_set:
+            add("同一 pubkey %s 在 round %d 兼任 proposer 与 challenger" % (pk, rnd))
+
+    # judge 不得是登记过的 agent 参与者
+    agent_pks = set()
+    if opened:
+        for p in opened[0]["content"].get("card", {}).get("participants", []):
+            if p.get("role") in DEBATE_AGENT_ROLES:
+                agent_pks.add(p.get("pubkey"))
+    for r in verdicts + closed:
+        pk = r["event"]["pubkey"]
+        if pk in agent_pks:
+            add("judge 的 pubkey %s 出现在 agent 参与者名单里（不能既下场又当裁判）" % pk)
+        if r["content"]["actor"].get("kind") != "human":
+            add("%s 的 actor.kind 必须是 human，实际 %r"
+                % (r["content"]["event"], r["content"]["actor"].get("kind")))
+
+    # 有 verdict 时 1..5 轮必须齐全；closed 规则
+    if verdicts:
+        need = [1, 2, 3, 4, 5]
+        missing = [x for x in need if x not in rounds]
+        if missing:
+            add("有 verdict 时必须齐 1..5 轮，缺 %r" % (missing,))
+        if closed:
+            if closed[0]["content"]["card"].get("reason") != "verdict_issued":
+                add("有 verdict 时 closed.reason 必须是 verdict_issued，实际 %r"
+                    % (closed[0]["content"]["card"].get("reason"),))
+            if closed[0]["content"]["round"] != 6:
+                add("有 verdict 时 closed 必须在 round=6，实际 %r"
+                    % (closed[0]["content"]["round"],))
+    else:
+        if closed and closed[0]["content"]["card"].get("reason") == "verdict_issued":
+            add("没有 verdict 时 closed.reason 不得是 verdict_issued")
+
+    if closed:
+        others = [r["content"]["round"] for r in records
+                  if r["content"]["event"] != "debate.closed"]
+        if others:
+            max_other = max(others)
+            if closed[0]["content"]["round"] <= max_other:
+                add("debate.closed 必须是最后一轮（round=%r，其它最大 round=%r）"
+                    % (closed[0]["content"]["round"], max_other))
+
+    return errors
+
+
+def check_debate_docs(schema):
+    if not os.path.isfile(DEBATE_DOC_PATH):
+        fail("debate-docs", "缺 docs/辩论机制.md")
+        return
+    with open(DEBATE_DOC_PATH, encoding="utf-8") as fh:
+        doc = fh.read()
+    ok("debate-docs", "辩论机制文档存在")
+
+    required = [
+        ("45003", "kind 恒为 45003"),
+        ("不新增 kind", "不新增 kind 的红线"),
+        ("debate.opened", "四类分型 debate.opened"),
+        ("debate.round", "四类分型 debate.round"),
+        ("debate.verdict", "四类分型 debate.verdict"),
+        ("debate.closed", "四类分型 debate.closed"),
+        ("hive.debate", "t 标签前缀 hive.debate"),
+        ("proposer", "角色 proposer"),
+        ("challenger", "角色 challenger"),
+        ("synthesizer", "角色 synthesizer"),
+        ("judge", "角色 judge"),
+        ("claims", "claims 字段"),
+        ("refs", "refs 字段"),
+        ("idem", "idem 字段"),
+        ("verdict_issued", "closed.reason 枚举 verdict_issued"),
+        ("converged", "closed.reason 枚举 converged"),
+        ("aborted", "closed.reason 枚举 aborted"),
+        ("timeout", "closed.reason 枚举 timeout"),
+    ]
+    for needle, label in required:
+        if needle not in doc:
+            fail("debate-docs", "缺 %s（找不到 %r）" % (label, needle))
+
+    for field in schema["$defs"]["envelope"]["required"]:
+        if field not in doc:
+            fail("debate-docs", "schema 必填字段 %r 没有写进文档" % field)
+
+    for section in ("## 2. 线程与事件外壳", "## 3. 四角色", "## 4. 五轮与轮次矩阵",
+                    "## 5. content 分型与字段", "## 6. 幂等", "## 7. 收敛与中止",
+                    "## 8. 裁决权限"):
+        if section not in doc:
+            fail("debate-docs", "缺章节 %r" % section)
+
+
+# --------------------------------------------------------------------------
+# debate fixtures 汇总校验
+# --------------------------------------------------------------------------
+def check_debate_contract(events_schema):
+    if not os.path.isfile(DEBATE_SCHEMA_PATH):
+        fail("debate", "缺 contracts/debate.schema.json")
+        return 0
+    with open(DEBATE_SCHEMA_PATH, encoding="utf-8") as fh:
+        schema = json.load(fh)
+    ok("debate", "加载 debate.schema.json")
+
+    if not os.path.isdir(DEBATE_FIXTURE_DIR):
+        fail("debate", "缺 contracts/fixtures/debate/")
+        return 0
+    names = sorted(n for n in os.listdir(DEBATE_FIXTURE_DIR) if n.endswith(".json"))
+    if not names:
+        fail("debate", "debate fixtures 为空")
+        return 0
+
+    root_id = None
+    debate_files = []
+    for name in names:
+        with open(os.path.join(DEBATE_FIXTURE_DIR, name), encoding="utf-8") as fh:
+            event = json.load(fh)
+        try:
+            content = json.loads(event.get("content", ""))
+        except ValueError:
+            content = None
+        if isinstance(content, dict) and content.get("event") == "card.created":
+            where = "fixtures/debate/" + name
+            check_event(where, event, events_schema)
+            if event["kind"] != 45001:
+                fail(where, "线程根必须是 card.created（45001），实际 kind=%r" % (event["kind"],))
+            if root_id and root_id != event["id"]:
+                fail("debate", "出现多个线程根：%s / %s" % (root_id, event["id"]))
+            root_id = event["id"]
+        else:
+            debate_files.append((name, event))
+
+    if not root_id:
+        fail("debate", "缺线程根 card.created（45001）样本")
+        return len(debate_files)
+
+    by_idem = {}
+    for name, event in debate_files:
+        where = "fixtures/debate/" + name
+        content, errs = validate_debate_event(event, schema, expected_root=root_id)
+        for e in errs:
+            fail(where, e)
+        if not content:
+            continue
+        by_idem.setdefault(content["idem"], []).append((name, event, content))
+
+    records = []
+    for idem, items in by_idem.items():
+        ids = {i["id"] for _, i, _ in items}
+        stamps = {i["created_at"] for _, i, _ in items}
+        if len(items) > 1 and (len(ids) != 1 or len(stamps) != 1):
+            fail("debate", "idem %s 的重复投递 id/created_at 不一致：%r"
+                 % (idem, [(n, i["id"], i["created_at"]) for n, i, _ in items]))
+        elif len(items) > 1:
+            ok("debate", "idem %s 重复投递同 id（幂等键成立）" % idem)
+        name, event, content = items[0]
+        records.append({"name": name, "event": event, "content": content})
+
+    for e in debate_sequence_errors(records):
+        fail("debate", e)
+
+    for ev in DEBATE_EVENTS:
+        if any(r["content"]["event"] == ev for r in records):
+            ok("debate", "%s 有样本" % ev)
+        else:
+            fail("debate", "缺 %s 的样本" % ev)
+
+    return len(records)
+
+
+# --------------------------------------------------------------------------
 # 文档检查
 # --------------------------------------------------------------------------
 def check_docs(schema):
@@ -434,6 +828,11 @@ def main():
             ok("fixtures", "idem %s 重复投递同 id（幂等键成立）" % idem)
 
     check_docs(schema)
+    debate_count = check_debate_contract(schema)
+    if os.path.isfile(DEBATE_SCHEMA_PATH):
+        with open(DEBATE_SCHEMA_PATH, encoding="utf-8") as fh:
+            debate_schema = json.load(fh)
+        check_debate_docs(debate_schema)
 
     print("-" * 64)
     print("checks passed: %d" % checks)
@@ -442,7 +841,8 @@ def main():
         for item in failures:
             print("  - " + item)
         return 1
-    print("contract v0 OK：%d 个 fixture，%d 项检查全部通过" % (len(names), checks))
+    print("contract v0 OK：%d 个 fixture，%d 个 debate 事件，%d 项检查全部通过"
+          % (len(names), debate_count, checks))
     return 0
 
 
