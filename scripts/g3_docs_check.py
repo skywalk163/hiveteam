@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import argparse
 import re
 import sys
 from pathlib import Path
@@ -36,7 +37,13 @@ TICK = re.compile(r"`([^`]+)`")
 LEAKS = ["/Users/", "nsec1", "token=hvt."]
 
 
-def main() -> int:
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="G3 文档判据")
+    parser.add_argument("--root", default="", help="检查哪个目录（默认本仓；测试传临时树）")
+    args = parser.parse_args(argv)
+    global ROOT
+    if args.root:
+        ROOT = Path(args.root).resolve()
     bad = []
     for rel in DOCS:
         path = ROOT / rel

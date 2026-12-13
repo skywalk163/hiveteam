@@ -456,6 +456,9 @@ def apply_break(work: Path, name: str) -> None:
 
 
 def selftest() -> int:
+    # 破坏场景跑在临时 archive 目录（没有 .git，靠 git 反推内核会失败）：
+    # 先把真实内核位置钉进 HIVE_DIR，子进程与 Ctx 都认它。
+    os.environ.setdefault("HIVE_DIR", str(hive_dir(ROOT)))
     results = []
     for name in ("lease", "audit", "quota"):
         seg_no, sid, _repl, _rel = BREAKS[name]
@@ -470,7 +473,11 @@ def selftest() -> int:
             sh(["tar", "-xf", str(tar), "-C", str(work)])
             apply_break(work, name)
             ctx = Ctx(work, tmp / "run")
-            res = RUNNERS[sid](ctx)
+            try:
+                res = RUNNERS[sid](ctx)
+            except Exception as exc:  # 破坏让段内崩了，也是「红」——按 FAIL 记，不吞
+                res = seg_result(sid, False, "断言：破坏后段内异常 %s: %s"
+                                 % (type(exc).__name__, str(exc)[:120]))
             caught = (not res["ok"]) and ("断言" in res["detail"])
             results.append((name, seg_no, caught, res["detail"][:60]))
         finally:
