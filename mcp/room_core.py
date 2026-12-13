@@ -84,6 +84,10 @@ def load_kernel(hive_dir: str | None = None):
         return mod, ""
     candidates = []
     if hive_dir:
+        # 显式指了目录就不许再偷偷退回别的目录：指错要当场说错
+        target = Path(hive_dir).expanduser() / "hive_store.py"
+        if not target.exists():
+            return None, "显式 --hive-dir 下没有 hive_store.py：%s" % Path(hive_dir).expanduser().name
         candidates.append(Path(hive_dir).expanduser())
     if os.environ.get("HIVE_DIR"):
         candidates.append(Path(os.environ["HIVE_DIR"]).expanduser())
@@ -445,8 +449,6 @@ class RoomService:
         index_path.write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
         event = self.emit_event(room, "card_create", tid,
                                 {"title": title, "body_sha": sha256_text(body)})
-        self.audit_log(room, self.identity.agent, "card_create", params, True,
-                       card=tid, event_id=event["id"])
         return {"tid": tid, "idempotent": False, "card": self._card_view(room, tid),
                 "event_id": event["id"]}
 
@@ -469,8 +471,6 @@ class RoomService:
         event = self.emit_event(room, "card_claim", tid,
                                 {"lease_id": claim.get("lease_id"),
                                  "lease_until": claim.get("lease_until")})
-        self.audit_log(room, self.identity.agent, "card_claim", params, True,
-                       card=tid, event_id=event["id"])
         view = self._card_view(room, tid)
         return {"tid": tid, "lease_id": claim.get("lease_id"),
                 "lease_seconds_left": view["lease_seconds_left"],
@@ -505,8 +505,6 @@ class RoomService:
             raise ToolError("E_NO_LEASE", str(exc), "重新 card_claim 再来")
         event = self.emit_event(room, "card_submit", tid,
                                 {"result_sha": sha256_text(summary), "status": res["result"]["status"]})
-        self.audit_log(room, self.identity.agent, "card_submit", params, True,
-                       card=tid, event_id=event["id"])
         return {"tid": tid, "card": self._card_view(room, tid), "event_id": event["id"]}
 
     def card_block(self, params: dict) -> dict:
@@ -525,8 +523,6 @@ class RoomService:
                              "body": (st.task(tid) or {}).get("body") or "",
                              "state": "blocked", "owner": self.identity.agent})
         event = self.emit_event(room, "card_block", tid, {"reason_sha": sha256_text(reason)})
-        self.audit_log(room, self.identity.agent, "card_block", params, True,
-                       card=tid, event_id=event["id"])
         return {"tid": tid, "card": self._card_view(room, tid), "event_id": event["id"]}
 
     def card_evidence(self, params: dict) -> dict:
@@ -547,8 +543,6 @@ class RoomService:
                "by": self.identity.agent, "ts": now_iso()}
         self._append(room, "evidence.jsonl", row)
         event = self.emit_event(room, "card_evidence", tid, {"ref": ref, "sha": row["sha256"]})
-        self.audit_log(room, self.identity.agent, "card_evidence", params, True,
-                       card=tid, event_id=event["id"])
         return {"tid": tid, "evidence": row, "card": self._card_view(room, tid),
                 "event_id": event["id"]}
 
@@ -604,8 +598,6 @@ class RoomService:
         else:
             st.retry(tid, agent="", term=self.term, clear_result=True)
         event = self.emit_event(room, "card_approve", tid, {"decision": decision})
-        self.audit_log(room, self.identity.agent, "card_approve", params, True,
-                       card=tid, event_id=event["id"])
         return {"tid": tid, "decision": decision, "card": self._card_view(room, tid),
                 "by": self.identity.agent, "role": "human", "event_id": event["id"]}
 
@@ -623,10 +615,8 @@ class RoomService:
                 raise ToolError("E_HUMAN_ONLY", "%s 只给人调" % tool, "审批要人类密钥")
             raise ToolError("E_NOT_FOUND", "没有这个工具：%s" % tool, "先调 tools/list")
         room = str(params.get("room") or "")
-        if tool == "hiveteam_whoami":
-            return handler(params)
         try:
-            return handler(params)
+            result = handler(params)
         except ToolError as exc:
             if room:
                 self.audit_log(room, self.identity.agent, tool, params, False, code=exc.code)
@@ -639,3 +629,10 @@ class RoomService:
             hint = ("relay/store 不可用，这是错误不是空数据" if code == "E_RELAY_UNAVAILABLE"
                     else "看 room_get 的现状再决定下一步")
             raise ToolError(code, str(exc), hint)
+        if room:
+            # 读调用也落一行：demo/排查要能看到「客户端读了什么」，不是只有写才留痕。
+            card = str(result.get("tid") or (result.get("card") or {}).get("tid")
+                       or params.get("tid") or "")
+            self.audit_log(room, self.identity.agent, tool, params, True, card=card,
+                           event_id=str(result.get("event_id") or ""), result=result)
+        return result

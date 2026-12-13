@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "hiveteam": {
+      "command": "<PYTHON>",
+      "args": ["<REPO>/mcp/room_server.py",
+               "--agent", "<YOUR_AGENT>",
+               "--key-file", "<KEY_FILE_PATH>",
+               "--rooms", "hiveteam"],
+      "env": {
+        "HIVETEAM_TOKEN": "<TOKEN>",
+        "HIVE_DIR": "<HIVE_DIR>"
+      }
+    }
+  }
+}

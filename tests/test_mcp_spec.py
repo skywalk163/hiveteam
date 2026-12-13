@@ -98,6 +98,8 @@ def test_every_documented_tool_row_exists():
         name = line.split("`")[1]
         if name.startswith("E_"):
             continue
+        if "/" in name or "." in name:  # 文档里也有「文件名表格」（配置片段、证据文件），不是工具行
+            continue
         assert name in (AGENT_TOOLS | HUMAN_TOOLS), "文档里写了清单外工具：" + name
 
 
