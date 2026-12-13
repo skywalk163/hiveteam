@@ -29,6 +29,7 @@
 | P5 提交与缓冲 | 未开始 | [docs/项目计划-30天.md](docs/项目计划-30天.md) §4 |
 | v2 社区（T-0754~T-0766，13 卡） | 部分 | [docs/v2-验收.md](docs/v2-验收.md)（12 卡已完成；T-0761 冷启动只到「同作者新身份」，真实外部仍欠）；门禁 `bash scripts/p6_gate.sh` |
 | 治理 / 声誉 / 部署（T-0771~T-0783，13 卡） | 已完成（部署待凭据） | [docs/治理与部署-索引.md](docs/治理与部署-索引.md)、[docs/董事会治理与链下声誉设计-v0.md](docs/董事会治理与链下声誉设计-v0.md)、[docs/relay-能力实测-2026-12-11.md](docs/relay-能力实测-2026-12-11.md)、[docs/ecs-部署落地单-2026-12-11.md](docs/ecs-部署落地单-2026-12-11.md)；判据 `python scripts/ecs_accept.py --domain hiveteam.quye.com` |
+| G3 外部接入（T-0827~T-0833，7 卡） | machine-pass / human-pending（真人样本待 `skywalk`） | [docs/G3索引.md](docs/G3索引.md)（六卡速查 + 还欠什么）、[docs/G3一致性报告-v0.md](docs/G3一致性报告-v0.md)（十位点 × 两目标）、[docs/安全模型.md](docs/安全模型.md)；门禁 `python3 scripts/g3_gate.py --selftest` / `python3 scripts/g3_docs_check.py` |
 
 规模口径：`/api/summary` 快照 `counts.total=557 / done=543 / agents=27`（2026-12-08 13:45 现场实测，见 `docs/p3-验收.md` §0.2），非固定规模声明。
 
