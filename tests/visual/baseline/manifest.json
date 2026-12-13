@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-12T16:05:15.407Z",
+  "generated_at": "2026-12-13T00:14:39.112Z",
   "states": [
     "normal",
     "stale",
@@ -17,91 +17,91 @@
       "state": "normal",
       "viewport": "1440x900",
       "file": "baseline/normal-1440x900.jpg",
-      "bytes": 192533
+      "bytes": 208628
     },
     {
       "state": "stale",
       "viewport": "1440x900",
       "file": "baseline/stale-1440x900.jpg",
-      "bytes": 195147
+      "bytes": 209145
     },
     {
       "state": "cold503",
       "viewport": "1440x900",
       "file": "baseline/cold503-1440x900.jpg",
-      "bytes": 69007
+      "bytes": 86304
     },
     {
       "state": "empty",
       "viewport": "1440x900",
       "file": "baseline/empty-1440x900.jpg",
-      "bytes": 198033
+      "bytes": 214192
     },
     {
       "state": "offline",
       "viewport": "1440x900",
       "file": "baseline/offline-1440x900.jpg",
-      "bytes": 195903
+      "bytes": 211928
     },
     {
       "state": "normal",
       "viewport": "768x1024",
       "file": "baseline/normal-768x1024.jpg",
-      "bytes": 181129
+      "bytes": 194618
     },
     {
       "state": "stale",
       "viewport": "768x1024",
       "file": "baseline/stale-768x1024.jpg",
-      "bytes": 183821
+      "bytes": 195121
     },
     {
       "state": "cold503",
       "viewport": "768x1024",
       "file": "baseline/cold503-768x1024.jpg",
-      "bytes": 65701
+      "bytes": 78001
     },
     {
       "state": "empty",
       "viewport": "768x1024",
       "file": "baseline/empty-768x1024.jpg",
-      "bytes": 187774
+      "bytes": 199652
     },
     {
       "state": "offline",
       "viewport": "768x1024",
       "file": "baseline/offline-768x1024.jpg",
-      "bytes": 185493
+      "bytes": 197526
     },
     {
       "state": "normal",
       "viewport": "390x844",
       "file": "baseline/normal-390x844.jpg",
-      "bytes": 157725
+      "bytes": 170853
     },
     {
       "state": "stale",
       "viewport": "390x844",
       "file": "baseline/stale-390x844.jpg",
-      "bytes": 161093
+      "bytes": 170306
     },
     {
       "state": "cold503",
       "viewport": "390x844",
       "file": "baseline/cold503-390x844.jpg",
-      "bytes": 61499
+      "bytes": 74196
     },
     {
       "state": "empty",
       "viewport": "390x844",
       "file": "baseline/empty-390x844.jpg",
-      "bytes": 164174
+      "bytes": 176881
     },
     {
       "state": "offline",
       "viewport": "390x844",
       "file": "baseline/offline-390x844.jpg",
-      "bytes": 161921
+      "bytes": 174640
     }
   ]
 }
