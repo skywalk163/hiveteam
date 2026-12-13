@@ -51,12 +51,12 @@
   },
   "owner": "skywalk",
   "files_sha256": {
-    "SKILL.md": "f1a31e4abc6b401ea90fae53212462596ebe74d72d2949aa5cfddb7c35da8698"
+    "SKILL.md": "6e4c0263605a5845219120fa352d716122c84bc494202d0bbda5abb5ac4a412c"
   },
   "evidence": {
     "docs": [
       "docs/p4-技能注册表.md",
-      "docs/p4-辩论页.md"
+      "skills/README.md"
     ],
     "verify": [
       "bash scripts/release_verify.sh --selftest",

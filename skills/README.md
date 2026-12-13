@@ -10,7 +10,8 @@
 3. 默认无网络：`safety.network` 必须是 `false` 才准进；`required_tools` 只能落在白名单内
    （`python3` / `pytest` / `node` / `bash` / `git`），不收 `curl`、`wget`、`ssh` 这类外发工具。
 4. 不收来源不明的脚本；技能目录里每个文件都要进 `files_sha256`，多一个少一个都算失败。
-5. 哈希只覆盖 `skill.json` 以外的文件（`skill.json` 不能自证）。
+5. 哈希只覆盖 `skill.json` 以外的文件（`skill.json` 不能自证），且按 **LF 规范化**后的内容计算
+   —— Windows 上 `core.autocrlf=true` 会把工作区改成 CRLF，那属于换行差异、不是篡改。
 
 ## 加一个技能（三步）
 

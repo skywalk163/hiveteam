@@ -29,7 +29,8 @@ V = _load_validator()
 
 
 def _sha(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    # 与 scripts/validate_skills.py 同口径：CRLF 压成 LF 再算（防 autocrlf 误判）
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
 def _copy_skill(name: str, tmp: Path) -> Path:

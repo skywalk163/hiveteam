@@ -39,11 +39,15 @@ VERSION_RX = re.compile(r"^\d+\.\d+\.\d+$")
 
 
 def sha256_of(path: str) -> str:
-    h = hashlib.sha256()
+    """按 **LF 规范化**后的字节算哈希。
+
+    检出时 core.autocrlf=true（Windows）会把工作区改成 CRLF，若直接对磁盘字节
+    求哈希，「同一份 blob」在 Windows 与 FreeBSD 上会得到不同值 —— 那不是篡改，
+    是换行。哈希只该证明「内容没被改」，所以先把 CRLF 压成 LF 再算。
+    """
     with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
+        data = fh.read()
+    return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
 
 
 def _schema_errors(schema, where: str) -> list[str]:
