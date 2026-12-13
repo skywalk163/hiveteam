@@ -315,6 +315,8 @@ def mode_negative(root):
         shutil.copy(vc_script, os.path.join(tree, "scripts", "validate_contract.py"))
         shutil.copy(os.path.join(root, "docs", "事件映射契约.md"),
                     os.path.join(tree, "docs", "事件映射契约.md"))
+        shutil.copy(os.path.join(root, "docs", "辩论机制.md"),
+                    os.path.join(tree, "docs", "辩论机制.md"))
 
         clean = subprocess.run([sys.executable, os.path.join(tree, "scripts", "validate_contract.py")],
                                capture_output=True, text=True)

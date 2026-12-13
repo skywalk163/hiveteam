@@ -1,0 +1,26 @@
+{
+  "content": "{\"actor\":{\"id\":\"skywalk\",\"kind\":\"human\",\"pubkey\":\"d04497fc12e1d10d19c3592deb2200a047c6b31cbbe9aaff360580d0fdf13074\"},\"card\":{\"depends_on\":[],\"needs\":[\"code\",\"docs\",\"python\",\"pytest\"],\"paths\":[\"contracts\",\"docs\",\"scripts\",\"tests\"],\"priority\":\"P1\",\"series\":\"hiveteam-g2-debate\",\"source\":{\"path\":\"hive/tasks/hiveteam/T-0815.md\",\"sha256\":\"f0dbd65e5681195b82d3250f9fe6e09eae423d60fe299cb3174f04fde9d7ffe8\"},\"timeout_minutes\":240,\"title\":\"G2-T01 辩论协议 v0：四角色/五轮/45003 分型/裁决归人\",\"verify\":[\"python3 scripts/validate_contract.py\",\"python3 -m pytest -q tests/test_debate_contract.py\"]},\"channel\":\"task-T-0815\",\"event\":\"card.created\",\"idem\":\"T-0815:card.created:1\",\"internal_id\":\"T-0815\",\"occurred_at\":\"2026-12-11T14:40:00Z\",\"repo\":\"hiveteam\",\"revision\":1,\"state\":\"ready\",\"task_ref\":\"ht_zl27skdatekyz2a4ztrmzd\",\"tid\":\"T-0815\",\"v\":0}",
+  "created_at": 1797000000,
+  "id": "13b1d6aa2db2fbf9dc53578de9fa6ab5cc0714f27c28d4ab23383b570db5eb33",
+  "kind": 45001,
+  "pubkey": "d04497fc12e1d10d19c3592deb2200a047c6b31cbbe9aaff360580d0fdf13074",
+  "sig": "5a153996c8d9e5b23022a5abe2c6eab5af5a6bcb961411486537578a7a6e3cd2a21e43ea4fe631fb9a8de52dd71a1261c78a44fbf3e672cda1299a71c71120bd",
+  "tags": [
+    [
+      "h",
+      "6a39f0c2-7d1b-4c8e-9a3f-5e2b1d4c8a70"
+    ],
+    [
+      "t",
+      "hive.card.created"
+    ],
+    [
+      "t",
+      "hive.v0"
+    ],
+    [
+      "p",
+      "d04497fc12e1d10d19c3592deb2200a047c6b31cbbe9aaff360580d0fdf13074"
+    ]
+  ]
+}

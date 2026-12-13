@@ -19,6 +19,7 @@ import tempfile
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VC_SCRIPT = os.path.join(REPO_ROOT, "scripts", "validate_contract.py")
 DOC_SOURCE = os.path.join(REPO_ROOT, "docs", "事件映射契约.md")
+DEBATE_DOC_SOURCE = os.path.join(REPO_ROOT, "docs", "辩论机制.md")
 
 # ── 临时树搭建 ─────────────────────────────────────────────────────────────
 
@@ -31,6 +32,7 @@ def _make_tree(tmp: str) -> str:
                     os.path.join(tree, "contracts"))
     shutil.copy(VC_SCRIPT, os.path.join(tree, "scripts", "validate_contract.py"))
     shutil.copy(DOC_SOURCE, os.path.join(tree, "docs", "事件映射契约.md"))
+    shutil.copy(DEBATE_DOC_SOURCE, os.path.join(tree, "docs", "辩论机制.md"))
     return tree
 
 

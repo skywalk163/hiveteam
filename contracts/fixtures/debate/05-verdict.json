@@ -1,0 +1,32 @@
+{
+  "content": "{\"actor\":{\"id\":\"skywalk\",\"kind\":\"human\",\"pubkey\":\"f178f38b0df661f3c3d06716e0b02be8bc4b9d5c150861ae16ba853afdbd7e47\"},\"card\":{\"judge_id\":\"skywalk\",\"rationale\":\"challenger 的可发现性风险成立，但已由 t/content 交叉校验覆盖；采纳复用 45003 的方案\",\"verdict\":\"proposer\"},\"channel\":\"task-T-0815\",\"claims\":[],\"event\":\"debate.verdict\",\"idem\":\"debate:T-0815:5:judge:1\",\"occurred_at\":\"2026-12-11T14:48:20Z\",\"refs\":[\"c-4-1\"],\"role\":\"judge\",\"round\":5,\"tid\":\"T-0815\",\"v\":0}",
+  "created_at": 1797000500,
+  "id": "cfe92b5368d5cd84916ba40f193074bdff1b2f7bde3bf92cee1a69c628689acb",
+  "kind": 45003,
+  "pubkey": "f178f38b0df661f3c3d06716e0b02be8bc4b9d5c150861ae16ba853afdbd7e47",
+  "sig": "40ef2719bf52721e9bd9ba7deaad095a1c21874b131d4bba7e667ab2c8fb0288102181fa49fa5916623821b6e599b155ba8cb196ded72679dddde37e42bd1011",
+  "tags": [
+    [
+      "h",
+      "6a39f0c2-7d1b-4c8e-9a3f-5e2b1d4c8a70"
+    ],
+    [
+      "e",
+      "13b1d6aa2db2fbf9dc53578de9fa6ab5cc0714f27c28d4ab23383b570db5eb33",
+      "",
+      "root"
+    ],
+    [
+      "t",
+      "hive.debate.verdict"
+    ],
+    [
+      "t",
+      "hive.v0"
+    ],
+    [
+      "p",
+      "f178f38b0df661f3c3d06716e0b02be8bc4b9d5c150861ae16ba853afdbd7e47"
+    ]
+  ]
+}

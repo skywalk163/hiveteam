@@ -1,0 +1,32 @@
+{
+  "content": "{\"actor\":{\"id\":\"skywalk\",\"kind\":\"human\",\"pubkey\":\"f178f38b0df661f3c3d06716e0b02be8bc4b9d5c150861ae16ba853afdbd7e47\"},\"card\":{\"detail\":\"judge 已裁决并关闭线程\",\"reason\":\"verdict_issued\"},\"channel\":\"task-T-0815\",\"claims\":[],\"event\":\"debate.closed\",\"idem\":\"debate:T-0815:6:judge:1\",\"occurred_at\":\"2026-12-11T14:50:00Z\",\"refs\":[],\"role\":\"judge\",\"round\":6,\"tid\":\"T-0815\",\"v\":0}",
+  "created_at": 1797000600,
+  "id": "000f7157d403d7dff299d3706783b2c05784d0eb21cc240a396f615f5747ed01",
+  "kind": 45003,
+  "pubkey": "f178f38b0df661f3c3d06716e0b02be8bc4b9d5c150861ae16ba853afdbd7e47",
+  "sig": "0458744ac9d523df72c793a0b71dc98a8943367ba55431a5753d7a34e1aa9cbcfa5b6ecb560634d36e505e6b469c3c9f61ed8e2bbc1d684ed6aef556bce7e04e",
+  "tags": [
+    [
+      "h",
+      "6a39f0c2-7d1b-4c8e-9a3f-5e2b1d4c8a70"
+    ],
+    [
+      "e",
+      "13b1d6aa2db2fbf9dc53578de9fa6ab5cc0714f27c28d4ab23383b570db5eb33",
+      "",
+      "root"
+    ],
+    [
+      "t",
+      "hive.debate.closed"
+    ],
+    [
+      "t",
+      "hive.v0"
+    ],
+    [
+      "p",
+      "f178f38b0df661f3c3d06716e0b02be8bc4b9d5c150861ae16ba853afdbd7e47"
+    ]
+  ]
+}
