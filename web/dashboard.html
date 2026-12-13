@@ -530,6 +530,48 @@
     .sandbox-track{grid-template-columns:repeat(2,minmax(0,1fr))}
     .toolbar{padding:10px 12px}
   }
+/* T-0819 辩论页签：轮次时间线 / 立场分组 / 异议保留。全部 max-width:100%，
+   390 宽下不出横向滚动（tests/test_debate_view.py 会静态卡宽度）。 */
+.db-tabs{display:flex;gap:6px;margin:0 0 10px;border-bottom:1px solid var(--line-soft);padding-bottom:6px}
+.db-tab{appearance:none;border:1px solid var(--line-soft);background:transparent;color:var(--muted);
+  font:inherit;font-size:13px;padding:5px 12px;border-radius:999px;cursor:pointer;max-width:100%}
+.db-tab.is-on{color:#eaf3ff;border-color:#3d7dff;background:rgba(61,125,255,.12)}
+.db-tab:focus-visible{outline:2px solid #8df0ff;outline-offset:2px}
+.db-head{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:baseline;margin:2px 0 10px}
+.db-head .db-count{color:var(--muted);font-size:12.5px}
+.db-empty{padding:14px 12px;color:var(--muted);font-size:13px;border:1px dashed var(--line-soft);border-radius:10px}
+.db-timeline{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.db-round{border:1px solid var(--line-soft);border-radius:10px;padding:9px 11px;max-width:100%;
+  overflow-wrap:anywhere;word-break:break-word}
+.db-round:focus-visible{outline:2px solid #8df0ff;outline-offset:1px}
+.db-round-h{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:baseline;font-size:12.5px;color:var(--muted)}
+.db-round-h b{color:#dceaff;font-size:13px}
+.db-role{font-weight:700;color:#9fd0ff}
+.db-claim{margin-top:7px;padding:7px 9px;border-left:2px solid #3d7dff;background:rgba(61,125,255,.06);
+  border-radius:0 8px 8px 0;max-width:100%}
+.db-claim .cid{font-family:ui-monospace,monospace;color:#8df0ff;font-size:12px}
+.db-claim .ctext{display:block;margin-top:3px;font-size:13px;line-height:1.5;white-space:pre-wrap}
+.db-refs{margin-top:7px;font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 10px}
+.db-refs a{color:#9fd0ff;text-decoration:none;border-bottom:1px dotted #3d7dff}
+.db-sec-title{font-size:12px;letter-spacing:.06em;text-transform:none;color:var(--muted);margin:14px 0 6px}
+.db-stance{display:grid;gap:6px;grid-template-columns:1fr;max-width:100%}
+.db-stance-box{border:1px solid var(--line-soft);border-radius:9px;padding:8px 10px;max-width:100%}
+.db-stance-box h5{margin:0 0 5px;font-size:12.5px;color:#dceaff;font-weight:700}
+.db-stance-box.oppose h5{color:#ffb4a8}
+.db-stance-box.undecided h5{color:#ffd88a}
+.db-pair{display:grid;gap:8px;grid-template-columns:1fr;max-width:100%}
+.db-pair-box{border:1px solid var(--line-soft);border-radius:9px;padding:8px 10px;max-width:100%;
+  overflow-wrap:anywhere}
+.db-pair-box h5{margin:0 0 5px;font-size:12.5px;color:#dceaff}
+.db-dissent{border:1px solid #7a4a2a;background:rgba(255,145,80,.06);border-radius:9px;
+  padding:8px 10px;max-width:100%}
+.db-dissent h5{margin:0 0 5px;font-size:12.5px;color:#ffb98a}
+.db-kv{font-size:12.5px;color:var(--muted)}
+@media (max-width:480px){
+  .db-tab{padding:6px 10px;font-size:12.5px}
+  .db-round{padding:8px}
+  .db-claim{padding:6px 8px}
+}
 </style>
 </head>
 <body>
@@ -1637,6 +1679,109 @@
       '">重试</button></div></div>';
   }
 
+  /* ==== HIVE_DEBATE_LOGIC:BEGIN ==== */
+  // 纯函数区（T-0819）：不碰 DOM、不读全局，node 里可单独抽出来跑。
+  // 页面按 T-0818 的实录渲染：debate.jsonl 定轮次与引用，debate.json 提供 claim 正文。
+  var DB_STANCE_BY_KIND = {
+    proposal: "support", evidence: "support",
+    risk: "oppose", counter: "oppose",
+    synthesis: "undecided"
+  };
+
+  function dbStanceOf(kind) {
+    return DB_STANCE_BY_KIND[kind] || "undecided";
+  }
+
+  function dbParseJsonl(text) {
+    var rows = [];
+    String(text || "").split(/\r?\n/).forEach(function (line) {
+      line = line.trim();
+      if (!line) return;
+      var row;
+      try { row = JSON.parse(line); } catch (e) { return; }
+      if (!row || typeof row !== "object") return;
+      rows.push(row);
+    });
+    rows.sort(function (a, b) {
+      var ra = Number(a.round) || 0;
+      var rb = Number(b.round) || 0;
+      if (ra !== rb) return ra - rb;
+      return String(a.idem || "") < String(b.idem || "") ? -1 : 1;
+    });
+    return rows;
+  }
+
+  function dbRounds(rows) {
+    var byRound = Object.create(null);
+    rows.forEach(function (row) {
+      var r = Number(row.round) || 0;
+      if (!byRound[r]) byRound[r] = [];
+      byRound[r].push(row);
+    });
+    return Object.keys(byRound).map(Number).sort(function (a, b) { return a - b; })
+      .map(function (r) { return { round: r, rows: byRound[r] }; });
+  }
+
+  function dbBuildView(rows, claims) {
+    claims = claims || {};
+    var groups = { support: [], oppose: [], undecided: [] };
+    var refs = [];
+    var referenced = Object.create(null);
+    var seen = Object.create(null);   // 只对「已经落进实录」的 claim 算异议
+    var verdict = null;
+    var closed = null;
+    rows.forEach(function (row) {
+      (row.refs || []).forEach(function (cid) {
+        referenced[cid] = true;
+        refs.push({ "to": cid, "round": row.round, "role": row.role });
+      });
+      (row.claim_ids || []).forEach(function (cid) {
+        var meta = claims[cid] || {};
+        seen[cid] = true;
+        var item = {
+          id: cid,
+          round: Number(row.round) || 0,
+          role: row.role || "",
+          kind: meta.kind || "",
+          text: meta.text || "（实录只有 claim id；正文见同目录 debate.json）",
+          stance: dbStanceOf(meta.kind)
+        };
+        groups[item.stance].push(item);
+      });
+      if (row.role === "judge" && (Number(row.round) === 5)) verdict = row;
+      if (row.role === "judge" && (Number(row.round) >= 6)) closed = row;
+    });
+    // 未采纳的异议：risk/counter 且没有任何后续轮次引用它。单独成块，永不折叠。
+    var dissents = Object.keys(claims).sort().filter(function (cid) {
+      var meta = claims[cid] || {};
+      return seen[cid] && (meta.kind === "risk" || meta.kind === "counter") &&
+        !referenced[cid];
+    }).map(function (cid) {
+      var meta = claims[cid];
+      return { id: cid, round: Number(meta.round) || 0, role: meta.role || "",
+               kind: meta.kind || "", text: meta.text || "" };
+    });
+    return {
+      rounds: dbRounds(rows), groups: groups, refs: refs, dissents: dissents,
+      verdict: verdict, closed: closed, total: rows.length
+    };
+  }
+
+  // 链接白名单：只放行 http/https 与仓内相对路径；javascript:/data:/vbscript: 一律空串。
+  function dbSafeHref(url) {
+    var s = String(url || "").trim();
+    if (!s) return "";
+    if (/^https?:\/\//i.test(s)) return s;
+    if (/^[a-z][a-z0-9+.\-]*:/i.test(s)) return "";
+    if (s.indexOf("//") === 0) return "";
+    return s;
+  }
+
+  function dbClaimAnchor(cid) {
+    return "#claim-" + String(cid || "");
+  }
+  /* ==== HIVE_DEBATE_LOGIC:END ==== */
+
   function renderDetailCard(c) {
     var tid = String(c.id || detailTid || "");
     var state = STATE_LABEL[c.state] ? c.state : "unknown";
@@ -1730,7 +1875,7 @@
 
     $("detailTid").textContent = tid || "卡片详情";
     $("detailTitle").textContent = c.title || "（无标题）";
-    $("detailBody").innerHTML =
+    var overviewHtml =
       '<div class="detail-badges">' + detailBadges(c) + "</div>" +
       '<div class="detail-grid">' +
       '<div><div class="k">状态</div><div class="v">' + esc(stateText) + "</div></div>" +
@@ -1745,6 +1890,260 @@
       marketHtml +
       evidenceHtml +
       summaryHtml;
+
+    detailMountTabs(tid, overviewHtml);
+  }
+
+
+  /* ---------------- 辩论页签（T-0819） ---------------- */
+
+  var debateCache = Object.create(null);   // tid → {lines, claims, view}
+  var debateOpenTab = "overview";          // 深链 #T-xxxx/debate 打开时置 debate
+
+  function dbEl(tag, cls, text) {
+    var el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (text !== undefined && text !== null) el.textContent = String(text);
+    return el;
+  }
+
+  function debatePane() { return $("dbPaneDebate"); }
+
+  function debateSelectTab(name, tid, updateHash) {
+    var overview = $("dbPaneOverview");
+    var pane = debatePane();
+    if (!overview || !pane) return;
+    var onDebate = name === "debate";
+    overview.hidden = onDebate;
+    pane.hidden = !onDebate;
+    Array.prototype.forEach.call(document.querySelectorAll("[data-db-tab]"), function (btn) {
+      var mine = btn.getAttribute("data-db-tab") === name;
+      btn.classList.toggle("is-on", mine);
+      btn.setAttribute("aria-selected", mine ? "true" : "false");
+      btn.tabIndex = mine ? 0 : -1;
+    });
+    debateOpenTab = name;
+    if (updateHash) {
+      try { history.replaceState(null, "", "#" + tid + (onDebate ? "/debate" : "")); }
+      catch (e) { location.hash = tid + (onDebate ? "/debate" : ""); }
+    }
+    if (onDebate) {
+      debateLoad(tid);
+      var first = pane.querySelector(".db-round");
+      if (first) first.focus();
+    }
+  }
+
+  function detailMountTabs(tid, overviewHtml) {
+    $("detailBody").innerHTML =
+      '<div class="db-tabs" role="tablist" aria-label="卡片视角">' +
+      '<button type="button" class="db-tab" role="tab" id="dbTabOverview" ' +
+      'aria-controls="dbPaneOverview" aria-selected="true" data-db-tab="overview">概览</button>' +
+      '<button type="button" class="db-tab" role="tab" id="dbTabDebate" ' +
+      'aria-controls="dbPaneDebate" aria-selected="false" data-db-tab="debate">辩论</button>' +
+      "</div>" +
+      '<div id="dbPaneOverview" role="tabpanel" aria-labelledby="dbTabOverview">' +
+      overviewHtml + "</div>" +
+      '<div id="dbPaneDebate" role="tabpanel" aria-labelledby="dbTabDebate" hidden></div>';
+    var pane = debatePane();
+    pane.addEventListener("keydown", debateKeydown);
+    Array.prototype.forEach.call(document.querySelectorAll("[data-db-tab]"), function (btn) {
+      btn.addEventListener("click", function () {
+        debateSelectTab(btn.getAttribute("data-db-tab"), tid, true);
+      });
+      btn.addEventListener("keydown", function (ev) {
+        if (ev.key !== "ArrowRight" && ev.key !== "ArrowLeft") return;
+        ev.preventDefault();
+        var other = btn.getAttribute("data-db-tab") === "overview" ? "debate" : "overview";
+        debateSelectTab(other, tid, true);
+        var next = document.querySelector('[data-db-tab="' + other + '"]');
+        if (next) next.focus();
+      });
+    });
+    debateSelectTab(debateOpenTab === "debate" ? "debate" : "overview", tid, false);
+    debateOpenTab = "overview";
+  }
+
+  function debateLoad(tid) {
+    var cache = debateCache[tid];
+    if (cache && cache.loaded) { debateRender(tid); return; }
+    var pane = debatePane();
+    if (pane) {
+      pane.textContent = "";
+      pane.appendChild(dbEl("div", "db-empty", "正在读取这张卡的辩论实录…"));
+    }
+    var injected = (window.HIVE_DEBATE_ROWS && window.HIVE_DEBATE_ROWS[tid]) || null;
+    if (injected) {
+      debateCache[tid] = { loaded: true,
+        lines: dbParseJsonl(injected.jsonl || ""),
+        claims: injected.claims || {} };
+      debateRender(tid);
+      return;
+    }
+    var base = "results/" + encodeURIComponent(tid) + "/";
+    var jsonlP = fetch(base + "debate.jsonl", { cache: "no-store" })
+      .then(function (res) { return res.ok ? res.text() : ""; })
+      .catch(function () { return ""; });
+    var claimsP = fetch(base + "debate.json", { cache: "no-store" })
+      .then(function (res) { return res.ok ? res.json() : null; })
+      .catch(function () { return null; });
+    Promise.all([jsonlP, claimsP]).then(function (pair) {
+      if (detailTid !== tid) return;
+      var claims = {};
+      if (pair[1] && pair[1].claims && typeof pair[1].claims === "object") claims = pair[1].claims;
+      debateCache[tid] = { loaded: true, lines: dbParseJsonl(pair[0] || ""), claims: claims };
+      debateRender(tid);
+    });
+  }
+
+  function debateRender(tid) {
+    var pane = debatePane();
+    var cache = debateCache[tid];
+    if (!pane || !cache) return;
+    pane.textContent = "";
+    var view = dbBuildView(cache.lines, cache.claims);
+    var head = dbEl("div", "db-head");
+    head.appendChild(dbEl("b", "", "第 1–" + (view.rounds.length ? view.rounds[view.rounds.length - 1].round : 0) + " 轮"));
+    head.appendChild(dbEl("span", "db-count", "共 " + view.total + " 条实录 · 异议 " + view.dissents.length + " 条"));
+    pane.appendChild(head);
+    if (!view.total) {
+      pane.appendChild(dbEl("div", "db-empty",
+        "这张卡还没有辩论实录（辩论卡才落 results/<tid>/debate.jsonl）。"));
+      return;
+    }
+
+    var list = dbEl("ol", "db-timeline");
+    view.rounds.forEach(function (group) {
+      var li = dbEl("li", "db-round");
+      li.tabIndex = 0;
+      li.setAttribute("data-round", String(group.round));
+      var h = dbEl("div", "db-round-h");
+      h.appendChild(dbEl("b", "", "第 " + group.round + " 轮"));
+      group.rows.forEach(function (row) {
+        var role = dbEl("span", "db-role", row.role || "—");
+        h.appendChild(role);
+      });
+      li.appendChild(h);
+      group.rows.forEach(function (row) {
+        (row.claim_ids || []).forEach(function (cid) {
+          var meta = cache.claims[cid] || {};
+          var card = dbEl("article", "db-claim");
+          card.id = "claim-" + cid;
+          card.appendChild(dbEl("span", "cid", cid));
+          card.appendChild(dbEl("span", "ctext", meta.text || "（实录只有 claim id）"));
+          li.appendChild(card);
+        });
+        if ((row.refs || []).length) {
+          var refs = dbEl("div", "db-refs");
+          refs.appendChild(dbEl("span", "", "引用："));
+          row.refs.forEach(function (cid) {
+            var href = dbSafeHref(dbClaimAnchor(cid));
+            if (!href) { refs.appendChild(dbEl("span", "", cid)); return; }
+            var a = dbEl("a", "", cid);
+            a.href = href;
+            a.setAttribute("data-evidence", cid);
+            refs.appendChild(a);
+          });
+          li.appendChild(refs);
+        }
+      });
+      list.appendChild(li);
+    });
+    pane.appendChild(list);
+
+    pane.appendChild(dbEl("div", "db-sec-title", "立场分组"));
+    var stance = dbEl("div", "db-stance");
+    [["support", "支持"], ["oppose", "反对"], ["undecided", "未决"]].forEach(function (pair) {
+      var box = dbEl("section", "db-stance-box " + pair[0]);
+      box.appendChild(dbEl("h5", "", pair[1] + "（" + view.groups[pair[0]].length + "）"));
+      view.groups[pair[0]].forEach(function (item) {
+        var row = dbEl("div", "db-kv");
+        row.appendChild(dbEl("code", "", item.id));
+        row.appendChild(dbEl("span", "", " · 第 " + item.round + " 轮 " + item.role + "：" + item.text));
+        box.appendChild(row);
+      });
+      stance.appendChild(box);
+    });
+    pane.appendChild(stance);
+
+    if (view.verdict || view.closed) {
+      pane.appendChild(dbEl("div", "db-sec-title", "裁决与收口"));
+      var pairBox = dbEl("div", "db-pair");
+      var vBox = dbEl("section", "db-pair-box");
+      vBox.appendChild(dbEl("h5", "", "裁决（judge，第 5 轮）"));
+      vBox.appendChild(dbEl("div", "db-kv", view.verdict
+        ? "结论见事件正文；引用：" + (view.verdict.refs || []).join("、")
+        : "（还没有裁决）"));
+      pairBox.appendChild(vBox);
+      var cBox = dbEl("section", "db-pair-box");
+      cBox.appendChild(dbEl("h5", "", "收口（第 6 轮）"));
+      cBox.appendChild(dbEl("div", "db-kv", view.closed
+        ? "已按 verdict_issued 收口" : "（还没有收口）"));
+      pairBox.appendChild(cBox);
+      pane.appendChild(pairBox);
+    }
+
+    if (view.dissents.length) {
+      pane.appendChild(dbEl("div", "db-sec-title", "未采纳的异议（保留）"));
+      var dissent = dbEl("section", "db-dissent");
+      dissent.appendChild(dbEl("h5", "", "综合稿没有采纳，但不折叠、不删除（" + view.dissents.length + "）"));
+      view.dissents.forEach(function (item) {
+        var row = dbEl("div", "db-kv");
+        row.appendChild(dbEl("code", "", item.id));
+        row.appendChild(dbEl("span", "", "（第 " + item.round + " 轮 " + item.role + "）：" + item.text));
+        dissent.appendChild(row);
+      });
+      pane.appendChild(dissent);
+    }
+  }
+
+  function debateMergeRows(tid, rows) {
+    var cache = debateCache[tid];
+    if (!cache || !cache.loaded || !rows || !rows.length) return;
+    var seen = Object.create(null);
+    cache.lines.forEach(function (r) { if (r.idem) seen[r.idem] = true; });
+    rows.forEach(function (r) {
+      if (!r.idem || seen[r.idem]) return;
+      seen[r.idem] = true;
+      cache.lines.push(r);
+    });
+    cache.lines.sort(function (a, b) {
+      var ra = Number(a.round) || 0;
+      var rb = Number(b.round) || 0;
+      if (ra !== rb) return ra - rb;
+      return String(a.idem || "") < String(b.idem || "") ? -1 : 1;
+    });
+    if (detailTid === tid && debatePane() && !debatePane().hidden) debateRender(tid);
+  }
+
+  function debateKeydown(ev) {
+    var pane = debatePane();
+    if (!pane) return;
+    var items = Array.prototype.slice.call(pane.querySelectorAll(".db-round"));
+    if (!items.length) return;
+    var idx = items.indexOf(document.activeElement);
+    if (ev.key === "ArrowDown" || ev.key === "PageDown") {
+      ev.preventDefault();
+      var next = items[Math.min(items.length - 1, idx + 1)] || items[0];
+      next.focus();
+    } else if (ev.key === "ArrowUp" || ev.key === "PageUp") {
+      ev.preventDefault();
+      var prev = items[Math.max(0, idx - 1)] || items[items.length - 1];
+      prev.focus();
+    } else if (ev.key === "Home") {
+      ev.preventDefault();
+      items[0].focus();
+    } else if (ev.key === "End") {
+      ev.preventDefault();
+      items[items.length - 1].focus();
+    } else if (ev.key === "Enter") {
+      var cur = idx >= 0 ? items[idx] : null;
+      var link = cur ? cur.querySelector("a[data-evidence]") : null;
+      if (link && dbSafeHref(link.getAttribute("href"))) {
+        ev.preventDefault();
+        link.click();
+      }
+    }
   }
 
   function loadCardDetail(tid) {
@@ -2131,10 +2530,16 @@
 
   /* ----- 深链 #T-xxxx ----- */
 
-  function tidFromHash() {
+  function hashTarget() {
     var raw = String(location.hash || "").replace(/^#/, "").trim();
-    var m = raw.match(/^(T-\d{3,5})$/i);
-    return m ? m[1].toUpperCase() : "";
+    var m = raw.match(/^(T-\d{3,5})(?:\/debate)?$/i);
+    if (!m) return null;
+    return { tid: m[1].toUpperCase(), tab: /\/debate$/i.test(raw) ? "debate" : "overview" };
+  }
+
+  function tidFromHash() {
+    var target = hashTarget();
+    return target ? target.tid : "";
   }
 
   function setHash(tid) {
@@ -2148,11 +2553,15 @@
   }
 
   function bindHash() {
-    pendingHashTid = tidFromHash();
+    var boot = hashTarget();
+    pendingHashTid = boot ? boot.tid : "";
+    debateOpenTab = boot ? boot.tab : "overview";
     window.addEventListener("hashchange", function () {
-      var tid = tidFromHash();
-      if (!tid) return;
-      if (tid !== detailTid) openCardDetail(tid, null);
+      var target = hashTarget();
+      if (!target) return;
+      debateOpenTab = target.tab;
+      if (target.tid !== detailTid) openCardDetail(target.tid, null);
+      else if (debatePane()) debateSelectTab(target.tab, target.tid, false);
     });
   }
 
@@ -2330,6 +2739,10 @@
       if (payload.type === "event" || payload.tid) {
         appendEvent(payload.event || payload, true);
         scheduleRefresh(1500);
+        return;
+      }
+      if (payload.debate && payload.tid) {
+        debateMergeRows(payload.tid, payload.debate);
         return;
       }
       if (payload.type === "heartbeat" || payload.ping) {
