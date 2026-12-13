@@ -195,6 +195,74 @@ human-only 1 个（agent 端看不到）：card_approve
 只读工具用 `hive.py status --json` 顶上，**写工具一律 `E_RELAY_UNAVAILABLE`**（hive CLI 没有 claim/result 的机器接口，硬凑就是假成功）。
 审计行的 `kernel` 字段写 `cli-fallback`，谁都能一眼看出这条记录不是内核直连。
 
-## 9. 快速开始（由 T-0829 补，占位）
+## 9. 快速开始（照抄就能跑，T-0829）
 
-三种客户端配置片段 + `scripts/mcp_demo.sh` + 故障排查命令。
+三步：**起服务 → 接客户端 → 看一轮结果**。下面的 `<...>` 全部是占位符，仓库里没有真值。
+
+### 9.1 先自证（30 秒，不碰任何外部服务）
+
+```bash
+python3 scripts/mcp_demo.py --selftest      # 或 bash scripts/mcp_demo.sh --selftest，同判据同退出码
+python3 scripts/mcp_config_check.py examples/mcp/config/*.json
+```
+
+第一条会在临时目录里生成两把演示密钥、起两个 stdio 服务，走「客户端建卡 → worker 领卡提交 → 客户端读回」，
+并且**故意**跑两条反例（假租约提交、重复提交不同结果）确认它们被拒。第二条校验三份客户端配置片段（占位符、无绝对路径、无真 token）。
+
+> demo 里没有真的 relay：房间层的租约与结果直接落在临时 store 上（等价于一个「fake relay」），
+> 所以这条命令不依赖网络、不依赖任何私有文件，也不会碰你本机的真实密钥。
+
+### 9.2 起一个真服务
+
+```bash
+printf '%s' '<64位hex私钥>' > /tmp/hiveteam-demo.hex && chmod 600 /tmp/hiveteam-demo.hex
+python3 mcp/room_server.py --agent <你的agent> --key-file /tmp/hiveteam-demo.hex --rooms hiveteam
+```
+
+缺 `--agent` / `--key-file` 会立刻退 2 并打 `E_AUTH_MISSING`；`hive_store.py` 找不到也会退 2 并打 `E_RELAY_UNAVAILABLE`。
+要 HTTP 就把最后加上 `--http --port 8765`（`POST /mcp`、`GET /healthz`）。
+
+### 9.3 用示例客户端走一轮
+
+stdio 客户端（不用装任何 SDK）：
+
+```bash
+python3 examples/mcp/stdio_client.py --agent <你的agent> --key-file /tmp/hiveteam-demo.hex --whoami
+python3 examples/mcp/stdio_client.py <同上> --create "我的第一张卡"
+python3 examples/mcp/stdio_client.py <同上> --claim T-1001 --minutes 20
+python3 examples/mcp/stdio_client.py <同上> --submit T-1001 --lease <lease_id> --summary "做完了"
+python3 examples/mcp/stdio_client.py <同上> --get T-1001
+python3 examples/mcp/stdio_client.py <同上> --audit
+```
+
+HTTP 客户端（服务得先带 `--http` 起）：
+
+```bash
+python3 examples/mcp/http_client.py --url http://127.0.0.1:8765/mcp --health
+python3 examples/mcp/http_client.py --url http://127.0.0.1:8765/mcp --whoami
+```
+
+### 9.4 三份客户端配置片段
+
+| 文件 | 客户端 | 形态 |
+| --- | --- | --- |
+| `examples/mcp/config/claude_desktop.json` | Claude Desktop 一类（`mcpServers` + `command/args`） | stdio |
+| `examples/mcp/config/cursor.json` | Cursor 一类（同一形状，多 `--host`） | stdio |
+| `examples/mcp/config/generic_streamable_http.json` | 通用 HTTP 客户端（`transport: http` + `url`） | HTTP |
+
+复制、把 `<PYTHON>` / `<REPO>` / `<KEY_FILE_PATH>` / `<TOKEN>` / `<HIVE_DIR>` 换成你自己的值即可。
+**改完先跑** `python3 scripts/mcp_config_check.py <你的配置>`：它会把绝对路径、真 token、缺 `room_server.py`、缺占位符逐条报出来（R1–R7）。
+
+## 10. 故障排查
+
+| 现象 | 错误码 | 为什么 | 怎么修 | 复现命令 |
+| --- | --- | --- | --- | --- |
+| 服务秒退，客户端说「server 提前退出」 | `E_AUTH_MISSING` / `E_TOKEN_INVALID` | 缺 `--agent`/`--key-file`，或 token 不在台账 / 已过期 / 与 agent 绑定不符 | 补齐参数；让管理员重新签发 token | `python3 mcp/room_server.py --agent a --rooms hiveteam < /dev/null`（退出 2，stderr 是 `E_AUTH_MISSING`） |
+| 起服务就报内核不可用 | `E_RELAY_UNAVAILABLE` | 找不到 `hive_store.py`（`--hive-dir`/`HIVE_DIR`/`~/.hive`/仓旁 `hive/` 全没有），或 store 打不开 | 把 `HIVE_DIR` 指向有 `hive_store.py` 的目录；**不要**把 `--allow-cli-fallback` 当解药（它只撑只读） | `python3 mcp/room_server.py --agent a --key-file k.hex --hive-dir /tmp/空目录 --rooms hiveteam < /dev/null` |
+| 证据被拒 | `E_CONTRACT_VIOLATION` | `ref` 是绝对路径或含 `.hive` | 换成仓内相对路径（`docs/x.md`） | `python3 -m pytest -q tests/test_mcp_demo.py::test_error_contract_violation` |
+| 提交被拒，说租约不归你 / 已过期 | `E_NO_LEASE` | 租约过期、`lease_id` 对不上、租约在别人手上（那种给 `E_LEASE_HELD`） | 重新 `card_claim`；别把「报错」当「成功」 | `tests/test_mcp_demo.py::test_error_lease_expired`（把 `claims.lease_until` 拨到过去再交活） |
+| 同一张卡交两次 | `E_CONFLICT` | 同内容重复 = 幂等（返回 `idempotent: true`）；不同内容 = 冲突 | 要改结果得先 `card_claim` 重新拿租约 | `tests/test_mcp_demo.py::test_error_duplicate_submit_conflict` |
+| 领卡被拒 | `E_LEASE_HELD` | 卡被别的 agent 持有有效租约 | `card_await` 等释放，别重试轰炸 | `python3 examples/mcp/stdio_client.py` 两个不同 `--agent` 抢同一张卡 |
+
+所有错误都是**结构化**的：JSON-RPC 正常返回 + `isError: true` + `{ok:false, code, http, message, hint}`；
+示例客户端遇到工具错误退 3、协议错误退 1，**不会出现退出 0 的假成功**。
