@@ -52,6 +52,110 @@ from datetime import datetime, timezone
 VERSION = "0.8.0"
 CONTRACT_VERSION = "hive.v0"
 
+# 契约校验时把事件类型落到 schema 的具体分支，报错才能点到字段
+CONTENT_BRANCH = {
+    "card.created": "created",
+    "card.claimed": "claimed",
+    "card.approved": "approved",
+    "card.landed": "landed",
+    "card.blocked": "blocked",
+}
+
+# T-0806：给离线集成测试/门禁看的进程内计数器。
+# 只回答“这一轮/这次进程里发生了什么”，**不写 metrics.json**——运行指标归 T-0803
+# （G1-T03），两张卡不在同一处写盘，避免互相打架。
+STATS = {
+    "cycles": 0,
+    "events_planned": 0,
+    "events_published": 0,
+    "duplicates": 0,
+    "skipped": 0,
+    "contract_violations": 0,
+    "last_error": "",
+}
+
+
+def reset_stats() -> dict:
+    for key in STATS:
+        STATS[key] = 0
+    return STATS
+
+
+# T-0803（G1-T03）运维可观测：每轮结束落一份 metrics.json，看板 /api/metrics 直接读。
+# 路径可用 BRIDGE_METRICS_FILE 覆盖（测试必须覆盖，别写到真实家目录）。
+DEFAULT_METRICS_FILE = "~/.hiveteam/bridge/metrics.json"
+
+
+def metrics_file() -> str:
+    return os.path.expanduser(os.environ.get("BRIDGE_METRICS_FILE") or DEFAULT_METRICS_FILE)
+
+
+def _read_metrics_totals() -> dict:
+    try:
+        with open(metrics_file(), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_metrics(stats: dict, *, interval: float = 0.0, last_error: str = "") -> None:
+    """原子写 metrics.json：临时文件 + rename，写失败只告警，绝不影响本轮事件发布。"""
+    prev = _read_metrics_totals()
+    def _num(key):
+        try:
+            return int(prev.get(key) or 0)
+        except (TypeError, ValueError):
+            return 0
+    payload = {
+        "schema_version": 1,
+        "bridge_last_cycle_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "events_published_total": _num("events_published_total") + int(stats.get("events_published") or 0),
+        "contract_violations_total": _num("contract_violations_total") + int(stats.get("contract_violations") or 0),
+        "last_error": (last_error or stats.get("last_error") or "") or None,
+        "interval": float(interval or 0.0),
+    }
+    path = metrics_file()
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    try:
+        os.makedirs(directory, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".metrics-", dir=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, ensure_ascii=False, sort_keys=True)
+                fh.write("\n")
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except OSError as exc:
+        log("metrics.json 写盘失败（忽略，不影响发布）：%s" % exc)
+
+
+def write_stats(path: str) -> None:
+    """原子写一份计数器快照（临时文件 + rename），供 `--stats-file` 与测试用。"""
+    if not path:
+        return
+    payload = dict(STATS)
+    payload["schema_version"] = 1
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".stats-", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
 # D10 审批：只认这些人钥投的 emoji（Buzz reactions 用 emoji 字符，不是名字）
 APPROVAL_MARKS = ("👍", "+", "✅", "✔️", "✔")
 
@@ -142,8 +246,42 @@ def redact(text: str) -> str:
     return out
 
 
+_KEYLIKE = re.compile(r"(?:nsec1[0-9a-z]{20,}|[0-9a-f]{64})", re.IGNORECASE)
+
+
+def scrub(text) -> str:
+    """把形似密钥的串打码：nsec1… 与 64 位十六进制（pubkey/私钥）都不进日志。"""
+    return _KEYLIKE.sub("<redacted>", redact(str(text)))
+
+
 def log(msg: str) -> None:
-    sys.stderr.write("[bridge] %s\n" % redact(msg))
+    sys.stderr.write("[bridge] %s\n" % scrub(msg))
+
+
+# T-0803 结构化日志：一行一个 JSON，字段固定，看板/运维直接按字段过滤。
+# 只写 id、事件名、结果、耗时——密钥、正文、本机路径一律不进日志。
+LOG_FIELDS = ("tid", "event", "kind", "outcome", "duration_ms")
+
+
+def log_event(*, tid: str = "", event: str = "", kind: str = "bridge",
+              outcome: str = "", duration_ms=None, **extra) -> None:
+    payload = {
+        "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "component": "bridge",
+        "tid": scrub(tid)[:64],
+        "event": scrub(event)[:64],
+        "kind": str(kind)[:32],
+        "outcome": scrub(outcome)[:64],
+        "duration_ms": None if duration_ms is None else int(duration_ms),
+    }
+    for key, value in extra.items():
+        if key.startswith("_") or value is None:
+            continue
+        if isinstance(value, (int, float, bool)):
+            payload[key] = value
+        else:
+            payload[key] = scrub(value)[:200]
+    sys.stderr.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
 
 # --------------------------------------------------------------------------
@@ -1821,7 +1959,13 @@ def verify_content(cfg: Config, template: dict) -> str:
         with open(schema_path, encoding="utf-8") as fh:
             schema = json.load(fh)
         content = json.loads(template["content"])
-        errors = vc.validate(content, schema["$defs"]["content"], schema, "content")
+        # 先按事件类型落到具体分支再校验：oneOf 的报错只有“命中 0 个分支”，
+        # 定位不到字段；按 $defs.<event> 校验才能报出 actor.pubkey 这类具体路径。
+        branch = CONTENT_BRANCH.get(str(content.get("event") or ""))
+        if branch and branch in schema.get("$defs", {}):
+            errors = vc.validate(content, schema["$defs"][branch], schema, "content")
+        else:  # pragma: no cover - 未知事件类型才走 oneOf
+            errors = vc.validate(content, schema["$defs"]["content"], schema, "content")
     except Exception as exc:  # pragma: no cover
         return "校验器异常：%s" % exc
     return "；".join(errors[:3])
@@ -1829,7 +1973,22 @@ def verify_content(cfg: Config, template: dict) -> str:
 
 def run_cycle(cfg: Config, signers: dict, publisher, ledger: "Ledger", args,
               hive_writer=None, take_writer=None) -> int:
+    """跑一轮投影，并在退出时落一次计数器快照（`--stats-file`，T-0806）。"""
+    try:
+        return _run_cycle(cfg, signers, publisher, ledger, args,
+                          hive_writer=hive_writer, take_writer=take_writer)
+    finally:
+        try:
+            write_stats(getattr(args, "stats_file", "") or "")
+        except OSError as exc:  # pragma: no cover - 磁盘满等
+            log("计数器写盘失败（忽略）：%s" % exc)
+        write_metrics(STATS, interval=getattr(args, "interval", 0) or 0)
+
+
+def _run_cycle(cfg: Config, signers: dict, publisher, ledger: "Ledger", args,
+               hive_writer=None, take_writer=None) -> int:
     """跑一轮投影（原 `--once` 的全部逻辑）。常驻模式按间隔反复调用它。"""
+    STATS["cycles"] += 1
     cards = load_cards(cfg)
     leases = load_leases(cfg, cards)
     log("读到 %d 张卡、%d 条 lease" % (len(cards), len(leases)))
@@ -1859,6 +2018,7 @@ def run_cycle(cfg: Config, signers: dict, publisher, ledger: "Ledger", args,
         result_loader=lambda tid: load_result(cfg, tid),
         worktree_root=worktree_root,
     )
+    STATS["events_planned"] += len(planned)
 
     # D9：先把频道准备好（created 建私有频道 + 人成员；claimed 补 agent 成员）
     if not args.dry_run:
@@ -1894,6 +2054,7 @@ def run_cycle(cfg: Config, signers: dict, publisher, ledger: "Ledger", args,
         error = verify_content(cfg, item.template)
         if error:
             contract_errors += 1
+            STATS["contract_violations"] += 1
             planned.remove(item)
             skipped.append((item.tid, "contract_violation：%s" % error))
             log("跳过 %s（契约不合法）：%s" % (item.idem, error))
@@ -1912,11 +2073,13 @@ def run_cycle(cfg: Config, signers: dict, publisher, ledger: "Ledger", args,
             }, ensure_ascii=False))
         for tid, reason in skipped:
             log("skip %s：%s" % (tid, reason))
+        STATS["skipped"] += len(skipped)
         log("dry-run：%d 条待发事件，%d 条跳过" % (len(planned), len(skipped)))
         return EXIT_CONTRACT if (args.strict and contract_errors) else EXIT_OK
 
     published = duplicates = 0
     for item in planned:
+        publish_started = time.monotonic()
         try:
             result = publisher.publish(item.template, item.signer_role)
         except RelayUnreachable as exc:
@@ -1929,6 +2092,7 @@ def run_cycle(cfg: Config, signers: dict, publisher, ledger: "Ledger", args,
             ledger.mark_failed(item.tid, item.event, item.revision, item.idem, str(exc))
             ledger.save()
             return EXIT_RELAY
+        publish_ms = int(round((time.monotonic() - publish_started) * 1000))
         is_duplicate = "duplicate" in result.message.lower()
         if result.accepted or is_duplicate:
             ledger.mark_published(item.tid, item.event, item.revision, item.idem,
@@ -1947,6 +2111,9 @@ def run_cycle(cfg: Config, signers: dict, publisher, ledger: "Ledger", args,
                     "说明 CLI 改动了模板" % (item.event_id[:16], result.event_id[:16]))
             log("已发 %s → %s%s" % (item.idem, (result.event_id or item.event_id)[:16],
                                    "（duplicate，幂等）" if is_duplicate else ""))
+            log_event(tid=item.tid, event=item.event, kind="publish",
+                      outcome="duplicate" if is_duplicate else "accepted",
+                      duration_ms=publish_ms)
         else:
             log("relay 拒收 %s：%s" % (item.idem, result.message[:300]))
             ledger.mark_failed(item.tid, item.event, item.revision, item.idem, result.message)
@@ -1985,10 +2152,16 @@ def run_cycle(cfg: Config, signers: dict, publisher, ledger: "Ledger", args,
             log("审批已回写 hive：%s（%s）" % (tid, entry.get("event_id", "")[:16]))
     ledger.save()
 
+    STATS["events_published"] += published
+    STATS["duplicates"] += duplicates
+    STATS["skipped"] += len(skipped)
     for tid, reason in skipped:
         log("skip %s：%s" % (tid, reason))
     log("完成：待发 %d，成功 %d（其中 duplicate %d），跳过 %d"
         % (published + 0, published, duplicates, len(skipped)))
+    log_event(event="bridge.cycle", kind="cycle", outcome="ok",
+              published=published, duplicates=duplicates, skipped=len(skipped),
+              contract_violations=STATS["contract_violations"])
     if args.strict and contract_errors:
         return EXIT_CONTRACT
     return EXIT_OK
@@ -2107,8 +2280,11 @@ def run(argv=None, hive_writer=None, take_writer=None) -> int:
     parser.add_argument("--max-cycles", dest="max_cycles", type=int, default=0,
                         help="常驻模式最多跑几轮（0=无限，测试用）")
     parser.add_argument("--strict", action="store_true", help="契约校验失败则以 exit 4 退出")
+    parser.add_argument("--stats-file", default="",
+                        help="把本轮计数器（契约违规/已发/跳过）原子写到这个文件（T-0806 观测钩子）")
     parser.add_argument("--version", action="version", version=VERSION)
     args = parser.parse_args(argv)
+    reset_stats()
 
     try:
         cfg = Config.from_env(dry_run=args.dry_run)

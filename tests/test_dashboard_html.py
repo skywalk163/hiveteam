@@ -345,7 +345,11 @@ def test_web_readme_documents_contract():
 def test_script_identifiers_exist(html: str, script: str, doc: _Doc):
     refs = set(re.findall(r"\$\(\s*[\"']([^\"']+)[\"']\s*\)", script))
     refs |= set(re.findall(r"getElementById\(\s*[\"']([^\"']+)[\"']\s*\)", script))
-    missing = sorted(r for r in refs if r not in doc.ids)
+    # 脚本自己拼出来的节点（模板字符串里的 id="..."）运行时才进 DOM，静态解析看不到，
+    # 不算“引用不存在的 id”；但仍要求这个 id 确实由脚本创建，而不是凭空写错。
+    created = set(re.findall(r"""id=\\?['"]([^'"\\]+)\\?['"]""", script))
+    created |= set(re.findall(r'id=\\"([^"\\]+)\\"', script))
+    missing = sorted(r for r in refs if r not in doc.ids and r not in created)
     assert not missing, f"JS 引用了不存在的 id：{missing}"
 
 

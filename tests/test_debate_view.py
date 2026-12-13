@@ -9,7 +9,8 @@
    用 T-0818 的实录形状做 fixture，核对轮次/立场/引用/异议与 fixture 逐项一致。
 
 宽度与「不出视口」不靠截图谎报：这里卡的是「没有固定像素宽 + 有 480 断点」，
-真实浏览器截图由 `scripts/visual_check.sh` 在有浏览器的机器上补。
+真实浏览器截图由 `scripts/visual_check.py --shots` 在有浏览器的机器上补。
+（`scripts/visual_check.sh` 归 T-0810 的看板五状态基线，两者名字像但范围不同。）
 """
 from __future__ import annotations
 

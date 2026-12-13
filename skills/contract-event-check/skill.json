@@ -1,0 +1,62 @@
+{
+  "id": "contract-event-check",
+  "version": "0.1.0",
+  "capabilities": [
+    "contract"
+  ],
+  "inputs": {
+    "type": "object",
+    "properties": {
+      "task_id": {
+        "type": "string"
+      }
+    }
+  },
+  "outputs": {
+    "type": "object",
+    "properties": {
+      "ok": {
+        "type": "boolean"
+      },
+      "checks": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      },
+      "failed": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "ok",
+      "checks"
+    ]
+  },
+  "required_tools": [
+    "python3"
+  ],
+  "safety": {
+    "network": false,
+    "mutates": false,
+    "executes": false,
+    "human_review": true
+  },
+  "owner": "skywalk",
+  "files_sha256": {
+    "SKILL.md": "17c80dcc22f4dd85c34010064a066e39e5eb658088c8fe366f17e2a44f223815"
+  },
+  "evidence": {
+    "docs": [
+      "docs/p4-技能注册表.md",
+      "docs/事件映射契约.md"
+    ],
+    "verify": [
+      "python3 scripts/validate_contract.py",
+      "python3 -m pytest -q tests/test_skills_manifest.py"
+    ]
+  }
+}

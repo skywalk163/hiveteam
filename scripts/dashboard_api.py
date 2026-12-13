@@ -173,6 +173,114 @@ def mask_agent(value) -> str:
         _anon_taken.add(candidate)
         return candidate
 
+# T-0807 部署一致性闸门：接口版本 + 构建信息的唯一读法
+API_VERSION = "1"
+UNKNOWN = "unknown"
+
+
+# T-0803 运维指标：bridge 每轮落的 metrics.json，看板只读，缺/坏都不编数
+BRIDGE_LAG_WARN_MIN = 120.0
+BRIDGE_LAG_CRITICAL_MIN = 300.0
+
+
+def _default_bridge_metrics_file() -> Path:
+    env = os.environ.get("BRIDGE_METRICS_FILE")
+    if env:
+        return Path(os.path.expanduser(env))
+    return Path(os.path.expanduser("~/.hiveteam/bridge/metrics.json"))
+
+
+def read_bridge_metrics(path=None) -> tuple[dict, str]:
+    """读 bridge 的 metrics.json：返回 (data, state)，state ∈ ok / missing / corrupt。
+
+    - 缺文件：data={}，state=missing（页面显示“未知”，不显示 0）；
+    - 坏 JSON / 字段类型不对：state=corrupt，同样不编数。
+    """
+    target = Path(path) if path is not None else _default_bridge_metrics_file()
+    try:
+        raw = target.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}, "missing"
+    except OSError:
+        return {}, "corrupt"
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return {}, "corrupt"
+    if not isinstance(data, dict):
+        return {}, "corrupt"
+    cleaned = {}
+    for key in ("bridge_last_cycle_at", "last_error"):
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            cleaned[key] = value.strip()
+    for key in ("events_published_total", "contract_violations_total", "schema_version"):
+        value = data.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            cleaned[key] = int(value)
+    interval = data.get("interval")
+    if isinstance(interval, (int, float)) and not isinstance(interval, bool):
+        cleaned["interval"] = float(interval)
+    return cleaned, "ok"
+
+
+# T-0803 结构化日志：与 bridge 同一套字段（tid/event/kind/outcome/duration_ms），
+# 一行一个 JSON；密钥、正文、路径不进日志。
+LOG_FIELDS = ("tid", "event", "kind", "outcome", "duration_ms")
+_KEYLIKE = re.compile(r"(?:nsec1[0-9a-z]{20,}|[0-9a-f]{64})", re.IGNORECASE)
+
+
+def _scrub(value) -> str:
+    return _KEYLIKE.sub("<redacted>", str(value))
+
+
+def log_event(*, tid="", event="", kind="api", outcome="", duration_ms=None, **extra) -> None:
+    payload = {
+        "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "component": "api",
+        "tid": _scrub(tid)[:64],
+        "event": _scrub(event)[:64],
+        "kind": str(kind)[:32],
+        "outcome": _scrub(outcome)[:64],
+        "duration_ms": None if duration_ms is None else int(duration_ms),
+    }
+    for key, value in extra.items():
+        if key.startswith("_") or value is None:
+            continue
+        if isinstance(value, (int, float, bool)):
+            payload[key] = value
+        else:
+            payload[key] = _scrub(value)[:200]
+    sys.stderr.write(json.dumps(payload, ensure_ascii=False) + "\n")
+
+
+def build_info(root=None, environ=None) -> dict:
+    """读构建信息：`web/build-info.json`，环境变量可覆盖；取不到就是 unknown。
+
+    不伪造 commit、不把 build_time 回落成当前时间——「不知道」必须显示成 unknown，
+    否则发布校验会把旧版当新版放过去。
+    """
+    info = {"commit": UNKNOWN, "contract_version": UNKNOWN,
+            "build_time": UNKNOWN, "api_version": API_VERSION}
+    base = Path(root) if root is not None else Path(__file__).resolve().parents[1]
+    try:
+        raw = json.loads((base / "web" / "build-info.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw = {}
+    if isinstance(raw, dict):
+        for key in ("commit", "contract_version", "build_time"):
+            value = str(raw.get(key) or "").strip()
+            if value:
+                info[key] = value
+    env = os.environ if environ is None else environ
+    for key, name in (("commit", "HIVETEAM_BUILD_COMMIT"),
+                      ("contract_version", "HIVETEAM_CONTRACT_VERSION"),
+                      ("build_time", "HIVETEAM_BUILD_TIME")):
+        value = str(env.get(name) or "").strip()
+        if value:
+            info[key] = value
+    return info
+
 
 # --------------------------------------------------------------------------
 # 时间工具：hive 输出的时间戳是带 +08:00 的 ISO 串
@@ -941,6 +1049,11 @@ class Dashboard:
         self._last_error = ""
         self._attempted_at = 0.0
         self._fetches = 0
+        # T-0803 运维指标：命中/未命中、取数失败次数、启动时间
+        self._cache_hit = 0
+        self._cache_miss = 0
+        self._provider_failures = 0
+        self._started_at = time.time()
 
     # -- 读接口 -----------------------------------------------------------
     @property
@@ -963,9 +1076,13 @@ class Dashboard:
         """
         snap = self.cached()
         if snap is not None:
+            with self._lock:
+                self._cache_hit += 1
             if snap.stale:
                 self._kick_refresh()
             return snap
+        with self._lock:
+            self._cache_miss += 1
         self._kick_refresh()
         if wait and wait > 0:
             deadline = time.monotonic() + float(wait)
@@ -986,6 +1103,62 @@ class Dashboard:
         if snap is None:
             return self.refresh(force=True)
         return self.refresh_if_stale() or snap
+
+    def metrics(self, now=None, *, bridge_path=None, sse_clients=0) -> dict:
+        """T-0803：给 /api/metrics 的白名单指标。取不到的字段一律 null。"""
+        now = time.time() if now is None else float(now)
+        with self._lock:
+            snap = self._snapshot
+            hits, misses = self._cache_hit, self._cache_miss
+            failures = self._provider_failures
+            uptime = max(0.0, now - self._started_at)
+
+        data_age = None
+        data_level = None
+        if snap is not None:
+            age = snap.data_age_s
+            if age is not None:
+                data_age = round(float(age), 1)
+                data_level = _freshness(_parse_iso(snap.data_generated_at),
+                                        warn_s=snap.data_warn_s,
+                                        critical_s=snap.data_critical_s)["data_level"]
+
+        bridge_data, bridge_state = read_bridge_metrics(bridge_path)
+        lag = None
+        clock_skew = False
+        dt = _parse_iso(bridge_data.get("bridge_last_cycle_at", ""))
+        if dt is not None:
+            lag = now - dt.timestamp()
+            if lag < 0:  # 时钟回拨/机器不同步：不当成“数据很新”
+                clock_skew = True
+                lag = 0.0
+            lag = round(lag, 1)
+        interval = bridge_data.get("interval")
+        warn_s = max(BRIDGE_LAG_WARN_MIN, 2 * float(interval or 0))
+        critical_s = max(BRIDGE_LAG_CRITICAL_MIN, 3 * float(interval or 0))
+
+        return {
+            "generated_at": _iso(datetime.now(timezone.utc)),
+            "data_age_seconds": data_age,
+            "data_level": data_level,
+            "data_warn_s": float(snap.data_warn_s) if snap else DEFAULT_DATA_WARN_S,
+            "data_critical_s": float(snap.data_critical_s) if snap else DEFAULT_DATA_CRITICAL_S,
+            "bridge_state": bridge_state,
+            "bridge_last_cycle_at": bridge_data.get("bridge_last_cycle_at"),
+            "bridge_lag_seconds": lag,
+            "bridge_interval_seconds": interval,
+            "bridge_clock_skew": clock_skew,
+            "bridge_lag_warn_s": round(warn_s, 1),
+            "bridge_lag_critical_s": round(critical_s, 1),
+            "contract_violations": bridge_data.get("contract_violations_total"),
+            "events_published_total": bridge_data.get("events_published_total"),
+            "bridge_error": bridge_data.get("last_error"),
+            "sse_clients": int(sse_clients or 0),
+            "provider_failures": int(failures),
+            "cache_hit": int(hits),
+            "cache_miss": int(misses),
+            "uptime_seconds": round(uptime, 1),
+        }
 
     def card(self, tid):
         snap = self.cached()
@@ -1078,6 +1251,7 @@ class Dashboard:
             message = f"{type(exc).__name__}: {exc}"
             with self._lock:
                 self._last_error = message
+                self._provider_failures += 1
                 self._cond.notify_all()
             self._log(f"刷新失败：{message}")
             if snap is None:
@@ -1307,7 +1481,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path in ("/api", ""):
             self._send_json({"service": "hive-dashboard", "endpoints": [
                 "/api/summary", "/api/tasks.json", "/api/stream",
-                "/api/card/<tid>", "/api/leaderboard.json", "/api/healthz"]})
+                "/api/card/<tid>", "/api/leaderboard.json", "/api/proposals",
+                "/api/healthz", "/api/version", "/api/metrics"]})
             return
         if path == "/api/healthz":
             snap = self.server.dashboard.cached()
@@ -1322,6 +1497,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                          critical_s=snap.data_critical_s)["data_level"] if snap else "unknown",
                 "last_error": self.server.dashboard.last_error(),
             })
+            return
+        if path == "/api/metrics":
+            dashboard = self.server.dashboard
+            payload = dashboard.metrics(sse_clients=getattr(self.server, "sse_clients", 0))
+            state = payload.get("bridge_state")
+            if state != getattr(self.server, "last_bridge_state", None):
+                self.server.last_bridge_state = state
+                log_event(event="metrics.bridge_state", kind="metrics",
+                          outcome=state or "unknown",
+                          contract_violations=payload.get("contract_violations"))
+            self._send_json(payload)
+            return
+        if path == "/api/version":
+            info = build_info(getattr(self.server, "repo_root", None))
+            info["api_version"] = API_VERSION
+            self._send_json(info)
             return
         if path == "/api/summary":
             self._handle_summary()
@@ -1350,7 +1541,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._send_error_json(404, "not_found", f"没有这个接口：{path}",
                               endpoints=["/api/summary", "/api/tasks.json",
                                          "/api/stream", "/api/card/<tid>",
-                                         "/api/leaderboard.json", "/api/healthz"])
+                                         "/api/leaderboard.json", "/api/proposals",
+                                         "/api/healthz", "/api/version",
+                                         "/api/metrics"])
 
     # -- 具体接口 ---------------------------------------------------------
     def _handle_summary(self):
@@ -1569,6 +1762,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _handle_stream(self):
         dashboard = self.server.dashboard
+        lock = getattr(self.server, "sse_lock", None)
+        if lock is not None:
+            with lock:
+                self.server.sse_clients = int(getattr(self.server, "sse_clients", 0)) + 1
         interval = float(getattr(self.server, "stream_interval", DEFAULT_STREAM_INTERVAL) or 3.0)
         origin = self._cors_origin()
 
@@ -1604,6 +1801,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     })
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
+        finally:
+            if lock is not None:
+                with lock:
+                    self.server.sse_clients = max(
+                        0, int(getattr(self.server, "sse_clients", 1)) - 1)
 
     def _handle_leaderboard(self, query):
         """战绩榜（T-0753）：非货币声誉分，对外只给 ref，不泄内部账户名。"""
@@ -1686,7 +1888,8 @@ def make_server(dashboard, *, host=DEFAULT_HOST, port=DEFAULT_PORT,
                 allowed_origins=None, stream_interval=DEFAULT_STREAM_INTERVAL,
                 first_wait=0.0, verbose=False, web_dir=None,
                 max_tasks=DEFAULT_MAX_TASKS, tasks_mode=DEFAULT_TASKS_MODE,
-                leaderboard=None, proposals_file="", proposals_repo="", results_dir=""):
+                leaderboard=None, proposals_file="", proposals_repo="", results_dir="",
+                repo_root=None):
     server = ThreadingHTTPServer((host, int(port)), DashboardHandler)
     server.daemon_threads = True
     server.dashboard = dashboard
@@ -1711,6 +1914,9 @@ def make_server(dashboard, *, host=DEFAULT_HOST, port=DEFAULT_PORT,
         server.proposal_store = _proposals_api.ProposalStore(str(proposals_file))
         server.proposal_limiter = _proposals_api.RateLimiter()
     server.results_dir = str(results_dir or "")
+    server.repo_root = Path(repo_root).resolve() if repo_root else None
+    server.sse_clients = 0
+    server.sse_lock = threading.Lock()
     return server
 
 

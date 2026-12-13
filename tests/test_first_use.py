@@ -188,7 +188,10 @@ def test_no_write_requests_from_page():
 
 def test_read_only_api_paths_only():
     apis = set(re.findall(r'"(/api/[a-z0-9_./-]+)"', HTML))
-    allowed_prefix = ("/api/summary", "/api/stream", "/api/card", "/api/leaderboard")
+    # /api/metrics 由 G1-T03（运维条）引入，/api/version 由 G1-T02（构建戳）引入；
+    # 两者都是只读 GET，合并 G1 分支后页面会用到，故一并列入白名单。
+    allowed_prefix = ("/api/summary", "/api/stream", "/api/card",
+                      "/api/leaderboard", "/api/metrics", "/api/version")
     for a in apis:
         assert a == "/api/summary.json" or a.startswith(allowed_prefix), "越界接口：" + a
 
