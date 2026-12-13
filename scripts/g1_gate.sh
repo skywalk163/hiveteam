@@ -23,6 +23,7 @@ set -u
 SELF_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
 ROOT=${G1_GATE_ROOT:-$(cd -- "$SELF_DIR/.." && pwd)}
 PYTHON=${PYTHON:-python3}
+RUNDIR=""   # 逐段日志/临时表格放系统临时目录，不往仓里落垃圾
 
 ONLY=""
 JSON_OUT=""
@@ -179,7 +180,8 @@ run_one() {
     fi
 
     _t0=$(date +%s)
-    _log="$ROOT/.g1-gate-seg-$_id.log"
+    [ -n "$RUNDIR" ] || RUNDIR=$(mktemp -d 2>/dev/null || echo "/tmp/g1-gate-$$")
+    _log="$RUNDIR/seg-$_id.log"
     exec_both "$(seg_cmd "$_id")" >"$_log" 2>&1
     _code=$?
     _t1=$(date +%s)
@@ -225,8 +227,9 @@ run_one() {
 
 write_json() {
     _out=$1
-    printf '%s\n' "$ROWS" >"$ROOT/.g1-gate-rows.tsv"
-    "$PYTHON" - "$ROOT/.g1-gate-rows.tsv" "$_out" "$OVERALL" "$VERDICT_CODE" "$ROOT" <<'PY' 2>/dev/null || printf '（跳过 JSON：没有可用的 python3）\n'
+    _rows="$RUNDIR/rows.tsv"
+    printf '%s\n' "$ROWS" >"$_rows"
+    "$PYTHON" - "$_rows" "$_out" "$OVERALL" "$VERDICT_CODE" "$ROOT" <<'PY' 2>/dev/null || printf '（跳过 JSON：没有可用的 python3）\n'
 import datetime, json, sys
 rows_path, out, overall, code, root = sys.argv[1:6]
 segs = []
