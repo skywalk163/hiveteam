@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "hiveteam": {
+      "transport": "http",
+      "url": "http://<HOST>:<PORT>/mcp",
+      "headers": {
+        "authorization": "Bearer <TOKEN>"
+      }
+    }
+  }
+}
