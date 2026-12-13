@@ -10,7 +10,7 @@
 4. docs          — 技能注册表文档与收录规则在位
 5. py-compile    — 三个核心脚本能编译
 6. skills-tests  — `tests/test_skills_manifest.py`
-7. tree-hygiene  — skills/ 与 scripts/ 里没有缓存/临时/备份文件混入
+7. tree-hygiene  — skills/ 与 scripts/ 的**已提交**文件里没有缓存/临时/备份垃圾
 
 `--selftest` 只校验这张表本身（七项、命令目标都在），不执行 —— 给技能声明做
 「我声明的命令是真实存在且可解析的」这一层证明；`--run` 才真跑七项。
@@ -89,16 +89,16 @@ def check_skills_tests() -> tuple[bool, str]:
 
 
 def check_hygiene() -> tuple[bool, str]:
+    """看**已提交**的文件，不看工作区 —— 跑测试本身就会落 __pycache__，
+    那不是仓库脏，是正常产物（.gitignore 已挡）。这里抓的是「垃圾进了版本库」。"""
     bad = []
-    for rel in HYGIENE_DIRS:
-        base = os.path.join(ROOT, rel)
-        if not os.path.isdir(base):
-            bad.append("缺目录 %s" % rel)
-            continue
-        for cur, dirs, files in os.walk(base):
-            for name in list(dirs) + files:
-                if any(tok in name for tok in HYGIENE_BAD):
-                    bad.append(os.path.relpath(os.path.join(cur, name), ROOT))
+    p = subprocess.run(["git", "ls-files", "--", *HYGIENE_DIRS],
+                       cwd=ROOT, capture_output=True, text=True)
+    if p.returncode != 0:
+        return False, "git ls-files 失败：%s" % (p.stderr or "").strip()
+    for rel in p.stdout.splitlines():
+        if any(tok in rel for tok in HYGIENE_BAD):
+            bad.append(rel)
     for name in os.listdir(os.path.join(ROOT, "skills")):
         d = os.path.join(ROOT, "skills", name)
         if not os.path.isdir(d):
@@ -106,7 +106,7 @@ def check_hygiene() -> tuple[bool, str]:
         for need in ("SKILL.md", "skill.json"):
             if not os.path.isfile(os.path.join(d, need)):
                 bad.append("skills/%s 缺 %s" % (name, need))
-    return not bad, ("卫生问题：" + ", ".join(bad[:6])) if bad else "目录干净、技能包齐全"
+    return not bad, ("卫生问题：" + ", ".join(bad[:6])) if bad else "库内无垃圾文件、技能包齐全"
 
 
 CHECKS = [

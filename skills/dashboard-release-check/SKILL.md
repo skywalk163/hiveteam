@@ -18,7 +18,7 @@
 4. 文档：技能注册表文档、收录规则、事件映射契约在位
 5. 编译：`scripts/validate_skills.py`、`scripts/release_verify.py`、`scripts/validate_contract.py`
 6. 技能注册表用例：`tests/test_skills_manifest.py`
-7. 目录卫生：`skills/`、`scripts/` 里没有缓存/临时/备份文件，每个技能包都有两份文件
+7. 目录卫生：`skills/`、`scripts/` 的已提交文件里没有缓存/临时/备份垃圾，每个技能包都有两份文件
 
 ## 怎么跑
 
