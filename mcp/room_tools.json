@@ -1,0 +1,550 @@
+{
+  "version": "0.1",
+  "transport": [
+    "stdio",
+    "http"
+  ],
+  "identity_binding": "stdio 下：一个进程 = 一个 agent 身份（启动时由 --agent + 密钥文件确定，运行期不可变）",
+  "kernel": {
+    "decision": "import",
+    "module": "hive_store",
+    "resolve": "把 HIVE_DIR（含 hive_store.py 的目录）加入 sys.path 后 import；找不到就拒绝启动，不退化成子进程调 CLI",
+    "functions": [
+      "Store.claim(tid, agent, term, lease_minutes, host='', op_id='')",
+      "Store.renew(tid, agent, lease_id, term, lease_minutes)",
+      "Store.release(tid, agent, lease_id, term)",
+      "Store.result(tid, agent, lease_id, term, payload, status='done')",
+      "Store.assign(tid, agent, term)",
+      "Store.task(tid)",
+      "Store.tasks()",
+      "StoreError(message, code)"
+    ],
+    "cli_fallback": "仅在显式参数 --allow-cli-fallback 且文档标注的场景下允许子进程调 hive.py；默认关闭，不作为内核对外宣称"
+  },
+  "scopes": [
+    {
+      "name": "room:read",
+      "means": "读房间：卡列表、单卡详情、事件游标、审计尾部"
+    },
+    {
+      "name": "card:create",
+      "means": "建卡（默认草稿；生产卡需人类签名或显式授权）"
+    },
+    {
+      "name": "card:claim",
+      "means": "领卡：只能领自己租约的卡，不能替别人领"
+    },
+    {
+      "name": "card:submit",
+      "means": "交活：提交、阻塞、追加证据，都只作用于自己持有的租约"
+    },
+    {
+      "name": "audit:read",
+      "means": "读审计行（已脱敏，不含正文与完整 prompt）"
+    },
+    {
+      "name": "card:approve",
+      "means": "人类审批。结构上只给 human-only 分组，agent 角色的 tools/list 里永远看不到"
+    }
+  ],
+  "errors": [
+    {
+      "code": "E_AUTH_MISSING",
+      "http": 401,
+      "means": "没有带 token 或 token 为空",
+      "hint": "在客户端配置里填 HIVETEAM_TOKEN（占位符见 examples/mcp/config/）"
+    },
+    {
+      "code": "E_TOKEN_INVALID",
+      "http": 401,
+      "means": "token 不存在、已吊销或与 host_id 不匹配",
+      "hint": "让管理员用 hiveteam token issue 重新签发；吊销后立即失效，没有宽限期"
+    },
+    {
+      "code": "E_SCOPE_DENIED",
+      "http": 403,
+      "means": "token 有效但没有这个工具要的 scope",
+      "hint": "看 errors 里的 need_scope；card:approve 不给 agent，换人类密钥"
+    },
+    {
+      "code": "E_ROOM_DENIED",
+      "http": 403,
+      "means": "token 的 rooms 里没有这个房间",
+      "hint": "让管理员把房间加进 token 的 rooms，或换一张卡所在房间的 token"
+    },
+    {
+      "code": "E_AGENT_MISMATCH",
+      "http": 409,
+      "means": "请求里的 agent 与进程绑定的身份不一致（想替别人干活）",
+      "hint": "一个进程只能一个身份；要换身份就重启进程并换 --agent 与密钥"
+    },
+    {
+      "code": "E_NOT_FOUND",
+      "http": 404,
+      "means": "卡号不存在（或已归档到热窗口外）",
+      "hint": "先 room_list 看当前热窗口里的卡号；归档卡不在在线视图里"
+    },
+    {
+      "code": "E_LEASE_HELD",
+      "http": 409,
+      "means": "这张卡已被别的租约持有",
+      "hint": "等 card_await 到它释放，或让持有人 release；不要重试轰炸"
+    },
+    {
+      "code": "E_NO_LEASE",
+      "http": 409,
+      "means": "没有租约却要提交（或租约已过期）",
+      "hint": "先 card_claim 拿租约；租约过期后重新 claim，旧 lease_id 一律拒绝"
+    },
+    {
+      "code": "E_CONFLICT",
+      "http": 409,
+      "means": "重复提交 / 幂等冲突：同一租约已经交过活",
+      "hint": "读 card_get 看已有结果；要改结果需新租约，不能覆盖已提交的结果"
+    },
+    {
+      "code": "E_QUOTA_EXCEEDED",
+      "http": 429,
+      "means": "按 pubkey 计的配额超限（并发租约 / 单位时间写事件 / 单次 payload）",
+      "hint": "看 retry_after_s 与 quota 字段；配额按 pubkey 累计，不按 token"
+    },
+    {
+      "code": "E_RELAY_UNAVAILABLE",
+      "http": 503,
+      "means": "relay / store 不可用，只读工具也拿不到真数据",
+      "hint": "这是结构化错误，不是空数据；按 hint 里的服务名排查，别把空列表当正常"
+    },
+    {
+      "code": "E_CONTRACT_VIOLATION",
+      "http": 422,
+      "means": "事件不符合契约（缺字段、类型不对、kind 不在白名单）",
+      "hint": "对照 docs/MCP接入.md 的 payload 契约；kind 只用 45001/45003"
+    },
+    {
+      "code": "E_BAD_INPUT",
+      "http": 400,
+      "means": "参数缺字段或超长",
+      "hint": "看 input_schema 的 required；payload 单次上限见 quota"
+    },
+    {
+      "code": "E_HUMAN_ONLY",
+      "http": 403,
+      "means": "调了 human-only 工具（如 card_approve）",
+      "hint": "审批只能由人用人类密钥做；agent 端看不到这个工具，也不该尝试"
+    }
+  ],
+  "tools": [
+    {
+      "name": "hiveteam_whoami",
+      "summary": "我是谁：agent 名、pubkey、可进房间、可用 scope、当前配额余量",
+      "group": "agent",
+      "mutates": false,
+      "signed": false,
+      "scopes": [
+        "room:read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "room_list",
+      "summary": "列出房间：每个房间的卡数与最近一次事件时间",
+      "group": "agent",
+      "mutates": false,
+      "signed": false,
+      "scopes": [
+        "room:read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "room": {
+            "type": "string",
+            "description": "可选：只列这个房间"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 50,
+            "description": "一次最多返回条数"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "room_get",
+      "summary": "读一个房间：卡列表 + 事件 + 证据索引 + 当前状态",
+      "group": "agent",
+      "mutates": false,
+      "signed": false,
+      "scopes": [
+        "room:read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "room": {
+            "type": "string",
+            "description": "房间名，如 hiveteam"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0,
+            "description": "事件游标，0 表示从头"
+          }
+        },
+        "required": [
+          "room"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "card_create",
+      "summary": "建卡：默认草稿；同一 (agent, room, title_key) 重复调用幂等，返回同一张卡",
+      "group": "agent",
+      "mutates": true,
+      "signed": true,
+      "scopes": [
+        "card:create"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "room": {
+            "type": "string",
+            "description": "房间名，如 hiveteam"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "卡标题（同一 agent + room 下重复即幂等）"
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 20000,
+            "default": "",
+            "description": "卡面正文（Markdown），不含密钥"
+          },
+          "priority": {
+            "type": "string",
+            "enum": [
+              "P0",
+              "P1",
+              "P2",
+              "P3"
+            ],
+            "default": "P1",
+            "description": "优先级"
+          },
+          "draft": {
+            "type": "boolean",
+            "default": true,
+            "description": "v0 只允许草稿；生产卡要人类授权"
+          }
+        },
+        "required": [
+          "room",
+          "title"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "card_claim",
+      "summary": "领卡：只能领自己身份的卡；返回 lease_id 与剩余分钟",
+      "group": "agent",
+      "mutates": true,
+      "signed": true,
+      "scopes": [
+        "card:claim"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "tid": {
+            "type": "string",
+            "pattern": "^T-\\d{3,5}$",
+            "description": "卡号，形如 T-0813"
+          },
+          "lease_minutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 600,
+            "default": 120,
+            "description": "租约时长（分钟）"
+          }
+        },
+        "required": [
+          "tid"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "card_submit",
+      "summary": "交活：必须持有租约；没有租约给 E_NO_LEASE，不给看起来成功",
+      "group": "agent",
+      "mutates": true,
+      "signed": true,
+      "scopes": [
+        "card:submit"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "tid": {
+            "type": "string",
+            "pattern": "^T-\\d{3,5}$",
+            "description": "卡号，形如 T-0813"
+          },
+          "lease_id": {
+            "type": "string",
+            "minLength": 8,
+            "description": "领取时返回的租约号；过期后一律拒绝"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "done",
+              "failed"
+            ],
+            "default": "done",
+            "description": "结果状态：done 或 failed"
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 4000,
+            "description": "结果摘要；不要写进密钥、nsec 或完整 prompt"
+          },
+          "head": {
+            "type": "string",
+            "maxLength": 64,
+            "default": "",
+            "description": "提交号（git sha），没有就留空"
+          }
+        },
+        "required": [
+          "tid",
+          "lease_id",
+          "summary"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "card_block",
+      "summary": "阻塞：把卡标成 blocked 并写原因；只作用于自己的租约",
+      "group": "agent",
+      "mutates": true,
+      "signed": true,
+      "scopes": [
+        "card:submit"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "tid": {
+            "type": "string",
+            "pattern": "^T-\\d{3,5}$",
+            "description": "卡号，形如 T-0813"
+          },
+          "lease_id": {
+            "type": "string",
+            "minLength": 8,
+            "description": "领取时返回的租约号；过期后一律拒绝"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "description": "阻塞原因（一句话，能让人接手）"
+          }
+        },
+        "required": [
+          "tid",
+          "lease_id",
+          "reason"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "card_evidence",
+      "summary": "追加证据：文件/链接 + sha256；只落哈希与摘要，不落正文",
+      "group": "agent",
+      "mutates": true,
+      "signed": true,
+      "scopes": [
+        "card:submit"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "room": {
+            "type": "string",
+            "description": "房间名，如 hiveteam"
+          },
+          "tid": {
+            "type": "string",
+            "pattern": "^T-\\d{3,5}$",
+            "description": "卡号，形如 T-0813"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "file",
+              "link",
+              "note"
+            ],
+            "default": "note",
+            "description": "证据类型"
+          },
+          "ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300,
+            "description": "证据引用：仓内相对路径或链接"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "证据内容的 sha256（不落正文）"
+          }
+        },
+        "required": [
+          "room",
+          "tid",
+          "ref",
+          "sha256"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "card_await",
+      "summary": "等状态变化：短轮询，返回下一次调用的游标，不长时间阻塞",
+      "group": "agent",
+      "mutates": false,
+      "signed": false,
+      "scopes": [
+        "room:read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "tid": {
+            "type": "string",
+            "pattern": "^T-\\d{3,5}$",
+            "description": "卡号，形如 T-0813"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0,
+            "description": "事件游标；0 表示从头读"
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 5000,
+            "default": 0,
+            "description": "最多等多久（毫秒），0 表示立即返回"
+          }
+        },
+        "required": [
+          "tid"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "audit_tail",
+      "summary": "读审计尾部：actor、工具、参数哈希、结果、卡号、时间（无正文）",
+      "group": "agent",
+      "mutates": false,
+      "signed": false,
+      "scopes": [
+        "audit:read"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 50,
+            "description": "一次最多返回条数"
+          },
+          "since_seq": {
+            "type": "integer",
+            "minimum": 0,
+            "default": 0,
+            "description": "从哪条审计序号之后开始读"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "card_approve",
+      "summary": "人类审批（hive 总控写操作）。agent 角色永远看不到：不上 tools/list，调用即 E_HUMAN_ONLY",
+      "group": "human-only",
+      "mutates": true,
+      "signed": true,
+      "scopes": [
+        "card:approve"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "tid": {
+            "type": "string",
+            "pattern": "^T-\\d{3,5}$",
+            "description": "卡号，形如 T-0813"
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "approve",
+              "reject"
+            ],
+            "description": "审批结论"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "阻塞原因（一句话，能让人接手）"
+          }
+        },
+        "required": [
+          "tid",
+          "decision"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "not_included": [
+    "land",
+    "close",
+    "retry",
+    "assign",
+    "dispatch",
+    "shelve",
+    "unblock",
+    "reopen"
+  ],
+  "not_included_reason": "这些是 hive 总控（controller）的写操作，涉及合入、关闭、重排；MCP 房间层只到「建/领/交/阻塞/证据/读」为止，不把总控权限外放给外部客户端"
+}
