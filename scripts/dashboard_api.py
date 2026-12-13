@@ -1884,13 +1884,24 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
 
+class _ThreadingServer(ThreadingHTTPServer):
+    """T-0832 负载基线抓到的：默认 backlog=5，50 个 SSE 客户端同时连会有一批被 RST。
+
+    `request_queue_size` 必须在 `server_activate()` 之前生效，所以只能靠类属性，
+    实例上再赋值已经晚了。只影响接入排队，不改变任何响应语义。
+    """
+
+    request_queue_size = 256
+    daemon_threads = True
+
+
 def make_server(dashboard, *, host=DEFAULT_HOST, port=DEFAULT_PORT,
                 allowed_origins=None, stream_interval=DEFAULT_STREAM_INTERVAL,
                 first_wait=0.0, verbose=False, web_dir=None,
                 max_tasks=DEFAULT_MAX_TASKS, tasks_mode=DEFAULT_TASKS_MODE,
                 leaderboard=None, proposals_file="", proposals_repo="", results_dir="",
                 repo_root=None):
-    server = ThreadingHTTPServer((host, int(port)), DashboardHandler)
+    server = _ThreadingServer((host, int(port)), DashboardHandler)
     server.daemon_threads = True
     server.dashboard = dashboard
     server.allowed_origins = tuple(allowed_origins or ())
