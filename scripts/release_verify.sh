@@ -18,6 +18,12 @@
 #   6 /zh-stack.html = 200
 #   7 /api/card/<tid> = 200
 #
+# G3-T05 接入（只此一处）：客户端互操作一致性套件挂在这里，发布前先跑 conformance，
+# 再谈「线上是不是这版代码」——先把客户端能不能接上验了。
+#
+#   sh scripts/release_verify.sh --conformance mcp --conformance-only   # 纯离线，不需要 --base
+#   sh scripts/release_verify.sh --base <url> --expect-commit <sha> --conformance cli
+#
 # 退出码：0 全绿；1 有 FAIL；2 用法/环境错误。
 
 set -u
@@ -27,6 +33,8 @@ EXPECT=""
 TID="T-0001"
 SELFTEST=0
 STAMP_ONLY=0
+CONFORMANCE=""
+CONF_ONLY=0
 PYTHON=${PYTHON:-python3}
 
 usage() {
@@ -37,6 +45,8 @@ usage() {
   --expect-commit <sha>  期望上线的 commit（完整或前 7+ 位均可）
   --tid <T-xxxx>         用来探 /api/card/<tid> 的已知卡号（默认 T-0001）
   --stamp-only           只核对构建戳与 /api/version（selftest 用）
+  --conformance <t>      先跑互操作一致性套件（mcp|cli|all），失败即 FAIL
+  --conformance-only     只跑一致性套件（纯离线，不需要 --base）
   --selftest             起本地静态站 + 故意旧版页面，验证闸门会红
   -h, --help             本帮助
 USAGE
@@ -54,6 +64,10 @@ while [ "$#" -gt 0 ]; do
                 TID="$2"; shift 2 ;;
         --tid=*) TID="${1#*=}"; shift ;;
         --stamp-only) STAMP_ONLY=1; shift ;;
+        --conformance) [ "$#" -ge 2 ] || { printf -- '--conformance 缺少取值\n' >&2; exit 2; }
+                       CONFORMANCE="$2"; shift 2 ;;
+        --conformance=*) CONFORMANCE="${1#*=}"; shift ;;
+        --conformance-only) CONF_ONLY=1; shift ;;
         --selftest) SELFTEST=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) printf '未知参数：%s\n\n' "$1" >&2; usage >&2; exit 2 ;;
@@ -189,7 +203,30 @@ raise SystemExit(0 if isinstance(data, dict) and data.get("name") else 1)' 2>/de
     [ "${c}" = "200" ] && ok "/api/card/${TID} = 200" || bad "/api/card/${TID} = ${c}（期望 200）"
 }
 
+check_conformance() {
+    target="$1"
+    [ -n "${target}" ] || target=mcp
+    conf_report=$(mktemp "${TMPDIR:-/tmp}/conf-report.XXXXXX") || return 1
+    conf_log="${conf_report}.log"
+    printf '        一致性套件：target=%s（离线，报告 %s）\n' "${target}" "${conf_report}"
+    "${PYTHON}" scripts/conformance.py --target "${target}" --report "${conf_report}" \
+        > "${conf_log}" 2>&1
+    conf_rc=$?
+    tail -n 12 "${conf_log}"
+    if [ "${conf_rc}" -eq 0 ]; then
+        ok "conformance ${target}：全部用例通过"
+        return 0
+    fi
+    bad "conformance ${target}：有用例失败（报告 ${conf_report}，hint 见报告与 docs/G3一致性报告-v0.md）"
+    return 1
+}
+
 run_checks() {
+    if [ "${CONF_ONLY}" -eq 1 ] || [ -n "${CONFORMANCE}" ]; then
+        printf '\n[release_verify] ---- 互操作一致性（G3-T05）----\n'
+        check_conformance "${CONFORMANCE:-mcp}" || true
+    fi
+    [ "${CONF_ONLY}" -eq 1 ] && return 0
     printf '\n[release_verify] base=%s expect=%s tid=%s\n' "${BASE}" "${EXPECT:-<未指定>}" "${TID}"
     check_stamp || true
     [ "${STAMP_ONLY}" -eq 1 ] && return 0
@@ -272,8 +309,10 @@ if [ "${SELFTEST}" -eq 1 ]; then
     exit $?
 fi
 
-[ -n "${BASE}" ] || { printf '缺少 --base <url>（或 --selftest）\n\n' >&2; usage >&2; exit 2; }
-have_curl || { printf '[release_verify] 需要 curl\n' >&2; exit 2; }
+if [ "${CONF_ONLY}" -eq 0 ]; then
+    [ -n "${BASE}" ] || { printf '缺少 --base <url>（或 --selftest / --conformance-only）\n\n' >&2; usage >&2; exit 2; }
+    have_curl || { printf '[release_verify] 需要 curl\n' >&2; exit 2; }
+fi
 command -v "${PYTHON}" >/dev/null 2>&1 || { printf '[release_verify] 需要 python3（PYTHON=...）\n' >&2; exit 2; }
 
 run_checks

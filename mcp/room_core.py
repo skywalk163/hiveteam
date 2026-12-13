@@ -20,6 +20,7 @@ import re
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -264,6 +265,34 @@ class RoomService:
                     machine_checker=lambda card, agent, digest: (True, []))
             return self._stores[room]
 
+    @contextmanager
+    def _cross_process_lock(self, room: str):
+        """房间级跨进程互斥（T-0832 领卡竞争用例抓到的：kernel 的 claim 是读-改-写，
+        两个进程同时 claim 会双双拿到租约）。
+
+        只包住**领卡这一小段**，不把整个请求串行化；Windows 没有 fcntl 时退化成进程内锁，
+        那种环境多 worker 仍可能撞，属已知边界（见 docs/G3一致性报告-v0.md）。
+        """
+        path = self._room_dir(room) / ".claim.lock"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            import fcntl  # POSIX；Windows 没有，退化成进程内锁
+        except ImportError:  # pragma: no cover - Windows
+            fcntl = None
+        fh = path.open("a+")
+        try:
+            if fcntl is not None:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            with self._lock:
+                yield
+        finally:
+            if fcntl is not None:
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            fh.close()
+
     def _append(self, room: str, name: str, row: dict) -> None:
         path = self._room_dir(room) / name
         with self._lock:
@@ -288,6 +317,10 @@ class RoomService:
     def audit_log(self, room: str, actor: str, tool: str, params: dict,
                   ok: bool, code: str = "", result: dict | None = None,
                   card: str = "", event_id: str = "") -> dict:
+        if self.rooms and room not in self.rooms:
+            # T-0832 一致性套件抓到的：越权房间被拒之后**不能**再去写它的审计
+            # （目录不存在会把 FileNotFoundError 抛出去、整条 stdio 连接陪葬）。
+            return {}
         rows = self._read(room, "audit.jsonl")
         row = {
             "seq": (rows[-1]["seq"] + 1) if rows else 1,
@@ -458,9 +491,10 @@ class RoomService:
         self._gate("card_claim", room, params)
         st = self.store(room)
         try:
-            res = st.claim(tid, self.identity.agent, self.term,
-                           int(params.get("lease_minutes") or 30),
-                           host=self.identity.host)
+            with self._cross_process_lock(room):
+                res = st.claim(tid, self.identity.agent, self.term,
+                               int(params.get("lease_minutes") or 30),
+                               host=self.identity.host)
         except self.kernel.StoreError as exc:
             code = str(getattr(exc, "code", "E_STORE"))
             mapping = {"E_TAKEN": "E_LEASE_HELD", "E_NO_TASK": "E_NOT_FOUND",
