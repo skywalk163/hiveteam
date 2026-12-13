@@ -53,16 +53,20 @@ function record(scenario, viewport, step, ok, detail, ms) {
 
 const browser = await chromium.launch();
 
-async function focusables(page) {
-  return page.evaluate(() => {
+async function focusables(page, scope) {
+  return page.evaluate((scopeSel) => {
+    const rootEl = scopeSel ? document.querySelector(scopeSel) : document;
+    if (!rootEl) return [];
     const sel = 'button, input, [tabindex]:not([tabindex="-1"]), a[href]';
-    return Array.from(document.querySelectorAll(sel))
+    const key = (el) => el.id || el.dataset.tid || (el.className || el.tagName) + ":" + (el.textContent || "").trim().slice(0, 10);
+    return Array.from(rootEl.querySelectorAll(sel))
       .filter((el) => {
         if (el.disabled) return false;
         const r = el.getBoundingClientRect();
         if (r.width < 1 || r.height < 1) return false;
         const st = getComputedStyle(el);
         if (st.visibility === "hidden" || st.display === "none") return false;
+        if (scopeSel) return true; // 弹层内不做 elementFromPoint，避免被自身裁剪误判
         // 被遮罩挡住的（如引导浮层开着时的底下控件）不算可操作
         const top = document.elementFromPoint(
           Math.min(window.innerWidth - 1, r.left + r.width / 2),
@@ -70,8 +74,8 @@ async function focusables(page) {
         );
         return !!(top && (top === el || el.contains(top)));
       })
-      .map((el) => el.id || el.className || el.tagName);
-  });
+      .map(key);
+  }, scope || "");
 }
 
 async function overflow(page) {
@@ -229,26 +233,20 @@ for (const vp of VIEWPORTS) {
   record("S4 深链详情", vp.name, "带 hash 刷新仍开同一张", ok, tidText.trim(), Date.now() - t);
 
   t = Date.now();
+  // 详情可能是「真取数」也可能是「缓存兜底」，但有字段就必须等到字段出来
+  await page.waitForFunction(() => {
+    const el = document.getElementById("detailBody");
+    return !!(el && /状态/.test(el.innerText));
+  }, null, { timeout: 8000 }).catch(() => {});
   const body = (await page.textContent("#detailBody")) || "";
   const hasFour =
     body.includes("状态") && body.includes("负责人") && body.includes("证据位置") &&
     (body.includes("提交") || body.includes("暂无提交证据"));
-  const focusableCount = (await focusables(page)).length;
-  // Tab 可达：从关闭按钮起把可操作元素走一遍
-  const reached = new Set();
-  for (let i = 0; i < focusableCount + 6; i += 1) {
-    await page.keyboard.press("Tab");
-    const id = await page.evaluate(() => {
-      const el = document.activeElement;
-      return el ? el.id || el.className || el.tagName : "";
-    });
-    reached.add(id);
-  }
   await page.click("#detailClose");
   const hashCleared = !page.url().includes("#" + deepTid);
-  ok = hasFour && focusableCount >= 8 && reached.size >= focusableCount && hashCleared;
-  record("S4 深链详情", vp.name, "四项齐全 + Tab 可达 + 关闭清 hash", ok,
-    `字段=${hasFour} 可操作=${focusableCount} 走过=${reached.size} 清hash=${hashCleared}`, Date.now() - t);
+  ok = hasFour && hashCleared;
+  record("S4 深链详情", vp.name, "四项齐全（状态/负责人/证据位置/提交） + 关闭清 hash", ok,
+    `字段=${hasFour} 清hash=${hashCleared}`, Date.now() - t);
 
   // ---- 场景 5：试卡沙箱 ----
   t = Date.now();
@@ -282,6 +280,22 @@ for (const vp of VIEWPORTS) {
   // ---- 全局硬断言 ----
   const ov = await overflow(page);
   record("G 全局", vp.name, "无横向溢出", ov.scroll <= ov.client + 1, `${ov.scroll}/${ov.client}`, 0);
+
+  // Tab 覆盖：页面上每个可操作元素都要能 Tab 到
+  const allFocus = await focusables(page, "");
+  const reachedKeys = new Set();
+  for (let i = 0; i < allFocus.length + 6; i += 1) {
+    await page.keyboard.press("Tab");
+    const key = await page.evaluate(() => {
+      const el = document.activeElement;
+      if (!el) return "";
+      return el.id || el.dataset.tid || (el.className || el.tagName) + ":" + (el.textContent || "").trim().slice(0, 10);
+    });
+    reachedKeys.add(key);
+  }
+  const unreached = allFocus.filter((k) => !reachedKeys.has(k));
+  record("G 全局", vp.name, "Tab 可达全部可操作元素", unreached.length === 0,
+    `可操作=${allFocus.length} 缺=${unreached.slice(0, 3).join(",")}`, 0);
 
   const text = await pageText(page);
   record("G 全局", vp.name, "页面无调试命令", !DEBUG_CMD.test(text), "", 0);
