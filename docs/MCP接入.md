@@ -1,7 +1,7 @@
 # HiveTeam MCP 接入（草案 v0）
 
 > 读这份前先看：[`G3索引.md`](G3索引.md) 里 G3-T01 一行；读完看 [`安全模型.md`](安全模型.md) 的 token 与配额，再看 [`AgentCLI接入.md`](AgentCLI接入.md)。
-> 本文覆盖 T-0827（接口草案）。服务实现见 §7，客户端样例见 §8（由 T-0828 / T-0829 补）。
+> 本文覆盖 T-0827（接口草案）与 T-0828（服务实现：§8）。客户端样例与快速开始见 §9（由 T-0829 补）。
 
 ## 0. 一句话
 
@@ -108,7 +108,93 @@ hive_store.StoreError                                                    # .code
 - `hive.py` 子进程只允许作为显式标注的 CLI 兜底（`--allow-cli-fallback`，默认关闭），且不得对外宣称是内核。
 - 不复制 `hive/mcp_server.py`：hive 那层是控制面工具（含总控写），房间层语义不同，复制一份会立刻分叉。
 
-## 8. 后续章节（由 T-0828 / T-0829 补，占位）
+## 8. 实现（T-0828：`mcp/room_server.py` + `mcp/room_core.py`）
 
-- 实现章节：`mcp/room_server.py` 的启动、工具分发、事件与审计格式、`--selftest` 输出。
-- 快速开始：三种客户端配置片段 + `scripts/mcp_demo.sh` + 故障排查命令。
+### 8.1 启动
+
+```bash
+python3 mcp/room_server.py --agent <你的 agent> --key-file <本机私钥.hex> --rooms hiveteam
+python3 mcp/room_server.py --selftest                       # 不连外部服务，只自证
+python3 mcp/room_server.py <同上> --http --port 8765        # 可选：POST /mcp，GET /healthz
+```
+
+环境变量等价：`HIVETEAM_AGENT` / `HIVETEAM_KEY_FILE` / `HIVETEAM_TOKEN` / `HIVETEAM_ROOMS` / `HIVE_DIR`。
+缺 `--agent` 或 `--key-file` **直接退出 2**（stderr 是 `E_AUTH_MISSING` 的 JSON），不会起一个「看似能连但没身份」的服务。
+`--key-file` 只收 64 位 hex；给了 `nsec…` 会被拒（别把 nsec 贴进配置和仓库）。
+
+**host 端 token**：给了 `HIVETEAM_TOKEN` 就按台账校验（`--token-file`，形状见 `docs/安全模型.md`）；
+没给 token 视为本机开发态。要区分「token 的 agent 绑定」用台账里的 `agent` 字段，`*` 表示不绑。
+
+### 8.2 身份与写边界（进程级，不靠调用方自觉）
+
+- 身份在构造时定死：`agent` / `pubkey` / `role` 之后不可变；请求参数里带 `agent` 或 `pubkey` **一律无效**，事件签名永远用本进程密钥。
+- 写操作三连校验：卡有租约 → 租约未过期 → 租约属于本 agent（且 `lease_id` 对得上）。差任何一条：
+  - 租约不在手 / 已过期 / `lease_id` 不符 → `E_NO_LEASE`
+  - 租约在别人手上 → `E_LEASE_HELD`
+- 没有租约提交**不会写结果**：store 层不拦这件事，房间层拦（`tests/test_mcp_server.py::test_no_lease_submit_is_refused_not_faked`）。
+
+### 8.3 工具分发
+
+- 方法：`initialize`（返回协议版本 + `serverInfo`）、`tools/list`（按角色过滤）、`tools/call`、`ping`；`notifications/*` 不回帧（回帧会噎住客户端）。
+- `tools/list` 与 `mcp/room_tools.json` 一一对应：**agent 角色看不到 `card_approve`**；人类角色（`--role human`）才看得到。
+- 工具出错走 JSON-RPC 正常返回 + `isError: true` + `structuredContent{ok:false, code, http, message, hint}`，客户端按 `code` 分支。
+- HTTP 是可选的第二 transport，`POST /mcp` 收单条 JSON-RPC，`GET /healthz` 探活；两者共用同一个 `RoomService`。
+
+### 8.4 存储布局（一个房间一份）
+
+```
+<rooms-dir>/rooms/<room>/store.db      # hive_store.Store：租约与结果的内核
+<rooms-dir>/rooms/<room>/audit.jsonl   # 每次调用一行（成功的和失败的都写）
+<rooms-dir>/rooms/<room>/events.jsonl  # 每个写操作一条签名事件
+<rooms-dir>/rooms/<room>/evidence.jsonl# 证据索引（只存引用与哈希）
+<rooms-dir>/rooms/<room>/created_index.json  # card_create 的幂等索引
+```
+
+### 8.5 事件格式（写操作才有）
+
+```json
+{"kind":45001,"pubkey":"<agent pubkey>","created_at":<秒>,
+ "tags":[["room","hiveteam"],["tool","card_claim"],["card","T-1001"],["agent","trae-mac"]],
+ "content":"<参数载荷的 sha256>","id":"<event id>","sig":"<128 位 hex>"}
+```
+
+`id = sha256(json([0,pubkey,created_at,kind,tags,content]))`，签名是 BIP340 schnorr（确定性，aux 全 0）。
+验签用 `mcp/nostr_sign.py` 的 `verify_hex(pubkey, event_hash(event), sig)`：改一个字节就验不过（测试里有篡改反例）。
+签名实现与仓内 `scripts/d6_nip42_auth.py` 同源并做了交叉校验（`test_sign_matches_d6_reference_implementation`）。
+
+### 8.6 审计格式（`audit_tail` 能还原一次完整调用）
+
+```json
+{"seq":7,"ts":"...","actor":"trae-mac","pubkey":"...","tool":"card_submit","card":"T-1001",
+ "params":{"room":"sha256:…","summary":"sha256:…"},"params_sha256":"…","ok":true,"code":"",
+ "event_id":"…","result_sha256":"…","kernel":"import"}
+```
+
+- 参数只留**键 + 哈希**，`token` / `nsec` / `sk` / `secret` 之类键的值直接写 `***`；
+- 失败的调用也写一行（`ok:false` + `code`），所以「没租约提交」能被追溯；
+- 审计与事件里**不写绝对家目录**，也不写 rooms-dir 路径（测试断言 `"/Users/"` 不出现）。
+
+### 8.7 `--selftest` 的输出
+
+```
+== HiveTeam MCP 房间服务 — selftest ==
+内核：import hive_store
+agent 可见 10 个：hiveteam_whoami, room_list, … , audit_tail
+human-only 1 个（agent 端看不到）：card_approve
+流程：建卡 T-1001（幂等 True）→ 领卡 lease 538228b0… → 无租约提交被拒 E_NO_LEASE → 交活 submitted
+审计：4 行，最后一行 actor=selftest tool=card_submit event=8da39703…
+客户端配置样例（占位符自己填…）
+结论：PASS（stdio 外壳 + 11 个工具 + 建/领/交/审计 在临时目录内自洽）
+```
+
+内核不在时 selftest 打 `结论：FAIL` 并退 1——**这是错误，不是空数据**。
+
+### 8.8 CLI 兜底（`--allow-cli-fallback`）的边界
+
+找不到 `hive_store.py` 时默认拒绝启动。显式加 `--allow-cli-fallback` 后：
+只读工具用 `hive.py status --json` 顶上，**写工具一律 `E_RELAY_UNAVAILABLE`**（hive CLI 没有 claim/result 的机器接口，硬凑就是假成功）。
+审计行的 `kernel` 字段写 `cli-fallback`，谁都能一眼看出这条记录不是内核直连。
+
+## 9. 快速开始（由 T-0829 补，占位）
+
+三种客户端配置片段 + `scripts/mcp_demo.sh` + 故障排查命令。
