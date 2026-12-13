@@ -1,0 +1,66 @@
+{
+  "id": "dashboard-release-check",
+  "version": "0.1.0",
+  "capabilities": [
+    "release",
+    "dashboard"
+  ],
+  "inputs": {
+    "type": "object",
+    "properties": {
+      "tag": {
+        "type": "string"
+      }
+    }
+  },
+  "outputs": {
+    "type": "object",
+    "properties": {
+      "ok": {
+        "type": "boolean"
+      },
+      "passed": {
+        "type": "integer"
+      },
+      "total": {
+        "type": "integer"
+      },
+      "checks": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      }
+    },
+    "required": [
+      "ok",
+      "passed",
+      "total"
+    ]
+  },
+  "required_tools": [
+    "python3",
+    "bash"
+  ],
+  "safety": {
+    "network": false,
+    "mutates": false,
+    "executes": true,
+    "executes_scope": "仓内脚本与用例",
+    "human_review": true
+  },
+  "owner": "skywalk",
+  "files_sha256": {
+    "SKILL.md": "f1a31e4abc6b401ea90fae53212462596ebe74d72d2949aa5cfddb7c35da8698"
+  },
+  "evidence": {
+    "docs": [
+      "docs/p4-技能注册表.md",
+      "docs/p4-辩论页.md"
+    ],
+    "verify": [
+      "bash scripts/release_verify.sh --selftest",
+      "python3 -m pytest -q tests/test_skills_manifest.py"
+    ]
+  }
+}
