@@ -1,0 +1,15 @@
+{
+  "name": "generic",
+  "label": "通用 shell：把 prompt 交给 `bash -lc`，由你自己的脚本决定怎么干活",
+  "command": ["bash", "-lc", "cat"],
+  "prompt_mode": "stdin",
+  "prompt_file": "",
+  "output_parser": "exit-code",
+  "resume_args": [],
+  "env_allowlist": ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR"],
+  "cwd": "worktree",
+  "timeout_s": 1800,
+  "auth_fail_patterns": [],
+  "writes_files": true,
+  "notes": "把 `cat` 换成你的 agent 命令即可；它只负责把 prompt 读进来，不替你决定做什么。"
+}

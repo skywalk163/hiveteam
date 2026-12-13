@@ -1,0 +1,27 @@
+{
+  "name": "fake",
+  "label": "假 CLI：只用于自证与测试（把 prompt 落成议题文件，再写一个 hello.txt）",
+  "command": [
+    "python3",
+    "{repo_root}/cli/fake_agent.py"
+  ],
+  "prompt_mode": "stdin",
+  "prompt_file": "",
+  "output_parser": "exit-code",
+  "resume_args": [],
+  "env_allowlist": [
+    "PATH",
+    "HOME",
+    "LANG",
+    "TMPDIR",
+    "FAKE_AGENT_SLEEP",
+    "FAKE_AGENT_FAIL"
+  ],
+  "cwd": "worktree",
+  "timeout_s": 120,
+  "auth_fail_patterns": [
+    "FAKE_AUTH_FAIL"
+  ],
+  "writes_files": true,
+  "notes": "测试专用；不在 docs 里当真实客户端推荐。"
+}

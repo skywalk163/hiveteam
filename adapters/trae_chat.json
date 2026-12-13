@@ -1,0 +1,16 @@
+{
+  "name": "trae_chat",
+  "label": "Trae `chat`（编辑器窗口内的 chat，不是无头 CLI）",
+  "command": ["trae", "chat", "{prompt}"],
+  "prompt_mode": "arg",
+  "prompt_file": "",
+  "output_parser": "exit-code",
+  "resume_args": [],
+  "env_allowlist": ["PATH", "HOME", "LANG", "TMPDIR"],
+  "cwd": "worktree",
+  "timeout_s": 600,
+  "auth_fail_patterns": [],
+  "writes_files": false,
+  "enabled": false,
+  "blocked_reason": "本机 `trae chat` 会打开编辑器窗口并在会话里跑，没有无头模式、拿不到退出码；不满足「非交互 + 可判成败」，故不启用（写明原因，不硬凑）。"
+}
