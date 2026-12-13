@@ -27,7 +27,7 @@ bash scripts/release_verify.sh --selftest   # 只校验七项声明与目标文�
 bash scripts/release_verify.sh --run        # 真跑七项，逐项 PASS/FAIL
 ```
 
-Windows 上没有 bash 时用同一套判据的 Python 入口：`python3 scripts/release_verify.py --run`。
+Windows 上没有 bash 时用同一套判据的 Python 入口：`python3 scripts/repo_selfcheck.py --run`。
 
 ## 输入 / 输出
 

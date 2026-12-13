@@ -23,7 +23,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-CORE_SCRIPTS = ["scripts/validate_skills.py", "scripts/release_verify.py",
+CORE_SCRIPTS = ["scripts/validate_skills.py", "scripts/repo_selfcheck.py",
                 "scripts/validate_contract.py"]
 DOCS = ["docs/p4-技能注册表.md", "skills/README.md", "docs/事件映射契约.md"]
 DASHBOARD = "web/dashboard.html"
@@ -157,7 +157,7 @@ def main() -> int:
         return selftest()
     if argv[0] == "--run":
         return run()
-    print("用法: scripts/release_verify.py [--selftest|--run]")
+    print("用法: scripts/repo_selfcheck.py [--selftest|--run]")
     return 2
 
 

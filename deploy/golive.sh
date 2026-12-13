@@ -441,6 +441,39 @@ preflight() {
 }
 
 # ---------------------------------------------------------------- 2 起栈 -----
+stamp_dashboard() {
+    # T-0807：构建戳由脚本注入，页面仍是单文件；commit 取当前 HEAD。
+    local stamper="$REPO_ROOT/scripts/stamp_build.py" sha
+    [ -f "$stamper" ] || { warn "没有 scripts/stamp_build.py，跳过构建戳（/api/version 会是 unknown）"; return 0; }
+    sha=$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || true)
+    if [ -z "$sha" ]; then
+        warn "取不到 git HEAD，跳过构建戳（发布校验会因 unknown 判红）"
+        return 0
+    fi
+    if python3 "$stamper" --commit "$sha"; then
+        ok "看板已盖构建戳：${sha:0:12}（web/dashboard.html + web/build-info.json）"
+    else
+        die 3 "构建戳注入失败" "手工跑：python3 scripts/stamp_build.py --commit $sha"
+    fi
+}
+
+release_gate() {
+    # T-0807：reload 之后核对线上到底是不是这版；不一致直接非零退出。
+    local verifier="$REPO_ROOT/scripts/release_verify.sh" sha
+    [ -f "$verifier" ] || { warn "没有 scripts/release_verify.sh，跳过发布校验"; return 0; }
+    sha=$(git -C "$REPO_ROOT" rev-parse --short=12 HEAD 2>/dev/null || true)
+    if [ -z "$sha" ]; then
+        warn "取不到 git HEAD，跳过发布校验"
+        return 0
+    fi
+    if bash "$verifier" --base "https://$DOMAIN" --expect-commit "$sha"; then
+        ok "发布校验通过：线上就是 $sha"
+        return 0
+    fi
+    fail "发布校验未通过：期望 $sha，线上不是这一版（详见上面的 release_verify 输出）"
+    return 1
+}
+
 bring_up() {
     step "2/5 起栈（幂等：up -d，不删卷）"
     local envs=(ACME_EMAIL="$ACME_EMAIL")
@@ -450,10 +483,13 @@ bring_up() {
     if [ "$DRY_RUN" -eq 1 ]; then
         printf '  将执行（环境：ACME_EMAIL=<已设置> DASHBOARD_API_UPSTREAM=%s）：\n' \
                "${API_UPSTREAM:-dashboard-api:$DASHBOARD_API_PORT}"
+        printf '    python3 scripts/stamp_build.py --commit <HEAD>   # 给看板盖构建戳（T-0807）\n'
         print_compose_cmd
         printf '    up -d --remove-orphans\n'
         return 0
     fi
+
+    stamp_dashboard
 
     if ! env "${envs[@]}" compose up -d --remove-orphans; then
         die 3 "compose up 失败" \
@@ -621,8 +657,13 @@ verify_stack() {
     check_nip11 "$domain" || failed=1
     if [ "$SKIP_DASHBOARD" -eq 0 ]; then
         check_dashboard "$domain" || failed=1
+        if [ "$failed" -eq 0 ]; then
+            release_gate || failed=1
+        else
+            warn "看板验收已失败，跳过发布校验（先修看板再看版本）"
+        fi
     else
-        warn "已按 --skip-dashboard 跳过看板验收"
+        warn "已按 --skip-dashboard 跳过看板验收与发布校验"
     fi
 
     # 明文 8443 不应对外（只有 WARN：安全组层面不归本脚本管）

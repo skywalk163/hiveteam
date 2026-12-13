@@ -187,7 +187,7 @@ def test_首批技能声明的命令目标真实存在():
 def test_释放自检的七项声明成立():
     import subprocess
     import sys
-    p = subprocess.run([sys.executable, "scripts/release_verify.py", "--selftest"],
+    p = subprocess.run([sys.executable, "scripts/repo_selfcheck.py", "--selftest"],
                        cwd=str(ROOT), capture_output=True, text=True)
     assert p.returncode == 0, p.stdout + p.stderr
     assert "七项" in p.stdout
