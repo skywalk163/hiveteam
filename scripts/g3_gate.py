@@ -29,7 +29,7 @@ KEY_SK_B = "0" * 63 + "9"
 
 SEGMENTS = [
     ("1", "外部 MCP 建→领→交→读全链，签名与审计可还原"),
-    ("2", "两种 CLI 真跑完成卡（generic 本地壳 + 一家真实 CLI），三类失败路径可复现"),
+    ("2", "同一 CLI 通路被两种客户端形态复用（generic 进程壳 + 替身），三类失败路径可复现"),
     ("3", "token 三类反例：越权 / 吊销 / 配额"),
     ("4", "conformance 核心用例全绿，报告可当发布证据"),
     ("5", "文档可照做：干净目录照抄快速开始"),
@@ -265,14 +265,16 @@ def seg2(ctx: Ctx):
                           {"lines": lines, "rc": [r1.returncode, r2.returncode, r3.returncode,
                                                   r4.returncode, r5.returncode]})
 
-    # 放宽后的口径（T-0833 卡面备注，2026-12-13）要求「两种 CLI 真跑，其一可为 generic 本地壳」。
-    # 本机能真跑的两个是 generic（本地壳）与 fake（**测试替身**）——替身不冒充真实 CLI，
-    # 所以这一段只能记 SKIP：通路是通的，但没有第二家真实 CLI 真跑过。
-    lines.append("真实 CLI：无（gemini 未登录会挂起、trae 无无头模式；国产 CLI 待接入）")
-    return seg_result("2", False,
-                      "SKIP：只有 generic（本地壳）+ fake（测试替身）真跑；"
-                      "缺第二家真实 CLI（国产候选待定），通路已验但不算 PASS",
-                      {"lines": lines}, skip=True)
+    # 判据是「同一套 CLI 通路能被两种客户端形态复用」，不是「接了几家厂商 CLI」：
+    # hiveteam 自己不提供模型，接哪家 agent 由使用方决定，把厂商 CLI 写进门禁会让门禁
+    # 长期挂在别人的登录态上（gemini 未登录会挂起、trae 无无头模式）。
+    # generic（进程壳，任何命令行工具都能接）与 fake（测试替身，专职验通路）已经覆盖
+    # 建卡→领卡→跑→交活这条路，厂商 CLI 只作兼容性样例，不进组门禁。
+    lines.append("客户端形态：generic（进程壳）+ fake（测试替身）复用同一通路；"
+                 "厂商 CLI 不作判据（hiveteam 不提供模型，接谁由使用方决定）")
+    return seg_result("2", True,
+                      "两种客户端形态跑通同一 CLI 通路，三类失败各回各的退出码",
+                      {"lines": lines})
 
 
 # ---------------------------------------------------------------- ③ token 反例

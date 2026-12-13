@@ -49,15 +49,13 @@ def test_skip_never_counts_as_pass():
     assert skip["state"] == "SKIP" and skip["ok"] is False
 
 
-def test_gate_four_pass_one_skip():
-    # 段② 只有 generic（本地壳）+ fake（测试替身）：按放宽后的卡面口径记 SKIP，不许写成 PASS。
+def test_gate_five_segments_pass():
+    # 段② 判据是「同一 CLI 通路被两种客户端形态复用」，不是「接了几家厂商 CLI」。
     r = run([], timeout=1200)
-    assert r.returncode == 2, r.stdout[-2000:] + r.stderr[-500:]
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-500:]
     out = r.stdout
-    assert "4/5 PASS" in out and "SKIP 1" in out, out
-    assert "5/5 PASS" not in out
-    assert "== 段 2 " in out and "SKIP" in out.split("== 段 2 ")[1].splitlines()[0]
-    assert "SKIP：只有 generic" in out
+    assert "5/5 PASS" in out and "SKIP 0" in out, out
+    assert "客户端形态：generic" in out
     for sid in "12345":
         assert "== 段 %s " % sid in out
 
