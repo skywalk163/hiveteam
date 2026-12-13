@@ -14,9 +14,11 @@
 from __future__ import annotations
 
 import json
+import pathlib
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -98,8 +100,8 @@ def _run_view(rows, claims):
     node = shutil.which("node")
     if not node:
         pytest.skip("没有 node：可执行层检查需要 node（静态层已覆盖结构约束）")
-    tmp = ROOT / ".hive" / "debate-view-selftest"
-    tmp.mkdir(parents=True, exist_ok=True)
+    # 落临时目录：不让用例往仓里写运行产物（也免得只读检出直接 PermissionError）
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="debate-view-"))
     fx = tmp / "fixture.json"
     fx.write_text(json.dumps({"jsonl": "\n".join(json.dumps(r, ensure_ascii=False)
                                                  for r in rows) + "\n",
