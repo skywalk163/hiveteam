@@ -121,9 +121,9 @@ else
 fi
 for _kw in '未验证' '真人' '刚补' '宽松档'; do
     if line_has "$README" "$_kw"; then
-        ok "未达成项标注存在：「$_kw」"
+        ok "未达成项标注存在：「${_kw}」"
     else
-        bad "未达成项标注缺失：「$_kw」"
+        bad "未达成项标注缺失：「${_kw}」"
     fi
 done
 if line_has "$README" 'https://hiveteam.quye.com/dashboard'; then
@@ -173,7 +173,7 @@ _prc=$?
 case $_prc in
     0)   ok "线上可达：$ONLINE_BASE" ;;
     127) warn "判据机无 curl，跳过线上探测：$ONLINE_BASE" ;;
-    *)   warn "线上不可达（rc=$_prc，可能网络/503 warming）：$ONLINE_BASE —— 不计失败" ;;
+    *)   warn "线上不可达（rc=${_prc}，可能网络/503 warming）：${ONLINE_BASE} —— 不计失败" ;;
 esac
 
 head1 "汇总"

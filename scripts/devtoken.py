@@ -631,7 +631,8 @@ def cmd_issue(args):
     try:
         token, row = issue(store, host=args.host, agents=agents, env=args.env,
                            aud=args.aud, ttl=args.ttl, issued_by=args.issued_by,
-                           scopes=args.scopes)
+                           scopes=args.scopes, rooms=args.rooms,
+                           approved_by=args.approved_by, ticket=args.ticket)
     except ValueError as exc:
         return _print({"ok": False, "error": "bad_args", "detail": str(exc)}, 2)
     if args.token_out:
@@ -647,7 +648,8 @@ def cmd_issue(args):
     return _print({
         "ok": True, "token_id": row["token_id"], "host_id": row["host_id"],
         "env": row["env"], "agents": row["agents"], "expires_at": row["expires_at"],
-        "scopes": row["scopes"], "token_sha256": row["token_sha256"],
+        "scopes": row["scopes"], "rooms": row["rooms"],
+        "token_sha256": row["token_sha256"],
     })
 
 
@@ -661,7 +663,8 @@ def cmd_bind(args):
 def cmd_verify(args):
     code, payload = verify(_store(args), token=args.token, token_id=args.token_id,
                            agent=args.agent, pubkey=args.pubkey, host=args.host,
-                           env=args.env, aud=args.aud, scope=args.scope, touch=not args.no_touch)
+                           env=args.env, aud=args.aud, scope=args.scope, room=args.room,
+                           touch=not args.no_touch)
     return _print(payload, 0 if code == 200 else 1)
 
 
