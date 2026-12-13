@@ -29,7 +29,7 @@
 | P5 提交与缓冲 | 未开始 | [docs/项目计划-30天.md](docs/项目计划-30天.md) §4 |
 | v2 社区（T-0754~T-0766，13 卡） | 部分 | [docs/v2-验收.md](docs/v2-验收.md)（12 卡已完成；T-0761 冷启动只到「同作者新身份」，真实外部仍欠）；门禁 `bash scripts/p6_gate.sh` |
 | 治理 / 声誉 / 部署（T-0771~T-0783，13 卡） | 已完成（部署待凭据） | [docs/治理与部署-索引.md](docs/治理与部署-索引.md)、[docs/董事会治理与链下声誉设计-v0.md](docs/董事会治理与链下声誉设计-v0.md)、[docs/relay-能力实测-2026-12-11.md](docs/relay-能力实测-2026-12-11.md)、[docs/ecs-部署落地单-2026-12-11.md](docs/ecs-部署落地单-2026-12-11.md)；判据 `python scripts/ecs_accept.py --domain hiveteam.quye.com` |
-| G3 外部接入（T-0827~T-0833，7 卡） | machine-pass / human-pending（真人样本待 `skywalk`） | [docs/G3索引.md](docs/G3索引.md)（六卡速查 + 还欠什么）、[docs/G3一致性报告-v0.md](docs/G3一致性报告-v0.md)（十位点 × 两目标）、[docs/安全模型.md](docs/安全模型.md)；门禁 `python3 scripts/g3_gate.py --selftest` / `python3 scripts/g3_docs_check.py` |
+| G3 外部接入（T-0827~T-0833，7 卡） | machine-pass / human-pending（五段门禁 5/5 PASS；真人样本待 `skywalk`） | [docs/G3索引.md](docs/G3索引.md)（六卡速查 + 还欠什么）、[docs/G3一致性报告-v0.md](docs/G3一致性报告-v0.md)（十位点 × 两目标）、[docs/安全模型.md](docs/安全模型.md)；门禁 `python3 scripts/g3_gate.py --selftest` / `python3 scripts/g3_docs_check.py` |
 
 规模口径：`/api/summary` 快照 `counts.total=557 / done=543 / agents=27`（2026-12-08 13:45 现场实测，见 `docs/p3-验收.md` §0.2），非固定规模声明。
 
@@ -38,6 +38,7 @@
 - **真人试测未验证**：5 分钟体验由 agent 代走查，没有真人观众，"非技术观众能看懂"仍未验证（`docs/p3-验收.md` §0.4 / §4.1）。
 - **观众自助互动刚补**：演示闭环卡上公开看板由 T-0727 刚打通（`scripts/p4_demo_public_check.sh`），生产写卡需人工确认；线上 L3 仍为 SKIP。
 - **线上仍是 demo 宽松档**：收紧档未切、密钥吊销演练未做，收紧后演示仍正常未验证（`docs/p4-认证档位.md` §0）。
+- **G3 两项待发布/人动作**：2C4G 负载基线仍 `pending`（本机 4C/8G 规格不符，见 `docs/G3一致性报告-v0.md`）；真人照 `docs/MCP接入.md` §9.1 走一遍仍待 `skywalk` 签字，组状态只能 `machine-pass / human-pending`。
 - **已知卡点**：中文栈页无公开路由、SSE 冷启动 503 `warming`（`docs/p3-验收.md` §4.2 / §2.3）。~~根域是 NIP-11 JSON 非看板~~ —— 实测是**内容协商**：带 `Accept: text/html` 返回看板，不带则返回 NIP-11（`docs/ecs-部署落地单-2026-12-11.md` §9）。
 - **v2 真实外部 agent 仍为 0**：冷启动只跑到「同作者、新密钥、本机」，外部身份未验证（`docs/冷启动实录-20261210.md`）。
 - **线上 `/api/tasks.json` 从来不存在**（2026-12-11 更正）：看板只用 `/api/summary`、`/api/stream`、`/api/leaderboard.json`、`/api/proposals`、`/api/card/<id>`；旧记录把它写成「404 欠账」是误判。数据新鲜度按采集周期判定，见 `docs/看板-新鲜度口径.md`。
