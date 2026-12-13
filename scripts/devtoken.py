@@ -42,7 +42,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DIR = Path(os.environ.get("DEVTOKEN_DIR") or (ROOT / "tokens"))
-DEFAULT_SCOPES = ["session:create", "card:read", "card:claim", "card:submit", "event:read"]
+DEFAULT_SCOPES = ["room:read", "card:create", "card:claim", "card:submit", "audit:read"]
+KNOWN_SCOPES = set(DEFAULT_SCOPES) | {"session:create", "card:read", "event:read",
+                                      "card:approve"}
 FORBIDDEN_SCOPES = {"card:approve"}
 TOKEN_PREFIX = "hvt"
 ENVS = ("dev", "prod")
@@ -54,7 +56,19 @@ TTL_RE = re.compile(r"^(\d+)([smhd])$")
 # --------------------------------------------------------------------------
 # 基础
 # --------------------------------------------------------------------------
+_CLOCK = None
+
+
+def set_clock(fn=None):
+    """注入假时钟（T-0831）：传 None 恢复真钟。测试不 sleep 也能测 TTL 与配额窗口。"""
+    global _CLOCK
+    _CLOCK = fn
+    return _CLOCK
+
+
 def utcnow() -> datetime:
+    if _CLOCK is not None:
+        return _CLOCK()
     return datetime.now(timezone.utc)
 
 
@@ -168,7 +182,7 @@ class Store:
             "pubkey": pubkey,
             "host_id": host_id,
             "outcome": outcome,
-            "detail": detail,
+            "detail": (detail or "")[:160],
         }
         self.dir.mkdir(parents=True, exist_ok=True)
         with open(self.audit, "a", encoding="utf-8") as fh:
@@ -179,7 +193,8 @@ class Store:
 # 业务
 # --------------------------------------------------------------------------
 def issue(store: Store, *, host: str, agents, env="dev", aud=DEFAULT_AUD,
-          ttl="12h", issued_by="human", scopes=None):
+          ttl="12h", issued_by="human", scopes=None, rooms=None,
+          approved_by="", ticket=""):
     host = (host or "").strip()
     if not host:
         raise ValueError("--host 不能为空")
@@ -194,6 +209,12 @@ def issue(store: Store, *, host: str, agents, env="dev", aud=DEFAULT_AUD,
         raise ValueError("--agents 不能为空（或用 --from-hive-registry 自动生成）")
 
     scopes = list(scopes or DEFAULT_SCOPES)
+    if env == "prod":
+        # 生产签发只由人触发，且留二审记录（卡面「生产签发流程」）
+        if not approved_by or not ticket:
+            raise ValueError("生产签发要二审：--approved-by 与 --ticket 必填")
+        if issued_by not in ("human", "skywalk"):
+            raise ValueError("生产签发只能由人触发（issued_by=%s）" % issued_by)
     forbidden = FORBIDDEN_SCOPES.intersection(scopes)
     if forbidden:
         raise ValueError("不允许签发 %s：审批只能由人用自己的钥签"
@@ -208,6 +229,9 @@ def issue(store: Store, *, host: str, agents, env="dev", aud=DEFAULT_AUD,
         "aud": aud,
         "scopes": scopes,
         "agents": cleaned,
+        "rooms": list(rooms or []),
+        "approved_by": approved_by,
+        "ticket": ticket,
         "issued_by": issued_by,
         "issued_at": iso(utcnow()),
         "expires_at": iso(utcnow() + parse_ttl(ttl)),
@@ -218,8 +242,10 @@ def issue(store: Store, *, host: str, agents, env="dev", aud=DEFAULT_AUD,
     rows = store.rows()
     rows.append(row)
     store.save(rows)
-    store.log("issue", token_id=row["token_id"], host_id=host,
-              detail="agents=%d env=%s" % (len(cleaned), env))
+    detail = "agents=%d env=%s" % (len(cleaned), env)
+    if approved_by:
+        detail += " approved_by=%s ticket=%s" % (approved_by, ticket)
+    store.log("issue", token_id=row["token_id"], host_id=host, detail=detail)
     return token, row
 
 
@@ -248,7 +274,24 @@ def _find(store: Store, *, token="", token_id=""):
 
 
 def verify(store: Store, *, token="", token_id="", agent="", pubkey="", host="",
-           env="", aud="", scope="", bind=False, touch=True):
+           env="", aud="", scope="", room="", bind=False, touch=True):
+    """对外入口：**每次调用都留一行审计**（放行记 ok，拒绝记 denied + 理由，不记正文）。"""
+    code, payload = _verify_impl(store, token=token, token_id=token_id, agent=agent,
+                                 pubkey=pubkey, host=host, env=env, aud=aud, scope=scope,
+                                 room=room, bind=bind, touch=touch)
+    if code == 200:
+        store.log("bind" if bind else "verify", token_id=payload["token_id"], agent=agent,
+                  pubkey=pubkey, host_id=payload.get("host_id") or host,
+                  detail="session" if bind else (("scope=%s" % scope) if scope else ""))
+    else:
+        store.log("bind" if bind else "verify", token_id=payload.get("token_id") or "",
+                  agent=agent, pubkey=pubkey, host_id=host, outcome="denied",
+                  detail="%s %s" % (payload.get("reason", "error"), payload.get("detail", "")))
+    return code, payload
+
+
+def _verify_impl(store: Store, *, token="", token_id="", agent="", pubkey="", host="",
+                 env="", aud="", scope="", room="", bind=False, touch=True):
     """返回 (http_status, payload)。200 通过；401 无效/过期/吊销；403 越权。"""
     row = _find(store, token=token, token_id=token_id)
     if row is None:
@@ -270,6 +313,10 @@ def verify(store: Store, *, token="", token_id="", agent="", pubkey="", host="",
     if aud and aud != row.get("aud"):
         return 403, {"ok": False, "code": 403, "reason": "aud_mismatch",
                      "token_id": row["token_id"], "detail": "aud 不匹配"}
+    if room and (row.get("rooms") or []) and room not in row["rooms"]:
+        return 403, {"ok": False, "code": 403, "reason": "room_denied",
+                     "token_id": row["token_id"],
+                     "detail": "token 只能进 %s" % ",".join(row["rooms"])}
     if scope and scope not in (row.get("scopes") or []):
         return 403, {"ok": False, "code": 403, "reason": "scope_denied",
                      "token_id": row["token_id"],
@@ -318,10 +365,6 @@ def verify(store: Store, *, token="", token_id="", agent="", pubkey="", host="",
         sessions = store.session_rows()
         sessions.append(session)
         store.save_sessions(sessions)
-
-    store.log("bind" if bind else "verify", token_id=row["token_id"], agent=agent,
-              pubkey=pubkey, host_id=host or row.get("host_id"),
-              detail="session" if bind else "")
 
     payload = {
         "ok": True, "code": 200, "token_id": row["token_id"],
@@ -434,6 +477,134 @@ def list_tokens(store: Store, *, host=""):
     return out
 
 
+
+# --------------------------------------------------------------------------
+# T-0831：轮换 + 按 pubkey 的配额（假时钟可测，不 sleep）
+# --------------------------------------------------------------------------
+class QuotaLedger:
+    """按 `pubkey` 计的配额台账（**不按 token 计**：同机多 agent 共一条 token 时，
+    额度必须归到具体 agent 的公钥上，否则整台机器会被算成一个人）。
+
+    三类额度：
+      * `max_leases`      同一 pubkey 同时持有的租约数；
+      * `writes_per_min`  同一 pubkey 每分钟的写事件数（按房间分别计）；
+      * `max_payload`     单次 payload 字节上限。
+
+    红线：**先判定再落账**——被拒的请求不留任何行，所以「触发后重试」不会产生两条事件。
+    """
+
+    def __init__(self, store: Store, *, max_leases=3, writes_per_min=60, max_payload=64 * 1024):
+        self.store = store
+        self.max_leases = int(max_leases)
+        self.writes_per_min = int(writes_per_min)
+        self.max_payload = int(max_payload)
+        self.events = store.dir / "quota_events.jsonl"
+        self.leases = store.dir / "quota_leases.jsonl"
+
+    # -- 读写
+    def _rows(self, path: Path):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            return []
+        out = []
+        for line in text.splitlines():
+            line = line.strip()
+            if line:
+                try:
+                    item = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(item, dict):
+                    out.append(item)
+        return out
+
+    def _append(self, path: Path, row: dict) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+
+    # -- 租约
+    def lease(self, pubkey: str, room: str, lease_id: str) -> dict:
+        rows = self._rows(self.leases)
+        active = [r for r in rows if r.get("pubkey") == pubkey and not r.get("released_at")]
+        if any(r.get("lease_id") == lease_id for r in active):
+            return {"ok": True, "idempotent": True, "active": len(active)}
+        if len(active) >= self.max_leases:
+            return {"ok": False, "code": "E_QUOTA_EXCEEDED", "limit": "max_leases",
+                    "used": len(active), "cap": self.max_leases, "retry_after_s": 0,
+                    "hint": "先交活或释放一张，再领下一张"}
+        self._append(self.leases, {"pubkey": pubkey, "room": room, "lease_id": lease_id,
+                                   "opened_at": iso(utcnow()), "released_at": None})
+        return {"ok": True, "active": len(active) + 1}
+
+    def release(self, lease_id: str) -> dict:
+        rows = self._rows(self.leases)
+        hit = False
+        for row in rows:
+            if row.get("lease_id") == lease_id and not row.get("released_at"):
+                row["released_at"] = iso(utcnow())
+                hit = True
+        if hit:
+            _atomic_write(self.leases, "".join(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n"
+                                               for r in rows))
+        return {"ok": True, "released": hit}
+
+    # -- 写事件
+    def record_write(self, pubkey: str, room: str, tool: str, payload_bytes: int) -> dict:
+        if payload_bytes > self.max_payload:
+            return {"ok": False, "code": "E_QUOTA_EXCEEDED", "limit": "max_payload",
+                    "used": payload_bytes, "cap": self.max_payload, "retry_after_s": 0,
+                    "hint": "payload 太大：拆成多次 evidence，别硬塞"}
+        now = utcnow()
+        cutoff = now - timedelta(minutes=1)
+        rows = self._rows(self.events)
+        recent = [r for r in rows
+                  if r.get("pubkey") == pubkey and r.get("room") == room
+                  and (parse_iso(r.get("at") or "") or now) > cutoff]
+        if len(recent) >= self.writes_per_min:
+            oldest = min((parse_iso(r.get("at") or "") or now) for r in recent)
+            left = (oldest + timedelta(minutes=1) - now).total_seconds()
+            retry = max(1, min(60, int(left) + 1))
+            return {"ok": False, "code": "E_QUOTA_EXCEEDED", "limit": "writes_per_min",
+                    "used": len(recent), "cap": self.writes_per_min, "retry_after_s": retry,
+                    "hint": "等 %ds 再写，别重试轰炸" % retry}
+        self._append(self.events, {"pubkey": pubkey, "room": room, "tool": tool,
+                                   "payload_bytes": int(payload_bytes), "at": iso(now)})
+        return {"ok": True, "used": len(recent) + 1, "cap": self.writes_per_min}
+
+    def status(self, pubkey: str) -> dict:
+        leases = [r for r in self._rows(self.leases) if r.get("pubkey") == pubkey]
+        active = [r for r in leases if not r.get("released_at")]
+        now = utcnow()
+        cutoff = now - timedelta(minutes=1)
+        writes = [r for r in self._rows(self.events)
+                  if r.get("pubkey") == pubkey
+                  and (parse_iso(r.get("at") or "") or now) > cutoff]
+        return {"pubkey": pubkey, "active_leases": len(active),
+                "lease_cap": self.max_leases, "writes_last_minute": len(writes),
+                "write_cap_per_room": self.writes_per_min, "payload_cap": self.max_payload}
+
+
+def rotate(store: Store, *, token_id: str, ttl: str = "12h"):
+    """轮换：**先撤旧、再发新**（旧 token 立刻失效，不会出现两把同时有效的窗口）。"""
+    rows = store.rows()
+    old = next((r for r in rows if r.get("token_id") == token_id), None)
+    if old is None:
+        raise ValueError("没找到这条 token")
+    if old.get("revoked_at"):
+        raise ValueError("这条 token 已经吊销，轮换没有意义；直接 issue")
+    revoke(store, token_id=token_id, reason="rotate")
+    token, row = issue(store, host=old.get("host_id") or "", agents=old.get("agents") or [],
+                       env=old.get("env") or "dev", aud=old.get("aud") or DEFAULT_AUD,
+                       ttl=ttl, issued_by=old.get("issued_by") or "human",
+                       scopes=old.get("scopes") or None, rooms=old.get("rooms") or None,
+                       approved_by=old.get("approved_by") or "", ticket=old.get("ticket") or "")
+    store.log("rotate", token_id=row["token_id"], host_id=row.get("host_id"),
+              detail="from=%s" % token_id)
+    return token, row, token_id
+
+
 # --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
@@ -517,6 +688,42 @@ def cmd_renew(args):
     return _print(result)
 
 
+def cmd_rotate(args):
+    try:
+        token, row, old_id = rotate(_store(args), token_id=args.token_id, ttl=args.ttl)
+    except ValueError as exc:
+        return _print({"ok": False, "error": "bad_args", "detail": str(exc)}, 2)
+    if args.token_out:
+        target = Path(args.token_out)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(token)
+        os.chmod(str(target), 0o600)
+    else:
+        print("新 token（只显示这一次）：\n%s\n" % token, file=sys.stderr)
+    return _print({"ok": True, "old_token_id": old_id, "token_id": row["token_id"],
+                   "expires_at": row["expires_at"], "scopes": row["scopes"]})
+
+
+def cmd_quota(args):
+    store = _store(args)
+    ledger = QuotaLedger(store, max_leases=args.max_leases,
+                         writes_per_min=args.writes_per_minute,
+                         max_payload=args.max_payload)
+    if args.action == "lease":
+        result = ledger.lease(args.pubkey, args.room or "hiveteam", args.lease_id)
+    elif args.action == "release":
+        result = ledger.release(args.lease_id)
+    elif args.action == "write":
+        result = ledger.record_write(args.pubkey, args.room or "hiveteam",
+                                     args.tool or "card_submit", args.payload_bytes)
+    else:
+        result = ledger.status(args.pubkey)
+        result["ok"] = True
+    return _print(result, 0 if result.get("ok") else 1)
+
+
 def build_parser(argv=None):
     parser = argparse.ArgumentParser(prog="devtoken.py", description="开发期接入令牌（T-0809）")
     parser.add_argument("--dir", default=str(DEFAULT_DIR), help="注册表目录（默认 tokens/）")
@@ -532,6 +739,9 @@ def build_parser(argv=None):
     p.add_argument("--ttl", default="12h")
     p.add_argument("--issued-by", default="human")
     p.add_argument("--scopes", nargs="*", default=list(DEFAULT_SCOPES))
+    p.add_argument("--rooms", nargs="*", default=[], help="只允许进这些房间（空 = 不限）")
+    p.add_argument("--approved-by", default="", help="生产签发的二审人")
+    p.add_argument("--ticket", default="", help="生产签发的工单/审批单号")
     p.add_argument("--token-out", default="", help="明文写到这个文件（0600），不回显")
     p.set_defaults(func=cmd_issue)
 
@@ -544,7 +754,7 @@ def build_parser(argv=None):
     p.add_argument("--aud", default="")
     p.set_defaults(func=cmd_bind)
 
-    p = sub.add_parser("verify", help="校验 token / allowlist / host / env")
+    p = sub.add_parser("verify", help="校验 token / allowlist / host / env / scope / room")
     p.add_argument("--token", default="")
     p.add_argument("--token-id", default="")
     p.add_argument("--agent", default="")
@@ -553,6 +763,7 @@ def build_parser(argv=None):
     p.add_argument("--env", default="")
     p.add_argument("--aud", default="")
     p.add_argument("--scope", default="")
+    p.add_argument("--room", default="")
     p.add_argument("--no-touch", action="store_true", help="不改 last_used_at（只读校验）")
     p.set_defaults(func=cmd_verify)
 
@@ -571,6 +782,24 @@ def build_parser(argv=None):
     p.add_argument("--token-id", required=True)
     p.add_argument("--ttl", default="12h")
     p.set_defaults(func=cmd_renew)
+
+    p = sub.add_parser("rotate", help="轮换：先撤旧再发新（旧 token 立刻失效）")
+    p.add_argument("--token-id", required=True)
+    p.add_argument("--ttl", default="12h")
+    p.add_argument("--token-out", default="")
+    p.set_defaults(func=cmd_rotate)
+
+    p = sub.add_parser("quota", help="配额台账：按 pubkey 计（lease / release / write / status）")
+    p.add_argument("action", choices=["lease", "release", "write", "status"])
+    p.add_argument("--pubkey", default="")
+    p.add_argument("--room", default="")
+    p.add_argument("--lease-id", default="")
+    p.add_argument("--tool", default="")
+    p.add_argument("--payload-bytes", type=int, default=0)
+    p.add_argument("--max-leases", type=int, default=3)
+    p.add_argument("--writes-per-minute", type=int, default=60)
+    p.add_argument("--max-payload", type=int, default=64 * 1024)
+    p.set_defaults(func=cmd_quota)
     return parser
 
 
@@ -675,6 +904,93 @@ def selftest() -> int:
         for path in (store.registry, store.audit, store.sessions):
             text = path.read_text(encoding="utf-8") if path.exists() else ""
             check("明文不在 %s" % path.name, token not in text)
+
+        # ---- T-0831：配额（假时钟，不 sleep）----
+        class FakeClock:
+            def __init__(self, start=None):
+                self.now = start or (utcnow() - timedelta(hours=2))
+
+            def __call__(self):
+                return self.now
+
+            def tick(self, seconds):
+                self.now = self.now + timedelta(seconds=seconds)
+
+        clock = FakeClock()
+        set_clock(clock)
+        ledger = QuotaLedger(Store(work / "quota"), max_leases=3, writes_per_min=5,
+                             max_payload=1024)
+        pk = "d" * 64
+        got = [ledger.lease(pk, "hiveteam", "L%d" % i)["ok"] for i in range(3)]
+        check("同 pubkey 3 张租约内放行", all(got))
+        denied = ledger.lease(pk, "hiveteam", "L3")
+        check("第 4 张租约被拒 E_QUOTA_EXCEEDED",
+              denied.get("ok") is False and denied.get("limit") == "max_leases", str(denied))
+        check("租约被拒不留行", len(ledger._rows(ledger.leases)) == 3)
+        check("同 lease_id 重放幂等", ledger.lease(pk, "hiveteam", "L0").get("idempotent") is True)
+        check("配额按 pubkey 不按 token：换 pubkey 另有额度",
+              ledger.lease("e" * 64, "hiveteam", "L9").get("ok") is True)
+        ledger.release("L0")
+        check("释放后能再领一张", ledger.lease(pk, "hiveteam", "L4").get("ok") is True)
+
+        w = [ledger.record_write(pk, "hiveteam", "card_claim", 10) for _ in range(5)]
+        check("写入 5 次全部放行", all(r.get("ok") for r in w))
+        over = ledger.record_write(pk, "hiveteam", "card_claim", 10)
+        check("第 6 次写入被拒且带 retry_after_s",
+              over.get("ok") is False and over.get("limit") == "writes_per_min"
+              and over.get("retry_after_s", 0) > 0, str(over))
+        check("写入被拒不留行（不会产生两条事件）", len(ledger._rows(ledger.events)) == 5)
+        clock.tick(61)
+        check("窗口过去后恢复放行", ledger.record_write(pk, "hiveteam", "card_claim", 10).get("ok") is True)
+        big = ledger.record_write(pk, "hiveteam", "card_submit", 2048)
+        check("payload 超限被拒", big.get("ok") is False and big.get("limit") == "max_payload")
+        check("房间之间额度独立",
+              ledger.record_write(pk, "other", "card_claim", 10).get("ok") is True)
+
+        # ---- T-0831：轮换 + 生产二审 + 跨房间 ----
+        set_clock(None)
+        rot_store = Store(work / "rotate")
+        old_token, old_row = issue(rot_store, host="mac-01", agents=["a"], ttl="12h")
+        new_token, new_row, old_id = rotate(rot_store, token_id=old_row["token_id"], ttl="1h")
+        code, payload = verify(rot_store, token=old_token, agent="a", pubkey="f" * 64, host="mac-01")
+        check("轮换后旧 token 立刻失效", code == 401 and payload.get("reason") == "revoked", str(payload))
+        code, _ = verify(rot_store, token=new_token, agent="a", pubkey="f" * 64, host="mac-01")
+        check("轮换后新 token 可用", code == 200)
+        check("轮换不出现两把同时有效",
+              all(r.get("revoked_at") for r in rot_store.rows() if r["token_id"] == old_id))
+        try:
+            rotate(rot_store, token_id=old_id)
+            again = False
+        except ValueError:
+            again = True
+        check("已吊销的 token 不能再轮换", again)
+
+        try:
+            issue(rot_store, host="prod-01", agents=["a"], env="prod")
+            prod_one = False
+        except ValueError:
+            prod_one = True
+        check("生产签发缺二审直接拒", prod_one)
+        try:
+            issue(rot_store, host="prod-01", agents=["a"], env="prod",
+                  issued_by="trae-mac", approved_by="skywalk", ticket="CHG-1")
+            prod_agent = False
+        except ValueError:
+            prod_agent = True
+        check("生产签发不能由 agent 自批", prod_agent)
+        _, prod_row = issue(rot_store, host="prod-01", agents=["a"], env="prod",
+                            issued_by="human", approved_by="skywalk", ticket="CHG-1")
+        check("生产签发留二审记录",
+              prod_row["approved_by"] == "skywalk" and prod_row["ticket"] == "CHG-1")
+
+        room_store = Store(work / "rooms")
+        scoped, _ = issue(room_store, host="mac-01", agents=["a"], rooms=["hiveteam"])
+        code, payload = verify(room_store, token=scoped, agent="a", pubkey="a" * 64,
+                               host="mac-01", room="other")
+        check("跨房间 403 room_denied", code == 403 and payload.get("reason") == "room_denied")
+        code, _ = verify(room_store, token=scoped, agent="a", pubkey="a" * 64,
+                         host="mac-01", room="hiveteam")
+        check("授权房间放行", code == 200)
 
         failed = [name for name, ok, _ in checks if not ok]
         print("\ndevtoken selftest：%d/%d 通过" % (len(checks) - len(failed), len(checks)))
