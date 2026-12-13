@@ -1,0 +1,3 @@
+走查目标：http://127.0.0.1:61073/dashboard.html
+页面缺首访能力：id="searchInput", data-filter="done", id="guideOpen", id="sandboxRun"
+SKIP：页面未含首访能力（T-0813 未合入本树），走查不冒充通过

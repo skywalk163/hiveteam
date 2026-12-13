@@ -1,0 +1,7 @@
+1	全链路离线验证（T-0806 verify_all）	SKIP	-	-	scripts/verify_all.sh 不在本树（未合入）	bash scripts/verify_all.sh --offline
+2	发布一致性闸门自检（T-0807 release_verify）	SKIP	-	-	scripts/release_verify.sh 不在本树（未合入）	bash scripts/release_verify.sh --selftest
+3	metrics 故障注入（T-0808：缺文件/损坏/滞后不得绿）	SKIP	-	-	tests/test_dashboard_metrics.py 不在本树（未合入）	python3 -m pytest -q tests/test_dashboard_metrics.py
+4	看板可用性 + 结构断言（T-0810 visual_check）	SKIP	-	-	scripts/visual_check.sh 不在本树（未合入）	bash scripts/visual_check.sh --selftest && python3 -m pytest -q tests/test_visual_contract.py
+5	开发期令牌自检（T-0809 devtoken）	SKIP	-	-	scripts/devtoken.py 不在本树（未合入）	python3 scripts/devtoken.py --selftest
+6	代理走查（T-0813 首访四步，5 场景 × 3 视口 × 4 步）	SKIP	3	1	段内退出码 3 = 环境缺失（照抄 SKIP，不计 PASS）	bash scripts/walkthrough.sh --against-dashboard
+
