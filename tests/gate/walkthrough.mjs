@@ -67,11 +67,12 @@ async function focusables(page, scope) {
         const st = getComputedStyle(el);
         if (st.visibility === "hidden" || st.display === "none") return false;
         if (scopeSel) return true; // 弹层内不做 elementFromPoint，避免被自身裁剪误判
-        // 被遮罩挡住的（如引导浮层开着时的底下控件）不算可操作
-        const top = document.elementFromPoint(
-          Math.min(window.innerWidth - 1, r.left + r.width / 2),
-          Math.min(window.innerHeight - 1, r.top + r.height / 2),
-        );
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        // 滚出屏幕的元素只要求「存在且可见」，不判遮挡（夹到视口边缘会误判）
+        if (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight) return true;
+        // 视口内的元素：被遮罩挡住的（如引导浮层开着时的底下控件）不算可操作
+        const top = document.elementFromPoint(cx, cy);
         return !!(top && (top === el || el.contains(top)));
       })
       .map(key);
@@ -99,8 +100,12 @@ for (const vp of VIEWPORTS) {
   const page = await ctx.newPage();
   const consoleErrors = [];
   const writes = [];
+  const NET_NOISE = /Failed to load resource|net::ERR_|404 \(File not found\)/;
   page.on("console", (m) => {
-    if (m.type() === "error") consoleErrors.push(m.text().slice(0, 160));
+    if (m.type() !== "error") return;
+    const t = m.text();
+    if (NET_NOISE.test(t)) return; // 静态/夹具下 /api/* 缺席是页面设计内的降级，不算脚本错
+    consoleErrors.push(t.slice(0, 160));
   });
   page.on("pageerror", (e) => consoleErrors.push("pageerror: " + String(e.message).slice(0, 160)));
   page.on("request", (r) => {
@@ -284,7 +289,8 @@ for (const vp of VIEWPORTS) {
   // Tab 覆盖：页面上每个可操作元素都要能 Tab 到
   const allFocus = await focusables(page, "");
   const reachedKeys = new Set();
-  for (let i = 0; i < allFocus.length + 6; i += 1) {
+  // 上限给足：可操作元素里有被吸顶栏挡住、没算进清单的，Tab 路径会多出几步
+  for (let i = 0; i < allFocus.length * 2 + 12; i += 1) {
     await page.keyboard.press("Tab");
     const key = await page.evaluate(() => {
       const el = document.activeElement;
@@ -304,6 +310,7 @@ for (const vp of VIEWPORTS) {
     consoleErrors.slice(0, 2).join(" | "), 0);
 
   // 可读性代理指标（每个视口记录，桌面单独留档）
+  await page.evaluate(() => window.scrollTo(0, 0));
   const metrics = await page.evaluate(() => {
     const chips = Array.from(document.querySelectorAll(".chip[data-tid]"));
     const vis = chips.filter((c) => {

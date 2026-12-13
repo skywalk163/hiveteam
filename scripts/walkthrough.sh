@@ -115,20 +115,30 @@ fi
 
 STARTED_SERVER=0
 if [ -z "$TARGET" ]; then
-    PORT=$("$PYTHON" - <<'PY'
+    # 默认起「静态站 + 只读 /api/* 夹具」：让详情走真取数，而不是缓存兜底
+    FIXTURE="$ROOT/tests/gate/fixture_api.py"
+    PORT=$("$PYTHON" - <<'PYEOF'
 import socket
 s = socket.socket()
 s.bind(("127.0.0.1", 0))
 print(s.getsockname()[1])
 s.close()
-PY
+PYEOF
 )
-    "$PYTHON" -m http.server "$PORT" --directory "$ROOT/web" >/dev/null 2>&1 &
-    SRV=$!
+    if [ -f "$FIXTURE" ]; then
+        "$PYTHON" "$FIXTURE" "$PORT" >/dev/null 2>&1 &
+        SRV=$!
+        NOTE="夹具 API（只读，数据来自 web/sample-summary.json）"
+    else
+        "$PYTHON" -m http.server "$PORT" --directory "$ROOT/web" >/dev/null 2>&1 &
+        SRV=$!
+        NOTE="纯静态站（无 /api/*，详情走缓存兜底）"
+    fi
     STARTED_SERVER=1
     TARGET="http://127.0.0.1:$PORT/dashboard.html"
     trap 'kill $SRV 2>/dev/null' EXIT
     sleep 1
+    printf '服务：%s\n' "$NOTE"
 fi
 
 printf '走查目标：%s\n' "$TARGET"
