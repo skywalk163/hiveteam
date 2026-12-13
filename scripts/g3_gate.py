@@ -29,7 +29,7 @@ KEY_SK_B = "0" * 63 + "9"
 
 SEGMENTS = [
     ("1", "外部 MCP 建→领→交→读全链，签名与审计可还原"),
-    ("2", "两种 Agent CLI 真跑完成卡，三类失败路径可复现"),
+    ("2", "两种 CLI 真跑完成卡（generic 本地壳 + 一家真实 CLI），三类失败路径可复现"),
     ("3", "token 三类反例：越权 / 吊销 / 配额"),
     ("4", "conformance 核心用例全绿，报告可当发布证据"),
     ("5", "文档可照做：干净目录照抄快速开始"),
@@ -144,8 +144,12 @@ class Ctx:
         return c.call("room_get", {"room": "hiveteam", "tid": tid})["card"]
 
 
-def seg_result(seg, ok, detail, extra=None):
-    return {"seg": seg, "ok": bool(ok), "detail": detail, "extra": extra or {}}
+def seg_result(seg, ok, detail, extra=None, skip=False):
+    """一段的结论。skip=True 表示「这一段没验成」，**不是绿**：
+    既不算 PASS，也不当 FAIL——照 G1/G2 口径单独计数（退出码 2）。"""
+    state = "SKIP" if skip else ("PASS" if ok else "FAIL")
+    return {"seg": seg, "ok": bool(ok) and not skip, "state": state,
+            "detail": detail, "extra": extra or {}}
 
 
 # ---------------------------------------------------------------- ① MCP 全链
@@ -260,7 +264,15 @@ def seg2(ctx: Ctx):
                           "断言：两个适配器真跑都要 0 且交活；超时 4 / verify 红 3 / 认证失败 5",
                           {"lines": lines, "rc": [r1.returncode, r2.returncode, r3.returncode,
                                                   r4.returncode, r5.returncode]})
-    return seg_result("2", True, "fake+generic 真跑交活，三类失败各回各的退出码", {"lines": lines})
+
+    # 放宽后的口径（T-0833 卡面备注，2026-12-13）要求「两种 CLI 真跑，其一可为 generic 本地壳」。
+    # 本机能真跑的两个是 generic（本地壳）与 fake（**测试替身**）——替身不冒充真实 CLI，
+    # 所以这一段只能记 SKIP：通路是通的，但没有第二家真实 CLI 真跑过。
+    lines.append("真实 CLI：无（gemini 未登录会挂起、trae 无无头模式；国产 CLI 待接入）")
+    return seg_result("2", False,
+                      "SKIP：只有 generic（本地壳）+ fake（测试替身）真跑；"
+                      "缺第二家真实 CLI（国产候选待定），通路已验但不算 PASS",
+                      {"lines": lines}, skip=True)
 
 
 # ---------------------------------------------------------------- ③ token 反例
@@ -478,7 +490,7 @@ def selftest() -> int:
             except Exception as exc:  # 破坏让段内崩了，也是「红」——按 FAIL 记，不吞
                 res = seg_result(sid, False, "断言：破坏后段内异常 %s: %s"
                                  % (type(exc).__name__, str(exc)[:120]))
-            caught = (not res["ok"]) and ("断言" in res["detail"])
+            caught = (res["state"] == "FAIL") and ("断言" in res["detail"])
             results.append((name, seg_no, caught, res["detail"][:60]))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -516,25 +528,38 @@ def main(argv=None) -> int:
             except Exception as exc:  # 门禁自己崩了也算 FAIL，不吞
                 res = seg_result(sid, False, "断言：段内异常 %s: %s" % (type(exc).__name__, exc))
             out.append(res)
-            print("\n== 段 %s %s：%s" % (sid, title, "PASS" if res["ok"] else "FAIL"))
+            print("\n== 段 %s %s：%s" % (sid, title, res["state"]))
             for line in (res.get("extra") or {}).get("lines") or []:
                 print("   " + line)
-            if not res["ok"]:
+            if res["state"] == "FAIL":
                 print("   断言：" + res["detail"])
                 print("   复现：python3 scripts/g3_gate.py --only %s" % sid)
                 print("   复位：rm -rf %s 后重跑（或 --keep 保留现场）" % tmp)
+            elif res["state"] == "SKIP":
+                print("   原因：" + res["detail"] + "（不计入 PASS）")
+                print("   复现：python3 scripts/g3_gate.py --only %s" % sid)
     finally:
         if not args.keep:
             shutil.rmtree(tmp, ignore_errors=True)
         else:
             print("现场保留：%s" % tmp)
 
-    passed = sum(1 for r in out if r["ok"])
-    print("\n== G3 组门禁：%d/%d PASS，用时 %.1fs" % (passed, len(out), time.time() - t0))
+    passed = sum(1 for r in out if r["state"] == "PASS")
+    failed = sum(1 for r in out if r["state"] == "FAIL")
+    skipped = sum(1 for r in out if r["state"] == "SKIP")
+    print("\n== G3 组门禁：%d/%d PASS · FAIL %d · SKIP %d，用时 %.1fs"
+          % (passed, len(out), failed, skipped, time.time() - t0))
+    if failed:
+        code = 1
+    elif skipped:
+        code = 2        # 有段没验成：INCOMPLETE，不是绿
+    else:
+        code = 0 if passed == len(out) else 1
     if args.json:
-        print(json.dumps({"segments": out, "passed": passed, "total": len(out)},
+        print(json.dumps({"segments": out, "passed": passed, "failed": failed,
+                          "skipped": skipped, "total": len(out), "exit": code},
                          ensure_ascii=False, indent=2))
-    return 0 if passed == len(out) else 1
+    return code
 
 
 if __name__ == "__main__":

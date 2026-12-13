@@ -42,12 +42,24 @@ def test_selftest_green_and_three_breaks_caught():
     assert "没抓到" not in out
 
 
-def test_gate_five_segments_pass():
+def test_skip_never_counts_as_pass():
+    assert g3_gate.seg_result("1", True, "x")["state"] == "PASS"
+    assert g3_gate.seg_result("1", False, "x")["state"] == "FAIL"
+    skip = g3_gate.seg_result("2", True, "x", skip=True)
+    assert skip["state"] == "SKIP" and skip["ok"] is False
+
+
+def test_gate_four_pass_one_skip():
+    # 段② 只有 generic（本地壳）+ fake（测试替身）：按放宽后的卡面口径记 SKIP，不许写成 PASS。
     r = run([], timeout=1200)
-    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-500:]
-    assert "5/5 PASS" in r.stdout
+    assert r.returncode == 2, r.stdout[-2000:] + r.stderr[-500:]
+    out = r.stdout
+    assert "4/5 PASS" in out and "SKIP 1" in out, out
+    assert "5/5 PASS" not in out
+    assert "== 段 2 " in out and "SKIP" in out.split("== 段 2 ")[1].splitlines()[0]
+    assert "SKIP：只有 generic" in out
     for sid in "12345":
-        assert "== 段 %s " % sid in r.stdout
+        assert "== 段 %s " % sid in out
 
 
 def test_sh_wrapper_is_same_judgement():
