@@ -61,10 +61,25 @@ def test_min_rounds_gate(capsys, tmp_path):
 
 def test_bad_lines_gate(capsys, tmp_path):
     bad = tmp_path / "bad.jsonl"
+    # 第一行 ts 解析不出来、第二行不是 JSON —— 两行都算坏行（缺 ts 也算，见 T-0879 第三方审计）
     bad.write_text('{"ts":"x","data_age_s":120}\nnot-json\n', encoding="utf-8")
     code, payload = run(capsys, gate, "--samples", str(bad), "--json")
     assert code == 2
-    assert payload["bad_lines"] == 1
+    assert payload["bad_lines"] == 2
+
+
+def test_missing_ts_is_not_green(capsys, tmp_path):
+    """T-0879 第三方（trae-win）报的绕过点：15 行全绿但全省略 ts，第一版判 ok。
+
+    没有时间戳 → 无窗口、无相位、avg_gap 不算 → 判据放弃一半检查。现在缺 ts 记坏行、退 2。
+    """
+    f = tmp_path / "nots.jsonl"
+    f.write_text("\n".join('{"data_age_s":30}' for _ in range(15)) + "\n", encoding="utf-8")
+    code, payload = run(capsys, gate, "--samples", str(f), "--json")
+    assert code == 2
+    assert payload["bad_lines"] == 15
+    assert payload["rounds"] == 0
+    assert payload["verdict"] == "bad-input"
 
 
 def test_missing_file(capsys):

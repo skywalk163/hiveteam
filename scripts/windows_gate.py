@@ -41,7 +41,12 @@ def parse_ts(text):
 
 
 def load_samples(path):
-    """返回 (样本 list[dict], 坏行数)。坏行不静默丢：计数后在 main 里判。"""
+    """返回 (样本 list[dict], 坏行数)。坏行不静默丢：计数后在 main 里判。
+
+    `ts` 缺失或解析不出来也算坏行（T-0879 第三方审计绕过的口子）：
+    早先只取 `data_age_s`，于是「15 行全绿、全部省略 ts」能一路走到 `verdict=ok`——
+    没有时间戳就没有窗口、没有相位、也没有 avg_gap，判据等于自己放弃了一半检查。
+    """
     rows, bad = [], 0
     with open(path, "rb") as f:
         for raw in f.read().decode("utf-8-sig").splitlines():
@@ -54,7 +59,11 @@ def load_samples(path):
             except (ValueError, KeyError, TypeError):
                 bad += 1
                 continue
-            rows.append({"ts": parse_ts(item.get("ts")), "data_age_s": age})
+            ts = parse_ts(item.get("ts"))
+            if ts is None:
+                bad += 1
+                continue
+            rows.append({"ts": ts, "data_age_s": age})
     return rows, bad
 
 
