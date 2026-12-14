@@ -22,12 +22,12 @@ REAL = os.path.join(ROOT, "tests", "fixtures", "gate_samples_ok.jsonl")
 def test_six_attacks_hit_and_seventh_is_known_limit():
     report = audit_gate.audit(REAL)
     by = {c["attack"][0]: c for c in report["cases"]}
-    for key in ("A", "B", "C", "D", "E", "F"):
+    for key in ("A", "B", "C", "D", "E", "F", "H"):
         assert by[key]["hit"] is True, by[key]
     g = by["G"]
     assert g["hit"] is None, "G 类是已知软肋，不该计为命中"
     assert g["note"], "调宽阈值必须在输出里留痕（note）"
-    assert report["hit"] == 6 and report["checked"] == 6
+    assert report["hit"] == 7 and report["checked"] == 7
 
 
 def test_report_does_not_claim_independence():
@@ -60,4 +60,4 @@ def test_cli_reports_json(tmp_path, capsys):
     out = capsys.readouterr().out
     payload = json.loads(out[out.index("{"):])
     assert rc == 0
-    assert payload["hit"] == 6
+    assert payload["hit"] == 7

@@ -111,6 +111,8 @@ def main(argv=None):
     ap.add_argument("--window-hours", type=float, default=0.0, help="只看最近 N 小时（默认 0 = 不过滤；ECS 取证用 24）")
     ap.add_argument("--max-sample-gap", type=float, default=0.0,
                     help="采样器停摆判定：最后一条样本距现在超过 N 秒即退 2（默认 0 = 不检查；ECS 用 180）")
+    ap.add_argument("--min-avg-gap", type=float, default=30.0,
+                    help="样本平均间隔下限（秒，默认 30）：低于它就说明 ts 被伪造或挤成一坨，退 2")
     ap.add_argument("--json", action="store_true", help="输出 JSON（默认也输出 JSON）")
     args = ap.parse_args(argv)
 
@@ -147,6 +149,18 @@ def main(argv=None):
     if bad:
         result["verdict"] = "bad-input"
 
+    # 时间戳自洽性（T-0879 审计逼出来的）：把 20 行全塞进同一分钟，span=0 也被判绿。
+    # 判据本身没法证明 ts 是真的，但可以要求「样本之间的间隔与采样周期同量级」——
+    # 一坨时间戳挤在一起，本身就是采样文件被伪造/被拼接的迹象。
+    if args.min_avg_gap > 0:
+        stamps = [r["ts"] for r in rows if r["ts"]]
+        if len(stamps) >= 3:
+            span_s = (max(stamps) - min(stamps)).total_seconds()
+            avg_gap = span_s / (len(stamps) - 1)
+            result["avg_gap_s"] = round(avg_gap, 1)
+            if avg_gap < args.min_avg_gap:
+                result["verdict"] = "bad-timing"
+
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
 
     if bad:
@@ -154,6 +168,8 @@ def main(argv=None):
     if result["rounds"] < args.min_rounds:
         return 2
     if result["verdict"] == "stalled":
+        return 2
+    if result["verdict"] == "bad-timing":
         return 2
     return 0 if result["verdict"] in ("ok", "warn") else 1
 

@@ -127,6 +127,12 @@ def audit(real_path):
     dump(p_short, rows[:3])
     case("F 只有 3 条样本", (2,), p_short, ("--window-hours", "24", "--min-rounds", "12"))
 
+    # H（T-0879 作者自领时发现的绕过点，这里固化成常态攻击）：
+    # 20 行全绿 + 时间戳全塞同一分钟 —— 第一版判据判绿，因为 span=0 没人管。
+    p_faked = os.path.join(tmp, "faked_ts.jsonl")
+    dump(p_faked, [{"ts": rows[0]["ts"], "data_age_s": 30.0} for _ in range(20)])
+    case("H 时间戳全塞同一分钟（伪造 ts）", (2,), p_faked, ("--window-hours", "24", "--min-rounds", "12"))
+
     code, payload = run_gate(p_spike, ("--max-age", "100000", "--json"))
     cases.append({
         "attack": "G 调宽 --max-age 到 100000（阈值绕过）",

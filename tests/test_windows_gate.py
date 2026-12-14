@@ -121,3 +121,27 @@ def test_stalled_sampler_is_not_green(capsys, tmp_path):
     assert code == 2
     assert payload["verdict"] == "stalled"
     assert payload["sample_gap_s"] > 180
+
+
+def test_faked_timestamps_are_not_green(capsys, tmp_path):
+    """T-0879 审计绕过点：20 行全绿、时间戳全塞同一分钟（span=0），旧版判绿。
+
+    新版要求样本平均间隔不小于采样周期的量级，一坨挤在一起 = 采样文件被伪造/拼接。
+    """
+    f = tmp_path / "faked.jsonl"
+    f.write_text("\n".join('{"ts":"2026-12-14T12:00:00+00:00","data_age_s":30}' for _ in range(20)) + "\n",
+                 encoding="utf-8")
+    code, payload = run(capsys, gate, "--samples", str(f), "--json")
+    assert code == 2
+    assert payload["verdict"] == "bad-timing"
+    assert payload["avg_gap_s"] == 0.0
+
+
+def test_real_60s_cadence_still_green(capsys, tmp_path):
+    """正常 60s 采样不能因为这条新判据被误判。"""
+    f = tmp_path / "ok60.jsonl"
+    f.write_text("\n".join('{"ts":"2026-12-14T12:%02d:00+00:00","data_age_s":30}' % m for m in range(15)) + "\n",
+                 encoding="utf-8")
+    code, payload = run(capsys, gate, "--samples", str(f), "--json")
+    assert payload["avg_gap_s"] == 60.0
+    assert code == 0
