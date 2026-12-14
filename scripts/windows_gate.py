@@ -137,6 +137,16 @@ def main(argv=None):
             result["sample_gap_s"] = round(gap, 1)
             if gap > args.max_sample_gap:
                 result["verdict"] = "stalled"
+
+    # 阈值可被调宽是这类判据的固有软肋（审计第 G 类攻击：同一份红样本，--max-age 调大就绿）。
+    # 挡不住，但至少让"换过阈值"这件事在输出里留痕：默认 600 就是卡面值，非默认必须写进卡面。
+    if abs(args.max_age - 600.0) > 1e-9:
+        result["note"] = "非默认门禁 %gs（卡面值 600）；改阈值必须写进卡面，不许临时调" % args.max_age
+
+    # 坏行时 verdict 不许说 ok/warn：退出码虽然是 2，但人只看 verdict 会以为"只是告警"
+    if bad:
+        result["verdict"] = "bad-input"
+
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
 
     if bad:

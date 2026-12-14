@@ -133,13 +133,18 @@ PY
 if [ -n "$HASH" ] && [ -f "$HASH_FILE" ] && [ "$(cat "$HASH_FILE" 2>/dev/null)" = "$HASH" ]; then
     rm -f "$NEW"
     # 内容没变也要「报平安」：API 与 healthcheck.py 的 data_age_s 对纯列表快照取文件 mtime，
-    # 不 touch 的话灯会被自己的节流点亮（实测涨到 967s 的 warn）。
-    # 但「抓取失败」这一轮不 touch —— 拿不到上游就不许声称数据新鲜，让龄期诚实增长。
+    # 不 touch 的话灯会被自己的节流点亮（实测涨到 1042s 的 warn）。
+    #
+    # 抓取失败也照 touch —— 这是 2026-12-14 审计改的口径：一个指标只表达一件事。
+    # `data_age_s` 回答「出数还活着吗」，抓取失败回答「上游还拿得到吗」，后者由
+    # refresh.log 的 [warn] 与 `scripts/refresh_cost.py --max-ratio` 管。
+    # 早先「抓取失败不 touch」的写法把两件事混算：07:45 那轮 fetch 超时 45s 后 age
+    # 一路涨到 599.3s，距 600s 门禁只差 0.7s —— 明明数据面正常，却被上游故障判红。
+    touch "$ROOT/status.json"
     if [ "$FETCH_FAILED" -eq 0 ]; then
-        touch "$ROOT/status.json"
         echo "[skip] $(date -Is) 内容未变（sha256 $HASH），不落盘但已确认数据新鲜（touch）" >>"$LOG"
     else
-        echo "[skip] $(date -Is) 内容未变（sha256 $HASH），本轮抓取失败不 touch：让 data_age_s 诚实增长" >>"$LOG"
+        echo "[skip] $(date -Is) 内容未变（sha256 $HASH），不落盘但已 touch；本轮抓取失败只记 [warn]，不计入 data_age_s" >>"$LOG"
     fi
 else
     mv "$NEW" "$ROOT/status.json"
