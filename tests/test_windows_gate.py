@@ -90,3 +90,34 @@ def test_drill_does_not_touch_source(capsys):
     run(capsys, drill, "--status-file", FRESH, "--json")
     after = Path(FRESH).read_bytes()
     assert before == after
+
+
+def test_window_hours_drops_old_spike(capsys, tmp_path):
+    """24h 窗口：昨天的尖刺不该把今天永远判红（T-0874）。"""
+    f = tmp_path / "mixed.jsonl"
+    lines = ['{"ts":"2026-12-12T10:00:00+00:00","data_age_s":7200}']
+    lines += ['{"ts":"2026-12-14T%02d:%02d:00+00:00","data_age_s":120}' % (h, m)
+              for h in (8, 9) for m in range(0, 60, 5)]
+    f.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    code, payload = run(capsys, gate, "--samples", str(f), "--window-hours", "24", "--min-rounds", "12", "--json")
+    assert payload["rows_total"] == 25
+    assert payload["rounds"] == 24
+    assert payload["max"] == 120
+    assert code == 0
+
+    # 不过滤窗口时，那条 7200 仍然算数（默认行为没变）
+    code_all, payload_all = run(capsys, gate, "--samples", str(f), "--json")
+    assert payload_all["max"] == 7200
+    assert code_all == 1
+
+
+def test_stalled_sampler_is_not_green(capsys, tmp_path):
+    """采样器停摆：样本都好看，但全都过期，必须退 2（不许判绿）。"""
+    f = tmp_path / "old.jsonl"
+    f.write_text("\n".join('{"ts":"2020-01-01T00:%02d:00+00:00","data_age_s":60}' % m for m in range(15)) + "\n",
+                 encoding="utf-8")
+    code, payload = run(capsys, gate, "--samples", str(f), "--max-sample-gap", "180", "--json")
+    assert code == 2
+    assert payload["verdict"] == "stalled"
+    assert payload["sample_gap_s"] > 180

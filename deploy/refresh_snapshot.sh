@@ -3,6 +3,8 @@
 #
 # 设计口径（T-0872 起）：
 #   * 抓取与出数解耦：出数每轮跑（cron 5 分钟），git fetch 每 DASHBOARD_FETCH_SECONDS（默认 900s）才跑一次；
+#   * 抓取失败进退避：连续失败 n 次后等待 FETCH_SECONDS×2^n（封顶 DASHBOARD_FETCH_MAX_SECONDS，默认 3600），
+#     一次成功即清零——ECS 抓 GitHub 间歇失败时，按固定 900s 硬撞只会每轮白占 45s 锁；
 #   * 拉同步失败不阻断出数（用上一版镜像继续），但会在 refresh.log 留 [warn]；
 #   * 出数或 JSON 校验失败时**保留旧快照**，让 data_age_s 诚实变红，而不是拿旧数据假装新鲜；
 #   * 内容没变就不落盘（sha256 比较），只记一行 [skip]，省写放大；
@@ -17,6 +19,7 @@
 #   HIVE_REPO_URL（默认 https://github.com/skywalk163/hive.git）
 #   DASHBOARD_FETCH_SECONDS（默认 900）、DASHBOARD_LOG_LINES（默认 2000）
 #   DASHBOARD_FETCH_TIMEOUT（默认 45，秒；抓取超时即当失败，用旧镜像继续）
+#   DASHBOARD_FETCH_MAX_SECONDS（默认 3600，退避上限）
 #   DASHBOARD_PYTHON（默认 python3）
 
 set -u
@@ -24,10 +27,12 @@ ROOT=${DASHBOARD_ROOT:-/home/workbuddy/dashboard-p3}
 HIVE_REPO_URL=${HIVE_REPO_URL:-https://github.com/skywalk163/hive.git}
 FETCH_SECONDS=${DASHBOARD_FETCH_SECONDS:-900}
 FETCH_TIMEOUT=${DASHBOARD_FETCH_TIMEOUT:-45}
+FETCH_MAX=${DASHBOARD_FETCH_MAX_SECONDS:-3600}
 LOG_LINES=${DASHBOARD_LOG_LINES:-2000}
 DASH_PY=${DASHBOARD_PYTHON:-python3}
 LOG="$ROOT/refresh.log"
 FETCH_STAMP="$ROOT/.last_fetch"
+FAIL_FILE="$ROOT/.fetch_fail"
 HASH_FILE="$ROOT/.status.sha256"
 NEW="/tmp/status.new.json"
 
@@ -66,13 +71,38 @@ do_fetch() {
     fi
 }
 
-if [ $((NOW - LAST_FETCH)) -lt "$FETCH_SECONDS" ]; then
-    echo "[skip-fetch] $(date -Is) 距上次抓取不足 ${FETCH_SECONDS}s，用当前镜像出数" >>"$LOG"
+# 连续失败次数 -> 本次等待间隔（指数退避，封顶 FETCH_MAX）
+FAIL_COUNT=0
+if [ -f "$FAIL_FILE" ]; then
+    FAIL_COUNT=$(cat "$FAIL_FILE" 2>/dev/null | tr -d ' ')
+    case "$FAIL_COUNT" in
+        ''|*[!0-9]*) FAIL_COUNT=0 ;;
+    esac
+fi
+[ "$FAIL_COUNT" -gt 6 ] && FAIL_COUNT=6
+INTERVAL=$FETCH_SECONDS
+_i=0
+while [ "$_i" -lt "$FAIL_COUNT" ] && [ "$INTERVAL" -lt "$FETCH_MAX" ]; do
+    INTERVAL=$((INTERVAL * 2))
+    _i=$((_i + 1))
+done
+[ "$INTERVAL" -gt "$FETCH_MAX" ] && INTERVAL=$FETCH_MAX
+
+FETCH_FAILED=0
+if [ $((NOW - LAST_FETCH)) -lt "$INTERVAL" ]; then
+    echo "[skip-fetch] $(date -Is) 距上次抓取不足 ${INTERVAL}s（连续失败 ${FAIL_COUNT} 次），用当前镜像出数" >>"$LOG"
 else
     if do_fetch >>"$LOG" 2>&1; then
         git reset --hard FETCH_HEAD >>"$LOG" 2>&1 || exit 1
+        rm -f "$FAIL_FILE"
     else
-        echo "[warn] $(date -Is) git fetch 失败或超时（>${FETCH_TIMEOUT}s），用上一版镜像继续" >>"$LOG"
+        FETCH_FAILED=1
+        NEXT=$((INTERVAL * 2))
+        [ "$NEXT" -gt "$FETCH_MAX" ] && NEXT=$FETCH_MAX
+        echo "[warn] $(date -Is) git fetch 失败或超时（>${FETCH_TIMEOUT}s），用上一版镜像继续；下次间隔 ${INTERVAL}s→${NEXT}s" >>"$LOG"
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+        [ "$FAIL_COUNT" -gt 6 ] && FAIL_COUNT=6
+        echo "$FAIL_COUNT" > "$FAIL_FILE"
     fi
     # 无论成败都记「这次尝试」：否则抓取一直失败时会每 5 分钟重试一次，白占锁 45s
     echo "$NOW" > "$FETCH_STAMP"
@@ -102,7 +132,15 @@ PY
 
 if [ -n "$HASH" ] && [ -f "$HASH_FILE" ] && [ "$(cat "$HASH_FILE" 2>/dev/null)" = "$HASH" ]; then
     rm -f "$NEW"
-    echo "[skip] $(date -Is) 内容未变（sha256 $HASH），不落盘" >>"$LOG"
+    # 内容没变也要「报平安」：API 与 healthcheck.py 的 data_age_s 对纯列表快照取文件 mtime，
+    # 不 touch 的话灯会被自己的节流点亮（实测涨到 967s 的 warn）。
+    # 但「抓取失败」这一轮不 touch —— 拿不到上游就不许声称数据新鲜，让龄期诚实增长。
+    if [ "$FETCH_FAILED" -eq 0 ]; then
+        touch "$ROOT/status.json"
+        echo "[skip] $(date -Is) 内容未变（sha256 $HASH），不落盘但已确认数据新鲜（touch）" >>"$LOG"
+    else
+        echo "[skip] $(date -Is) 内容未变（sha256 $HASH），本轮抓取失败不 touch：让 data_age_s 诚实增长" >>"$LOG"
+    fi
 else
     mv "$NEW" "$ROOT/status.json"
     [ -n "$HASH" ] && echo "$HASH" > "$HASH_FILE"
