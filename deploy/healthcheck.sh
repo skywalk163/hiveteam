@@ -11,7 +11,11 @@
 #
 # cron 示例（每 5 分钟，异常才记 syslog）：
 #   */5 * * * * /home/ubuntu/hiveteam/deploy/healthcheck.sh --domain hiveteam.quye.com --quiet \
+#               --status-file /home/ubuntu/dashboard-p3/status.json \
 #               || logger -t hiveteam-health "看板/relay 异常，详见上一条输出"
+#
+# 数据面新鲜度由 scripts/healthcheck.py 判（离线可跑、不联网）：
+#   python3 scripts/healthcheck.py --status-file <status.json> --json
 #
 # 退出码：0 全绿（允许 WARN）；1 有 FAIL；2 参数错误。
 # 本脚本只读：不重启容器、不写文件、不落盘密钥。
@@ -23,6 +27,7 @@ REPO_ROOT=$(cd -- "$SCRIPT_DIR/.." && pwd)
 
 DOMAIN=""
 ENV_FILE=""
+STATUS_FILE="${HIVE_STATUS_FILE:-}"
 QUIET=0
 JSON=0
 LOCAL_ONLY=0
@@ -48,6 +53,7 @@ usage() {
 
 选项：
   --env-file <路径>        环境文件，默认 deploy/.env（用来取 Caddy 端口等，缺省也不报错）
+  --status-file <路径>     看板快照（原始卡列表）；给了就判数据面新鲜度（走 scripts/healthcheck.py）
   --quiet                  只输出 WARN/FAIL 与结论（cron 友好）
   --json                   输出 JSON 数组 + 汇总，便于接监控
   --local-only             跳过公网域名检查，只查本机容器与 127.0.0.1
@@ -66,7 +72,8 @@ usage() {
   5 跳转            http://<域名>/ → 301/308
   6 NIP-11          Accept: application/nostr+json 返回 JSON
   7 看板            /dashboard = 200；/api/summary = 200（502 记 WARN）
-  8 磁盘            根分区可用空间 < 2G 记 WARN
+  8 数据面新鲜度     给了 --status-file 才判：快照龄期 ≤10 分钟 PASS、≤30 分钟 WARN、更久 FAIL
+  9 磁盘            根分区可用空间 < 2G 记 WARN
 
 退出码：0 无 FAIL；1 有 FAIL；2 参数错误。
 USAGE
@@ -102,6 +109,8 @@ while [ "$#" -gt 0 ]; do
         --domain=*)      DOMAIN="${1#*=}"; shift ;;
         --env-file)      [ -n "${2:-}" ] || die_usage "--env-file 需要取值"; ENV_FILE="$2"; shift 2 ;;
         --env-file=*)    ENV_FILE="${1#*=}"; shift ;;
+        --status-file)   [ -n "${2:-}" ] || die_usage "--status-file 需要取值"; STATUS_FILE="$2"; shift 2 ;;
+        --status-file=*) STATUS_FILE="${1#*=}"; shift ;;
         --quiet)         QUIET=1; shift ;;
         --json)          JSON=1; shift ;;
         --local-only)    LOCAL_ONLY=1; shift ;;
@@ -281,6 +290,32 @@ check_dashboard() {
     esac
 }
 
+check_freshness() {
+    # 数据面新鲜度：只判「这份快照有多老」，判逻辑在 scripts/healthcheck.py（离线可跑、可单测）。
+    [ "$SKIP_DASHBOARD" -eq 0 ] || { log "已跳过新鲜度检查（--skip-dashboard）"; return 0; }
+    if [ -z "$STATUS_FILE" ]; then
+        record WARN "freshness" "未给 --status-file/HIVE_STATUS_FILE，跳过（旧快照只能靠人眼发现）"
+        return 0
+    fi
+    if [ ! -f "$STATUS_FILE" ]; then
+        record FAIL "freshness" "快照文件不存在：$STATUS_FILE（出数链断了）"
+        return 0
+    fi
+    if ! have python3; then
+        record WARN "freshness" "没有 python3，跳过（脚本在 ECS 上一般是 3.8）"
+        return 0
+    fi
+    local out code detail
+    out=$(python3 "$REPO_ROOT/scripts/healthcheck.py" --status-file "$STATUS_FILE" --json 2>/dev/null)
+    code=$?
+    detail=$(printf '%s' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("age=%.0fs total=%d ready=%d %s"%(d["data_age_s"],d["cards_total"],d["cards_ready"],"; ".join(d["reasons"])))' 2>/dev/null || printf '%s' "$out" | cut -c1-80)
+    case "$code" in
+        0) record PASS "freshness" "$detail" ;;
+        1) record WARN "freshness" "$detail" ;;
+        *) record FAIL "freshness" "$detail" ;;
+    esac
+}
+
 check_disk() {
     local avail
     avail=$(df -Pk / 2>/dev/null | awk 'NR==2{print $4}' || true)
@@ -338,6 +373,7 @@ main() {
     check_redirect
     check_nip11
     check_dashboard
+    check_freshness
     check_disk
 
     if [ "$JSON" -eq 1 ]; then

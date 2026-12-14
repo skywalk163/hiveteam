@@ -1,0 +1,8 @@
+{
+  "generated_at": "2026-12-14T00:00:00+00:00",
+  "cards": [
+    {"id": "T-0001", "state": "done"},
+    {"id": "T-0002", "state": "ready"},
+    {"id": "T-0003", "state": "assigned"}
+  ]
+}
