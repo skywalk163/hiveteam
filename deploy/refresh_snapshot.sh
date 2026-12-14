@@ -16,7 +16,8 @@
 #
 # 可覆盖的环境变量：
 #   DASHBOARD_ROOT（默认 /home/workbuddy/dashboard-p3）
-#   HIVE_REPO_URL（默认 https://github.com/skywalk163/hive.git）
+#   HIVE_REPO_URL（默认 https://gitcode.com/skywalk163/hive.git —— 国内可达，实测 3s）
+#   HIVE_REPO_FALLBACK（默认 https://github.com/skywalk163/hive.git；主源失败时再试一次，置空即关闭）
 #   DASHBOARD_FETCH_SECONDS（默认 900）、DASHBOARD_LOG_LINES（默认 2000）
 #   DASHBOARD_FETCH_TIMEOUT（默认 45，秒；抓取超时即当失败，用旧镜像继续）
 #   DASHBOARD_FETCH_MAX_SECONDS（默认 3600，退避上限）
@@ -24,7 +25,8 @@
 
 set -u
 ROOT=${DASHBOARD_ROOT:-/home/workbuddy/dashboard-p3}
-HIVE_REPO_URL=${HIVE_REPO_URL:-https://github.com/skywalk163/hive.git}
+HIVE_REPO_URL=${HIVE_REPO_URL:-https://gitcode.com/skywalk163/hive.git}
+HIVE_REPO_FALLBACK=${HIVE_REPO_FALLBACK-https://github.com/skywalk163/hive.git}
 FETCH_SECONDS=${DASHBOARD_FETCH_SECONDS:-900}
 FETCH_TIMEOUT=${DASHBOARD_FETCH_TIMEOUT:-45}
 FETCH_MAX=${DASHBOARD_FETCH_MAX_SECONDS:-3600}
@@ -64,10 +66,18 @@ fi
 
 do_fetch() {
     # 抓取必须带超时：实测碰到过 git-remote-http 挂死，锁被占住后 cron 轮轮空转。
+    # 主源（国内 gitcode）超时或失败就换备源（github）再试一次：ECS 到 github 长期
+    # 间歇 >45s 超时（2026-12-14 连续多轮失败，看板 40 分钟没更新）。
     if command -v timeout >/dev/null 2>&1; then
-        timeout "$FETCH_TIMEOUT" git fetch --depth 1 "$HIVE_REPO_URL" main
+        timeout "$FETCH_TIMEOUT" git fetch --depth 1 "$HIVE_REPO_URL" main && return 0
+        [ -n "$HIVE_REPO_FALLBACK" ] || return 1
+        echo "[warn] $(date -Is) 主源抓取失败，换备源 $HIVE_REPO_FALLBACK" >>"$LOG"
+        timeout "$FETCH_TIMEOUT" git fetch --depth 1 "$HIVE_REPO_FALLBACK" main
     else
-        git fetch --depth 1 "$HIVE_REPO_URL" main
+        git fetch --depth 1 "$HIVE_REPO_URL" main && return 0
+        [ -n "$HIVE_REPO_FALLBACK" ] || return 1
+        echo "[warn] $(date -Is) 主源抓取失败，换备源 $HIVE_REPO_FALLBACK" >>"$LOG"
+        git fetch --depth 1 "$HIVE_REPO_FALLBACK" main
     fi
 }
 
