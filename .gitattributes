@@ -1,0 +1,8 @@
+# shell / python / markdown 一律 LF（部署件被 scp 到 Linux 时 CRLF 会直接 bash -n 报错）
+* text=auto eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
