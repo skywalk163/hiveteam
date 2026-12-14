@@ -834,7 +834,19 @@ def aggregate(cards, *, generated_at=None, data_generated_at=None,
     counts["total"] = len(rows)
 
     # 卡片：非 done 全给（流水线要摆），done 只留最近一批（总量仍按 counts 报）。
-    views = [_card_view(card) for card, _state, _when in rows]
+    # 单卡投影 fail-closed（T-0755）不能把整份快照带死：一张带内网机器名的旧卡
+    # 会让整个聚合抛错，看板随之停在最后一次成功快照上（2026-12-14 实测：62h）。
+    # 所以逐卡收口：拦下的卡不进列表，但必须在 meta 里点名，不许静默少卡。
+    views = []
+    projection_skipped = []
+    for card, _state, _when in rows:
+        try:
+            views.append(_card_view(card))
+        except public_projection.PublicLeakError as exc:
+            projection_skipped.append({
+                "id": str(card.get("id") or ""),
+                "reason": str(exc)[:120],
+            })
     hot = [v for v in views if v["state"] != "done"]
     done = [v for v in views if v["state"] == "done"]
     done.sort(key=lambda v: (_iso_ts(v["updated_at"] or v["finished_at"]), v["id"]), reverse=True)
@@ -929,7 +941,11 @@ def aggregate(cards, *, generated_at=None, data_generated_at=None,
         if when and when.astimezone(tz).strftime("%Y-%m-%d") == today_key:
             today_done += 1
 
-    transitions = _transitions(rows)
+    # 事件流同样按卡投影的结论收口：被拦下的卡不进事件列表，
+    # 否则标题里的机器名会从 events 漏出去（比卡片列表更难发现）。
+    skip_ids = {item["id"] for item in projection_skipped if item["id"]}
+    transitions = _transitions(
+        [row for row in rows if str(row[0].get("id") or "") not in skip_ids])
     events = transitions[: max(0, int(max_events))]
 
     summary = {
@@ -952,6 +968,12 @@ def aggregate(cards, *, generated_at=None, data_generated_at=None,
     summary["meta"].setdefault("cards", len(cards))
     summary["meta"].setdefault("done_cards_kept", len(kept_done))
     summary["meta"].setdefault("generated_at", stamp)
+    if projection_skipped:
+        # 少掉的卡必须点名：前 20 张给 id + 原因，另给总数；页面/验收脚本可据此报「为什么少了」。
+        summary["meta"]["projection_skipped"] = projection_skipped[:20]
+        summary["meta"]["projection_skipped_total"] = len(projection_skipped)
+        summary["meta"].setdefault(
+            "cards_projected", summary["meta"].get("cards", len(cards)) - len(projection_skipped))
     return summary
 
 
@@ -1270,14 +1292,32 @@ class Dashboard:
             source=self._source_label,
             meta={"fetch_ms": fetch_ms, "fetched_at": _iso(datetime.now(timezone.utc))},
         )
+        # 详情同样逐卡收口：某张卡的 verify 日志尾巴里带了开发机路径时，
+        # 只丢这张卡的详情（给等价桩 + detail_truncated），不能把整份快照带死。
+        details = {}
+        detail_skipped = []
+        for c in cards:
+            tid = str(c.get("id") or "")
+            if not tid:
+                continue
+            try:
+                details[tid] = self._detail_with_market(c)
+            except public_projection.PublicLeakError as exc:
+                detail_skipped.append({"id": tid, "reason": str(exc)[:120]})
+                details[tid] = {
+                    "id": tid,
+                    "state": str(c.get("state") or "").strip().lower(),
+                    "detail_truncated": True,
+                }
+        if detail_skipped:
+            summary["meta"]["detail_skipped_total"] = len(detail_skipped)
+            summary["meta"]["detail_skipped"] = detail_skipped[:20]
+
         with self._lock:
             self._generation += 1
             snap = Snapshot(
                 summary=summary,
-                cards_by_id={
-                    str(c.get("id") or ""): self._detail_with_market(c)
-                    for c in cards if c.get("id")
-                },
+                cards_by_id=details,
                 fetched_at=time.time(),
                 fetch_ms=fetch_ms,
                 generation=self._generation,

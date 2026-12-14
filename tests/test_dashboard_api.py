@@ -792,3 +792,28 @@ def test_make_server_clamps_max_tasks(cards):
         assert srv.max_tasks == api.HARD_MAX_TASKS
     finally:
         srv.server_close()
+
+
+def test_leaky_card_is_skipped_not_fatal():
+    """一张带内部机器名的旧卡不该把整份快照带死（2026-12-14 看板冻结事故）。
+
+    口径：投影仍然 fail-closed——这张卡不进 cards、也不进 events；
+    但 counts.total 照实报（不许静默少卡），少掉的是谁在 meta 里点名。
+    """
+    cards = [
+        {"id": "T-0900", "title": "正常卡", "state": "ready", "owner": "",
+         "priority": "P2", "repo": "hiveteam", "claimed_at": "",
+         "finished_at": "", "sync_health": _sync("hive")},
+        {"id": "T-0901", "title": "accept.sh 环境欠账：workbuddy 账户消失",
+         "state": "done", "owner": "agent-x", "priority": "P2", "repo": "hiveteam",
+         "finished_at": _iso(YESTERDAY, "12:00:00"), "sync_health": _sync("hive")},
+    ]
+    out = api.aggregate(cards, generated_at=_iso(TODAY, "01:00:00"))
+    ids = {c["id"] for c in out["cards"]}
+    assert "T-0900" in ids
+    assert "T-0901" not in ids
+    assert out["counts"]["total"] == 2
+    assert out["meta"]["projection_skipped_total"] == 1
+    assert out["meta"]["projection_skipped"][0]["id"] == "T-0901"
+    assert all(e["tid"] != "T-0901" for e in out["events"])
+    assert all("workbuddy" not in json.dumps(c, ensure_ascii=False) for c in out["cards"])
