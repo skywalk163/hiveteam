@@ -81,6 +81,8 @@ if [ -f "$FAIL_FILE" ]; then
 fi
 [ "$FAIL_COUNT" -gt 6 ] && FAIL_COUNT=6
 INTERVAL=$FETCH_SECONDS
+# 下限 60s：`DASHBOARD_FETCH_SECONDS=0`（强制抓一次）时不能让退避算出「0s→0s」
+[ "$INTERVAL" -lt 60 ] && INTERVAL=60
 _i=0
 while [ "$_i" -lt "$FAIL_COUNT" ] && [ "$INTERVAL" -lt "$FETCH_MAX" ]; do
     INTERVAL=$((INTERVAL * 2))
