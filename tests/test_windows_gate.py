@@ -1,0 +1,92 @@
+"""T-0871 验收：24h 门禁取样器 + 新鲜度断/恢复演练。
+
+全部离线：采样文件是 tests/fixtures 下的两行 JSONL，演练只在临时副本上改时间戳。
+    python -m pytest -q tests/test_windows_gate.py
+
+覆盖点：
+  * max 语义（末尾补一条 ok 不许把 red 洗白）
+  * 样本不足 / 坏行 → 退 2（样本不够不许判 ok）
+  * 演练三段顺序：critical → ok → critical，任一段不对就不给 pass
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import drill_freshness as drill  # noqa: E402
+import windows_gate as gate  # noqa: E402
+
+FIX = ROOT / "tests" / "fixtures"
+OK_SAMPLES = str(FIX / "gate_samples_ok.jsonl")
+RED_SAMPLES = str(FIX / "gate_samples_red.jsonl")
+FRESH = str(FIX / "status_fresh.json")
+
+
+def run(capsys, fn, *argv):
+    code = fn.main(list(argv))
+    out = capsys.readouterr().out.strip()
+    return code, (json.loads(out) if out else None)
+
+
+def test_ok_samples_pass(capsys):
+    code, payload = run(capsys, gate, "--samples", OK_SAMPLES, "--max-age", "600", "--json")
+    assert code == 0
+    assert payload["verdict"] in ("ok", "warn")
+    assert payload["max"] == 540
+    assert payload["rounds"] == 24
+    assert payload["span_hours"] == 23.0
+
+
+def test_red_samples_fail_and_not_whitened(capsys):
+    code, payload = run(capsys, gate, "--samples", RED_SAMPLES, "--max-age", "600", "--json")
+    assert code == 1
+    assert payload["max"] == 7200
+    # 最后一条是 120s（刚写的），但 max 仍是 7200 —— 不许被末尾洗白
+    assert payload["rounds"] == 25
+    assert payload["over_max"] == 1
+
+
+def test_min_rounds_gate(capsys, tmp_path):
+    tiny = tmp_path / "tiny.jsonl"
+    tiny.write_text('{"ts":"2026-12-14T00:00:00+00:00","data_age_s":100}\n', encoding="utf-8")
+    code, payload = run(capsys, gate, "--samples", str(tiny), "--min-rounds", "12", "--json")
+    assert code == 2
+    assert payload["rounds"] == 1
+
+
+def test_bad_lines_gate(capsys, tmp_path):
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text('{"ts":"x","data_age_s":120}\nnot-json\n', encoding="utf-8")
+    code, payload = run(capsys, gate, "--samples", str(bad), "--json")
+    assert code == 2
+    assert payload["bad_lines"] == 1
+
+
+def test_missing_file(capsys):
+    code, payload = run(capsys, gate, "--samples", str(FIX / "nope.jsonl"), "--json")
+    assert code == 2
+    assert "error" in payload
+
+
+def test_drill_three_stages(capsys):
+    code, payload = run(capsys, drill, "--status-file", FRESH, "--json")
+    assert code == 0, payload
+    assert payload == {"stage1": "critical", "stage2": "ok", "stage3": "critical", "pass": True}
+
+
+def test_drill_missing_status_file(capsys):
+    code, payload = run(capsys, drill, "--status-file", str(FIX / "nope.json"), "--json")
+    assert code == 1
+    assert payload["pass"] is False
+
+
+def test_drill_does_not_touch_source(capsys):
+    before = Path(FRESH).read_bytes()
+    run(capsys, drill, "--status-file", FRESH, "--json")
+    after = Path(FRESH).read_bytes()
+    assert before == after
