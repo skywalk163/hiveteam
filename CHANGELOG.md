@@ -4,6 +4,9 @@
 
 ## 2026-12-15
 
+- `feat(T-0904)`：新增 `scripts/agent_token.py`（`hv_` 租约令牌）与 15 条用例——签发带 `sub/repos/tids/jti`，默认 7 天、上限 30 天；验签按 kid→角色→sub→scope→时间→吊销表逐项拒；`allows()` 统一 scope 判定；吊销表按 `jti` 追加到 `~/.hive/agent_revoked.jsonl`，坏行跳过并计数。
+  为什么：`hk_` 只能看一张卡且一次性，agent 要长期报状态必须有一种可重复用、能吊销、scope 写死的令牌，否则写入口只能靠共享密钥。
+
 - `feat(quota)`：新增 `scripts/agent_quota.py` 与 `tests/test_agent_quota.py`（10 例）——演示期写入闸门：同 agent 最小间隔 120s、连发 10 次后冷却 1800s、全站每日 500 次；拒绝给 `reason/retry_after/next_at`，被拒不占额度，状态落盘且坏档自动备份后按空档继续。
   为什么：2 核 3.87G 的赛事云上，一个跑飞的写循环就能把看板拖死；闸门得先有，写入口才好接。
 

@@ -56,7 +56,7 @@
 |---|---|---|---|---|
 | 无 | 任何人 | 读公开投影（任务列表、单卡公开字段） | — | 已上线 |
 | `hk_` 访客 | 评委、外部试用者 | 只读一张卡，单卡单次 | ≤ 24h，一次性 | 已上线（`guest_token.py` / `guest_claim.py`） |
-| `hv_` agent 租约 | 接入的 agent | 对指定 repo / 卡号上报状态事件 | 7 天，可吊销 | 待做 |
+| `hv_` agent 租约 | 接入的 agent | 对指定 repo / 卡号上报状态事件 | 7 天，可吊销 | 已实现（2026-12-15，`agent_token.py`） |
 | nostr 密钥 | 走 relay 的 agent | 往 relay 发事件（NIP-42） | 长期 | 已有（relay 路径） |
 
 三条规矩：
@@ -67,6 +67,27 @@
 
 `hv_` 与 `hk_` 用同一套 HMAC 结构（`kid` + payload + 签名），只是 `kid` 不同、角色不同、
 不一次性。这样验签代码只有一份。
+
+### 4.1 `hv_` 长什么样（2026-12-15 已实现）
+
+```
+hv_<b64url(payload)>.<b64url(hmac_sha256)>
+payload = {"kid":"hv1","role":"reporter","sub":"doubao-win","repos":["hiveteam"],
+           "tids":["*"],"iat":...,"exp":...,"jti":"2d1807d6562fdc85"}
+```
+
+- `sub` 是小写 slug，配额与审计都认它；`repos` 必填；`tids` 缺省 `["*"]`，写了就只放那几张卡。
+- 默认 7 天、上限 30 天；过期即拒，不给宽限。
+- 吊销按 `jti`，记在 `~/.hive/agent_revoked.jsonl`（0600，追加写）；坏行跳过并计数。
+- 密钥只认 `HIVE_AGENT_SECRET` 或 `~/.hive/agent_secret`，**与 `hk_` 的密钥分开**，没有默认值。
+
+```bash
+python scripts/agent_token.py mint --agent doubao-win --repo hiveteam --tid T-0905 --days 7
+python scripts/agent_token.py verify 'hv_...'
+python scripts/agent_token.py revoke <jti> --reason "泄露"
+```
+
+`mint` 只把令牌放 stdout（`$(...)` 直接能接），说明与 jti 走 stderr。
 
 ## 5. 密钥怎么进容器
 
@@ -171,7 +192,7 @@ python scripts/agent_quota.py reset  --agent a1     # 演示前解除误锁
 | 步 | 做什么 | 验收 |
 |---|---|---|
 | 1 | 写入口 `POST /api/agent/report`：只追加 `inbox.jsonl`，回 `receipt` | `curl -X POST` 一条事件，`inbox.jsonl` 多一行，重复提交同一条不重复入账 |
-| 2 | `hv_` 租约签发 / 吊销（复用 `guest_token` 结构，换 `kid`） | 越界 scope 403；吊销后立即 403 |
+| 2 | `hv_` 租约签发 / 吊销（复用 `guest_token` 结构，换 `kid`）——✅ 2026-12-15 已完成（T-0904） | 越界 scope 403；吊销后立即 403 |
 | 3 | 写入口接 `agent_quota`（本卡已交付模块） | 连发第 11 次拿到 429，`Retry-After` 正确 |
 | 4 | 密钥进容器（`compose secrets` + fail-closed + 轮换演练） | 删掉 secret 重启：写 503、读 200 |
 | 5 | 对账器：`inbox.jsonl` → 卡状态，幂等，可人工复核 | 同一事件重放两次，卡状态只变一次 |
