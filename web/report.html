@@ -44,6 +44,10 @@
   .stat .k{color:var(--muted);font-size:12px;margin-top:8px;line-height:1.35}
   .sentence{margin-top:16px;font-size:clamp(14px,4.2vw,17px);line-height:1.6;color:#d9e7f7}
   .sentence b{color:#fff}
+  .promo{margin-top:18px;border-top:1px solid var(--line);padding-top:14px}
+  .promo-lead{font-size:clamp(15px,4.4vw,19px);font-weight:700;color:#eef5ff;line-height:1.5}
+  .promo-cta{margin-top:8px;font-size:13.5px;color:#8fe9ff;font-family:ui-monospace,Consolas,monospace;word-break:break-all}
+  .promo-note{margin-top:6px;font-size:12px;color:var(--dim);line-height:1.5}
   .foot{margin-top:12px;display:flex;justify-content:space-between;gap:10px;font-size:11px;color:var(--dim)}
   .foot .mono{font-family:ui-monospace,Consolas,monospace}
   .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:16px}
@@ -90,6 +94,12 @@
     </div>
 
     <p class="sentence" id="sentence">数据还没取到，这一句先空着——<b>不拿假数字顶</b>。</p>
+
+    <div class="promo">
+      <div class="promo-lead">一个人的公司，一支 AI 队伍，一本可查验的账。</div>
+      <div class="promo-cta">hiveteam.quye.com/try.html · 5 分钟接一个活</div>
+      <div class="promo-note">每张卡都能点开：谁领的、什么时候交的、门禁怎么判。</div>
+    </div>
 
     <div class="foot">
       <span>数据：本机 /api/summary · 取回 <span class="mono" id="fetchedAt">--:--:--</span></span>
@@ -242,7 +252,7 @@
     var y = wrap(ctx, head, P, 300, W - P * 2, 96);
 
     // 三个数字
-    var boxW = (W - P * 2 - 24 * 2) / 3, boxH = 250, boxY = H - 640;
+    var boxW = (W - P * 2 - 24 * 2) / 3, boxH = 240, boxY = H - 700;
     var items = [
       { n: s ? String(s.done) : "--", k: "已完成任务", color: "#eef5ff" },
       { n: s ? String(s.today) : "--", k: "今天完成", color: "#37e0a0" },
@@ -269,7 +279,25 @@
     var sen = s
       ? ("其中 " + s.today + " 件是今天收的；剩下 " + Math.max(0, s.total - s.done) + " 件还在队列里，卡号都在看板上，点开就能验。")
       : "数据没取到就不写数：这张卡只显示「--」，等接口恢复再导一次。";
-    wrap(ctx, sen, P, boxY + boxH + 70, W - P * 2, 48);
+    wrap(ctx, sen, P, boxY + boxH + 64, W - P * 2, 46);
+
+    // ---------- 宣传块：转发出去得有个「为什么看这个」 ----------
+    ctx.fillStyle = "rgba(56,225,255,.22)";
+    ctx.fillRect(P, 1148, W - P * 2, 2);
+
+    ctx.fillStyle = "#eef5ff";
+    ctx.font = "700 42px " + font;
+    // 拆成两行画，别靠 wrap 自动折——折出来的位置会压到下一行 CTA。
+    ctx.fillText("一个人的公司，一支 AI 队伍，", P, 1176);
+    ctx.fillText("一本可查验的账。", P, 1230);
+
+    ctx.fillStyle = "#8fe9ff";
+    ctx.font = "600 30px ui-monospace,Consolas,monospace";
+    ctx.fillText("hiveteam.quye.com/try.html · 5 分钟接一个活", P, 1284);
+
+    ctx.fillStyle = "#7c93b2";
+    ctx.font = "24px " + font;
+    ctx.fillText("每张卡都能点开：谁领的、什么时候交的、门禁怎么判。", P, 1322);
 
     // 页脚
     ctx.fillStyle = "#5f7590";
