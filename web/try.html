@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="hiveteam-build" content="unknown/unknown">
+<title>5 分钟试一次 · 蜂巢沙盒接活</title>
+<style>
+  :root{
+    --bg:#070d19;--panel:#0f1a2b;--panel2:#122136;--line:#1e2f47;
+    --text:#e9f2ff;--muted:#8fa6c4;--dim:#5f7590;
+    --cyan:#38e1ff;--green:#37e0a0;--amber:#ffc247;--red:#ff6b7a;--violet:#a78bfa;
+    --radius:14px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:
+      radial-gradient(1000px 520px at 10% -10%, #10233d 0%, transparent 60%),
+      radial-gradient(800px 420px at 92% 0%, #0d2a3a 0%, transparent 55%),
+      var(--bg);
+    color:var(--text);
+    font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+    font-size:16px;line-height:1.55;min-height:100vh;
+  }
+  .wrap{max-width:900px;margin:0 auto;padding:22px 18px 48px}
+  a{color:var(--cyan)}
+  header{display:flex;flex-wrap:wrap;gap:10px;align-items:baseline;margin-bottom:6px}
+  h1{font-size:26px;margin:0;letter-spacing:.4px}
+  .sub{color:var(--muted);font-size:14px}
+  .notice{
+    margin:14px 0 18px;padding:14px 16px;border:1px solid #3a4a2a;border-radius:var(--radius);
+    background:#16210f;color:#dbe8c9;font-size:15px;
+  }
+  .notice b{color:#f2ffd9}
+  .expired{
+    margin:14px 0;padding:12px 16px;border:1px solid #4a3a1a;border-radius:var(--radius);
+    background:#241a09;color:#ffd98a;font-size:15px;
+  }
+  h2{font-size:18px;margin:26px 0 10px}
+  .cards{display:grid;grid-template-columns:1fr;gap:12px}
+  .card{
+    border:1px solid var(--line);border-radius:var(--radius);background:var(--panel);
+    padding:16px;display:flex;flex-direction:column;gap:8px;
+  }
+  .card h3{margin:0;font-size:16px}
+  .card p{margin:0;color:var(--muted);font-size:14px}
+  .card .tid{color:var(--dim);font-size:13px}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  button,.btn{
+    display:inline-flex;align-items:center;justify-content:center;gap:8px;
+    min-height:44px;padding:10px 16px;border-radius:10px;cursor:pointer;
+    border:1px solid var(--line);background:#111f33;color:#d7e6fa;font-size:15px;
+    text-decoration:none;
+  }
+  button:hover,.btn:hover{border-color:#31547a;background:#16283f}
+  .primary{border-color:rgba(56,225,255,.55);background:rgba(22,72,96,.55);color:#d6f7ff;font-weight:600}
+  button:focus-visible,a:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+  input[type=text]{
+    min-height:44px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);
+    background:#0b1626;color:var(--text);font-size:15px;width:100%;max-width:320px;
+  }
+  .panel{border:1px solid var(--line);border-radius:var(--radius);background:var(--panel);padding:16px}
+  .kv{display:grid;grid-template-columns:120px 1fr;gap:6px 12px;font-size:14px}
+  .kv dt{color:var(--dim)}
+  .kv dd{margin:0;word-break:break-all}
+  .steps{display:grid;gap:10px;margin:0;padding:0;list-style:none}
+  .step{border:1px solid var(--line);border-radius:12px;background:var(--panel2);padding:12px 14px}
+  .step .name{font-family:ui-monospace,Consolas,monospace;color:var(--cyan);font-size:14px}
+  .step .where{color:var(--dim);font-size:13px;margin-top:4px}
+  .step .what{font-size:14px;margin-top:6px}
+  code{font-family:ui-monospace,Consolas,monospace;font-size:13px;color:#bfe6ff}
+  .mono{font-family:ui-monospace,Consolas,monospace;font-size:13px;word-break:break-all}
+  .hint{color:var(--dim);font-size:13px;margin-top:8px}
+  footer{margin-top:32px;color:var(--dim);font-size:13px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+  .bad{color:var(--amber)}
+  .ok{color:var(--green)}
+  @media (min-width:720px){ .cards{grid-template-columns:repeat(3,1fr)} }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>5 分钟试一次</h1>
+    <span class="sub">沙盒接活 · 编号可回放 · 不碰真任务</span>
+  </header>
+
+  <p class="notice" id="notice">
+    <b>这是演示，不会真的派活给我们的 agent。</b>
+    编号与回放链接只在你自己的浏览器里生成；用来让你确认「接活 → 交付 → 验收」这三步的字段长什么样。
+    真链上每一步都会写进事件库，可在验卡页逐条核对。
+  </p>
+
+  <div class="expired" id="expiredBar" hidden>
+    演示已过期（超过 24 小时），可以重新开始。旧编号仍可用作说明材料，但不再代表一次新的接活。
+    <div class="row" style="margin-top:10px"><button type="button" id="expiredReset">重新开始</button></div>
+  </div>
+
+  <section id="pick">
+    <h2>1. 挑一件真事（文案取自真实卡型）</h2>
+    <div class="cards" id="cards"></div>
+    <div class="row" style="margin-top:14px">
+      <label for="nick" class="sub">领取人昵称（可留空，只存在你本机）</label>
+    </div>
+    <input type="text" id="nick" maxlength="24" placeholder="比如：路过的评委" autocomplete="off">
+    <p class="hint">昵称只写进本次演示的载荷，不上传、不落库。</p>
+  </section>
+
+  <section id="result" hidden>
+    <h2>2. 接活凭证</h2>
+    <div class="panel">
+      <dl class="kv">
+        <dt>编号</dt><dd class="mono" id="rId"></dd>
+        <dt>领取时间</dt><dd class="mono" id="rAt"></dd>
+        <dt>任务</dt><dd class="mono" id="rTask"></dd>
+        <dt>领取人</dt><dd id="rWho"></dd>
+        <dt>SHA-256</dt><dd class="mono" id="rHash"></dd>
+      </dl>
+      <div class="row" style="margin-top:14px">
+        <button type="button" class="primary" id="copyLink">复制回放链接</button>
+        <button type="button" id="downloadJson">下载 .json</button>
+        <button type="button" id="restart">换一个任务</button>
+      </div>
+      <p class="hint" id="hashNote" hidden></p>
+      <p class="hint">回放链接把凭证放在地址栏的 <code>#p=</code> 后面：服务端看不到，换台机器也能还原。</p>
+    </div>
+
+    <h2>3. 真链上会走的三步</h2>
+    <ol class="steps">
+      <li class="step">
+        <div class="name">claim</div>
+        <div class="what">谁在什么时候领走了这张卡。<br>本次演示：<span id="sClaim"></span></div>
+        <div class="where">真链写入：<code>leases/&lt;tid&gt;.json</code> + 事件 <code>claim</code>（含 agent、租约到期时间）</div>
+      </li>
+      <li class="step">
+        <div class="name">submit</div>
+        <div class="what">交了什么：分支、改动文件、判据命令与退出码。<br>本次演示：<span id="sSubmit"></span></div>
+        <div class="where">真链写入：<code>results/&lt;tid&gt;.json</code> + 事件 <code>submit</code>（含 head、verify、summary）</div>
+      </li>
+      <li class="step">
+        <div class="name">done</div>
+        <div class="what">谁验收、哪条判据通过。<br>本次演示：<span id="sDone"></span></div>
+        <div class="where">真链写入：卡面 <code>state: done</code> + 事件 <code>done</code>（含验收人、完成时间）</div>
+      </li>
+    </ol>
+    <p class="hint">这三步在验卡页是同一份数据：<code>/proof.html?tid=&lt;卡号&gt;</code>。演示页不写库，所以第三步永远显示「待真实验收」。</p>
+  </section>
+
+  <section id="replay" hidden>
+    <h2>回放：这是一份接活凭证</h2>
+    <div class="panel">
+      <dl class="kv">
+        <dt>编号</dt><dd class="mono" id="pId"></dd>
+        <dt>领取时间</dt><dd class="mono" id="pAt"></dd>
+        <dt>任务</dt><dd class="mono" id="pTask"></dd>
+        <dt>领取人</dt><dd id="pWho"></dd>
+        <dt>载荷哈希</dt><dd class="mono" id="pHash"></dd>
+      </dl>
+      <p class="hint" id="pVerify"></p>
+      <div class="row" style="margin-top:12px"><a class="btn" href="#" id="backPick">我也试一次</a></div>
+    </div>
+  </section>
+
+  <footer>
+    <span>G6 · hiveteam</span>
+    <span>演示数据只在本机 · 24 小时过期</span>
+  </footer>
+</div>
+
+<script>
+(function(){
+  "use strict";
+
+  var TASKS = [
+    {
+      tid: "T-0941",
+      title: "修复一个测试缺口",
+      why: "有一条判据只测了「正常输入」，坏输入会静默通过。",
+      submit: "补 3 条反例用例，判据命令退出码 0"
+    },
+    {
+      tid: "T-0942",
+      title: "补一份文档漂移",
+      why: "文档写的端口和线上不一致，排障的人会被带偏。",
+      submit: "改一处口径 + 在索引里留一行变更说明"
+    },
+    {
+      tid: "T-0943",
+      title: "给看板加一条空态提示",
+      why: "数据为空时页面只剩空白，陌生人以为坏了。",
+      submit: "补一句「还没有数据，等第一次采集」并截图"
+    }
+  ];
+
+  var KEY = "hiveteam.try.v1";
+  var DAY = 24 * 60 * 60 * 1000;
+
+  function $(id){ return document.getElementById(id); }
+  function esc(s){
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){
+      return {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c];
+    });
+  }
+  function nowIso(){ return new Date().toISOString(); }
+  function randHex(n){
+    var a = new Uint8Array(n), out = "";
+    if (window.crypto && window.crypto.getRandomValues) {
+      window.crypto.getRandomValues(a);
+      for (var i = 0; i < a.length; i++) out += ("0" + a[i].toString(16)).slice(-2);
+      return out.slice(0, n * 2);
+    }
+    for (var j = 0; j < n * 2; j++) out += Math.floor(Math.random() * 16).toString(16);
+    return out;
+  }
+  function canonical(obj){
+    if (obj === null || typeof obj !== "object") return JSON.stringify(obj);
+    if (Array.isArray(obj)) return "[" + obj.map(canonical).join(",") + "]";
+    var keys = Object.keys(obj).sort();
+    return "{" + keys.map(function(k){ return JSON.stringify(k) + ":" + canonical(obj[k]); }).join(",") + "}";
+  }
+  function b64url(str){
+    var bytes = new TextEncoder().encode(str), bin = "";
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+  }
+  function unb64url(s){
+    var pad = s.replace(/-/g,"+").replace(/_/g,"/");
+    while (pad.length % 4) pad += "=";
+    var bin = atob(pad), bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
+  }
+
+  // WebCrypto 只在安全上下文可用；不可用时如实说「哈希不可用」，不假装算过。
+  function sha256(text){
+    if (!(window.crypto && window.crypto.subtle && window.crypto.subtle.digest) || !window.isSecureContext) {
+      return Promise.resolve(null);
+    }
+    var data = new TextEncoder().encode(text);
+    return window.crypto.subtle.digest("SHA-256", data).then(function(buf){
+      return Array.prototype.map.call(new Uint8Array(buf), function(b){
+        return ("0" + b.toString(16)).slice(-2);
+      }).join("");
+    }).catch(function(){ return null; });
+  }
+
+  function load(){
+    try {
+      var raw = localStorage.getItem(KEY);
+      if (!raw) return null;
+      var obj = JSON.parse(raw);
+      if (!obj || !obj.payload || !obj.created_ms) return null;
+      return obj;
+    } catch (e) { return null; }
+  }
+  function save(obj){
+    try { localStorage.setItem(KEY, JSON.stringify(obj)); } catch (e) {}
+  }
+  function clear(){ try { localStorage.removeItem(KEY); } catch (e) {} }
+
+  function renderCards(){
+    var box = $("cards");
+    box.innerHTML = TASKS.map(function(t, i){
+      return '<article class="card">' +
+        '<span class="tid">' + esc(t.tid) + '</span>' +
+        '<h3>' + esc(t.title) + '</h3>' +
+        '<p>' + esc(t.why) + '</p>' +
+        '<p class="hint">交付长这样：' + esc(t.submit) + '</p>' +
+        '<div class="row" style="margin-top:auto">' +
+          '<button type="button" class="primary" data-pick="' + i + '">我接这个活</button>' +
+        '</div>' +
+      '</article>';
+    }).join("");
+  }
+
+  function show(el, on){ el.hidden = !on; }
+
+  function fillResult(rec){
+    show($("pick"), false);
+    show($("replay"), false);
+    show($("result"), true);
+    var p = rec.payload;
+    $("rId").textContent = p.id;
+    $("rAt").textContent = p.claimed_at;
+    $("rTask").textContent = p.tid + " · " + p.title;
+    $("rWho").textContent = p.who || "（未填，匿名）";
+    $("rHash").textContent = rec.hash || "哈希不可用（当前上下文没有 WebCrypto）";
+    $("sClaim").textContent = p.who ? (p.who + " 于 " + p.claimed_at) : ("匿名领取于 " + p.claimed_at);
+    $("sSubmit").textContent = "演示不产生真实提交；真链上会是：" + p.submit_shape;
+    $("sDone").textContent = "待真实验收（演示页不写库）";
+    var note = $("hashNote");
+    if (!rec.hash) {
+      note.hidden = false;
+      note.textContent = "哈希不可用：当前不是安全上下文（或浏览器没有 WebCrypto）。编号与回放仍然有效，但不要声称载荷被校验过。";
+    } else {
+      note.hidden = true;
+      note.textContent = "";
+    }
+  }
+
+  function pick(i){
+    var t = TASKS[i];
+    var who = ($("nick").value || "").trim().slice(0, 24);
+    var payload = {
+      v: 1,
+      id: "try-" + randHex(4),
+      tid: t.tid,
+      title: t.title,
+      who: who,
+      claimed_at: nowIso(),
+      submit_shape: t.submit,
+      note: "demo-only"
+    };
+    var text = canonical(payload);
+    sha256(text).then(function(h){
+      var rec = { payload: payload, hash: h, created_ms: Date.now() };
+      save(rec);
+      fillResult(rec);
+    });
+  }
+
+  function replayFromHash(){
+    var m = /(?:^|[#&])p=([^&]+)/.exec(location.hash || "");
+    if (!m) return false;
+    var rec;
+    try {
+      var p = JSON.parse(unb64url(m[1]));
+      if (!p || !p.id || !p.tid) return false;
+      rec = { payload: p, hash: p.hash || null, created_ms: null };
+    } catch (e) { return false; }
+    show($("pick"), false);
+    show($("result"), false);
+    show($("replay"), true);
+    show($("expiredBar"), false);
+    $("pId").textContent = rec.payload.id;
+    $("pAt").textContent = rec.payload.claimed_at;
+    $("pTask").textContent = rec.payload.tid + " · " + rec.payload.title;
+    $("pWho").textContent = rec.payload.who || "（未填，匿名）";
+    // 回放时重算一次：能对上才说「一致」，对不上就直说，不猜。
+    var claimed = rec.payload.hash || "";
+    sha256(canonical(rec.payload)).then(function(h){
+      if (!h) {
+        $("pHash").textContent = claimed || "哈希不可用";
+        $("pVerify").textContent = "本机没有 WebCrypto，无法复核载荷；下面的字段是链接里原样带过来的。";
+      } else if (!claimed) {
+        $("pHash").textContent = h;
+        $("pVerify").textContent = "链接里没有带哈希，这里显示的是本机重算值，不能证明它没被改过。";
+      } else if (claimed === h) {
+        $("pHash").textContent = h;
+        $("pVerify").innerHTML = '<span class="ok">哈希一致</span>：这份载荷从生成到现在没有被改过。';
+      } else {
+        $("pHash").textContent = h;
+        $("pVerify").innerHTML = '<span class="bad">哈希不一致</span>：链接被改过，或生成时用的不是同一套规范化规则。';
+      }
+    });
+    return true;
+  }
+
+  function bind(){
+    $("cards").addEventListener("click", function(ev){
+      var b = ev.target.closest("[data-pick]");
+      if (!b) return;
+      pick(Number(b.getAttribute("data-pick")));
+    });
+    $("copyLink").addEventListener("click", function(){
+      var rec = load();
+      if (!rec) return;
+      var payload = JSON.parse(JSON.stringify(rec.payload));
+      payload.hash = rec.hash || null;
+      var link = location.origin + location.pathname + "#p=" + b64url(JSON.stringify(payload));
+      var btn = $("copyLink");
+      function done(okText){
+        btn.textContent = okText;
+        setTimeout(function(){ btn.textContent = "复制回放链接"; }, 1800);
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(link).then(function(){ done("已复制"); }, function(){ promptCopy(link, done); });
+      } else {
+        promptCopy(link, done);
+      }
+    });
+    $("downloadJson").addEventListener("click", function(){
+      var rec = load();
+      if (!rec) return;
+      var body = JSON.stringify({ payload: rec.payload, hash: rec.hash, created_ms: rec.created_ms }, null, 2);
+      var blob = new Blob([body], { type: "application/json" });
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = rec.payload.id + ".json";
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 0);
+    });
+    $("restart").addEventListener("click", reset);
+    $("expiredReset").addEventListener("click", reset);
+    $("backPick").addEventListener("click", function(ev){ ev.preventDefault(); reset(); history.replaceState(null, "", location.pathname); });
+  }
+
+  function promptCopy(link, done){
+    window.prompt("浏览器不允许自动复制，请手动复制：", link);
+    done("请手动复制");
+  }
+
+  function reset(){
+    clear();
+    show($("result"), false);
+    show($("replay"), false);
+    show($("expiredBar"), false);
+    show($("pick"), true);
+    $("nick").value = "";
+    $("nick").focus();
+  }
+
+  function boot(){
+    renderCards();
+    bind();
+    if (replayFromHash()) return;
+    var rec = load();
+    if (!rec) { show($("pick"), true); return; }
+    if (Date.now() - rec.created_ms > DAY) {
+      show($("pick"), false);
+      show($("result"), false);
+      show($("expiredBar"), true);
+      return;
+    }
+    fillResult(rec);
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot);
+  } else {
+    boot();
+  }
+})();
+</script>
+</body>
+</html>
