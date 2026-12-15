@@ -4,6 +4,9 @@
 
 ## 2026-12-15
 
+- `docs(G6)`：新增 `docs/G6-参赛-集思广益-八个角度.md` 与 `docs/G6-参赛-打法计划.md`，把「AI+OPC 创意挑战赛」的打法定成一句话（一个人的公司、一支 AI 队伍、一本可查验的账），并列出九张卡（T-0894~T-0902）的取舍与砍卡顺序。
+  为什么：赛题的四项「可」里「可互动」最容易做成假演示（G5 实测只有 10.5% 的卡有带时间戳的领取），先把标准写下来再动手。
+
 - `feat(deploy)`：新增 `deploy/incremental.sh`，看板层增量部署一条命令——取源码（GitHub 失败自动回落 gitcode）→ 快照备份 → 换 `dashboard_api.py` 与两份 `dashboard.html` → 重启 API → 自证（`/api/summary` 200 + 页面逐字节哈希比对）；文件没变不重启，`--rollback` 可回退。
   为什么：`golive.sh`/`bootstrap-ecs.sh` 假设 `/opt/hiveteam` 整栈重建，而线上实际是 `~/dashboard-p3` + `~/hiveteam/web` 两处挂载；整栈重建会顺带重启 relay。
 
