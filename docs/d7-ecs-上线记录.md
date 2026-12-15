@@ -336,3 +336,23 @@ bash ~/.cache/hiveteam-src/deploy/incremental.sh --rollback  # 回到上一次�
 | 回滚 | 还原到 `9536bb420066` → healthy → API 200 → 页面哈希一致 |
 
 不碰的东西：relay、postgres/redis/minio 卷、Caddy 配置；只替换看板层两个文件。`--src <目录>` 可在断网时直接指本地检出。
+
+## G6 参赛三页上线（2026-12-15 19:14，commit `0736a33`）
+
+G6（T-0894~T-0902）合入 main 后，第一次把**静态页也纳入增量部署**，并且第一次改 Caddy 路由。
+
+三处必改，缺一处页面就打不开：
+
+1. **`deploy/incremental.sh` 的 `FILES`** 原来只有 `dashboard_api.py` + `dashboard.html`，新页不加进来就永远不上线；现在加了 `web/try.html`、`web/proof.html`、`web/report.html`，`targets_for` 各给两个落点（`~/hiveteam/web` 与 `~/dashboard-p3/web`）。
+2. **Caddy 路由**：原来除 `/dashboard*`、`/zh-stack*`、`/api/*` 外全部反代给 relay，所以 `/try.html` 会落到 relay 返回 404。新增一个 handle：`@g6_pages path /try /try.html /proof /proof.html /report /report.html` → `root /srv/dashboard` + `try_files {path} {path}.html`。
+3. **验收**：`verify()` 除 `/dashboard` 外，对三页逐页做「线上字节哈希 = 磁盘文件哈希」，防止 Caddy 挂错目录却仍返回 200。
+
+执行顺序与结果：
+
+- 同步源码缓存到 `0736a33`（GitHub 超时，回落 gitcode 成功）；`bash -n deploy/incremental.sh` 通过。
+- 备份线上 Caddyfile 为 `Caddyfile.bak-20261215-114353` → 换成仓库版本 → `caddy validate` 输出 `Valid configuration` → `caddy reload` 退出码 0（两条 warn：`header_up X-Forwarded-Proto` 冗余、文件未 `caddy fmt`，都不影响）。
+- `bash deploy/incremental.sh --apply --src ~/.cache/hiveteam-src`：备份 `20261215-114407`（4 行 manifest）→ 换 4 个文件 × 两个落点 → API healthy（第 9 次轮询）→ `/proof.html?tid=T-0890` 200 → `/api/summary` 200（`data_level=ok`、`data_age_s=271.9`）→ 单卡 200 → 四页哈希全一致 → 退出 0。
+- 上线后对公网跑 `python scripts/g6_gate.py --base https://hiveteam.quye.com`：**6/6 PASS**（链接 / 闭环 / 移动端 / 分享 / 验卡 / console）。
+- 顺手修了一个门禁自身的 bug：它把「看板」打成根域 `/`，而根域只对 `Accept: text/html` 的浏览器请求 302，门禁发 `Accept: */*` 会落到 relay 的 Web 端，于是四段全误判成「看板缺 doctype」。改成打 `/dashboard` 后恢复 6/6（commit `a6824fd`，纯工具改动，未再部署）。
+
+回滚：`bash deploy/incremental.sh --apply --rollback 20261215-114407`；Caddy 路由回滚=把 `Caddyfile.bak-20261215-114353` 换回并 `caddy reload`（两步互相独立，页面打不开时先看是哪一层）。

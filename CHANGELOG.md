@@ -4,6 +4,12 @@
 
 ## 2026-12-15
 
+- `feat(deploy)`：`deploy/incremental.sh` 的 `FILES` 纳入 `web/try.html`、`web/proof.html`、`web/report.html`（各两个落点），`verify()` 对三页逐页做字节哈希；`deploy/Caddyfile` 新增 `/try /proof /report` 静态路由。
+  为什么：原先除 `/dashboard*`、`/zh-stack*`、`/api/*` 外全部反代给 relay，新页会 404；脚本不纳管就永远上不了线。线上实测 6/6 门禁 PASS。
+
+- `fix(T-0902)`：`scripts/g6_gate.py` 取看板从根域 `/` 改为 `/dashboard`。
+  为什么：根域只对 `Accept: text/html` 的浏览器请求 302，门禁发 `Accept: */*` 会落到 relay 的 Web 端，导致 links/loop/mobile/share 四段全误判。
+
 - `docs(G6)`：新增 `docs/G6-参赛-集思广益-八个角度.md` 与 `docs/G6-参赛-打法计划.md`，把「AI+OPC 创意挑战赛」的打法定成一句话（一个人的公司、一支 AI 队伍、一本可查验的账），并列出九张卡（T-0894~T-0902）的取舍与砍卡顺序。
   为什么：赛题的四项「可」里「可互动」最容易做成假演示（G5 实测只有 10.5% 的卡有带时间戳的领取），先把标准写下来再动手。
 
