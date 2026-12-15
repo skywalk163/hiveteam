@@ -17,6 +17,13 @@
 #                          因此显式要求给值，缺省指向仓库内的 .hive-less 占位会直接报错。
 #
 # 只读铁律：仓库根目录以 `:ro` 挂载，容器内唯一可写的是 /tmp；看板 API 不改 hive。
+#
+# T-0906：agent 写入口的密钥与收件箱。
+#   * 密钥从宿主 ~/.hive（600）只读挂到 /run/secrets/，不进 environment：
+#     `docker inspect` 能把 environment 明文打出来，文件挂载不会。
+#     挂的是目录不是单文件——文件缺失时容器仍能起来，写口 503、读口照常。
+#   * 收件箱落在命名卷 dashboard-agent-state，容器重启不清零。
+#   * 没配 HIVE_AGENT_STATE_DIR 时写入口自动 503，读接口不受影响。
 
 services:
   dashboard-api:
@@ -29,10 +36,18 @@ services:
       DASHBOARD_API_PORT: "8099"
       PYTHONUNBUFFERED: "1"
       PYTHONIOENCODING: utf-8
+      # T-0906：agent 写入口（收事件，不执行）；目录可写见下面 volumes。
+      HIVE_AGENT_STATE_DIR: /var/lib/hive-agent
     volumes:
       # 仓库根只读挂进 /hive：脚本、tests、web 都在里面；不落任何写操作。
       - ${DASHBOARD_REPO_ROOT:-..}:/hive:ro
       - dashboard-api-tmp:/tmp
+      - dashboard-agent-state:/var/lib/hive-agent
+      # T-0906：密钥挂**目录**而不是 `secrets:`。
+      # 用 compose secrets 时，文件缺失会让容器直接起不来（runc: no such file），
+      # 那等于「缺密钥 = 整站挂掉」，与「只锁写口」相反。挂目录则容器永远能起，
+      # 读不到文件时写入口 503、读接口照常。
+      - ${HIVE_SECRET_DIR:-/home/workbuddy/.hive}:/run/secrets:ro
     # 命令可覆盖：T-0676 若改了启动参数，只改 .env 的 DASHBOARD_API_CMD。
     command:
       - /bin/sh
@@ -58,3 +73,6 @@ volumes:
   dashboard-api-tmp:
     labels:
       com.buzz.volume: dashboard-api-tmp
+  dashboard-agent-state:
+    labels:
+      com.buzz.volume: dashboard-agent-state

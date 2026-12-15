@@ -4,6 +4,10 @@
 
 ## 2026-12-15
 
+- `feat(T-0906)`：写入口上线——`deploy/compose.dashboard.yml` 加 `dashboard-agent-state` 卷与 `~/.hive:/run/secrets:ro` 目录挂载，`deploy/agent_secret_init.sh` 生成 600 密钥，`deploy/incremental.sh` 的 `FILES/targets_for` 纳入 `agent_inbox/agent_token/agent_quota` 三个模块（缺一个 API 就 ImportError）。
+  为什么：密钥放 environment 会被 `docker inspect` 明文打出；而 compose 的 `secrets:` 在文件缺失时会让容器**起不来**（runc mount 失败，实测），那就成了「缺密钥=整站挂掉」。改用挂目录后实测：拔掉密钥 → `summary=200 report=503`，容器照常运行。
+- `fix(T-0906)`：`POST /api/agent/report` 先读干净 body 再判鉴权。原先 401 提前 return 会留下未读 body，keep-alive 下被当成下一行请求（线上实测 501 `Unsupported method ('{...}POST')`）；`413` 现在带 `Connection: close`，并补 `test_rejected_body_does_not_poison_keepalive`。
+
 - `feat(T-0905)`：新增 `scripts/agent_inbox.py`（只追加收件箱，`event_id` 幂等，坏行计数不炸）与 `POST /api/agent/report`——Bearer 验签 → `allows()` scope → 配额 → 入账，回 202 receipt；重放先答 duplicate（不占配额）；缺密钥 503 `secret_missing`、写入口未配置 503 `agent_write_off`，两者都只锁写口，读接口不受影响；另加 `GET /api/agent/inbox`（公开、最多 200 条）。
   为什么：hiveteam 要有「写」的门，但只能收事件、不能变成执行器；把开关做成默认关闭，是为了线上在没人值守时不可能被写穿。
 

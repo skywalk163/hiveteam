@@ -126,41 +126,45 @@ curl -X POST https://hiveteam.quye.com/api/agent/report \
   密钥放这里，等于把它写进任何一份 inspect 备份、任何一次 `docker ps --format` 的排障截图。
 - **镜像内置 / 进 git**：换密钥要重建镜像，回滚还带着旧密钥。直接否。
 
-### 5.2 用 compose secrets（推荐）
+### 5.2 挂目录，不用 `secrets:`（2026-12-15 线上实测后改的）
 
-宿主上放文件，权限 600，挂进容器 `/run/secrets/`，进程启动读一次：
+宿主上放文件，权限 600；容器把**整个 `~/.hive` 目录**只读挂到 `/run/secrets/`：
 
 ```bash
-# 宿主（一次性）
-umask 077
-mkdir -p ~/.hive
-head -c 32 /dev/urandom | base64 > ~/.hive/agent_secret
+# 宿主（一次性；deploy/agent_secret_init.sh 做的就是这个）
+umask 077 && mkdir -p ~/.hive
+openssl rand -base64 32 | tr -d '\n' > ~/.hive/agent_secret
 chmod 600 ~/.hive/agent_secret
 ```
 
 ```yaml
-# deploy/compose.dashboard.yml 追加
+# deploy/compose.dashboard.yml
 services:
   dashboard-api:
-    secrets:
-      - hive_agent_secret
     volumes:
       - dashboard-agent-state:/var/lib/hive-agent
-
-secrets:
-  hive_agent_secret:
-    file: ${HIVE_AGENT_SECRET_FILE:-/home/workbuddy/.hive/agent_secret}
-
+      - ${HIVE_SECRET_DIR:-/home/workbuddy/.hive}:/run/secrets:ro
 volumes:
   dashboard-agent-state:
 ```
 
+**为什么不用 compose 的 `secrets:`**：实测把密钥文件挪走再 `docker restart`，容器直接起不来——
+
+```
+OCI runtime create failed: error mounting "/home/workbuddy/.hive/agent_secret"
+to rootfs at "/run/secrets/hive_agent_secret": no such file or directory
+```
+
+也就是说「缺密钥 = 整站挂掉」，与「只锁写口」正好相反。改成挂目录之后：目录永远在、
+文件可以缺席，容器照常起，写入口回 503、`/api/summary` 仍 200。这条是踩坑换来的，别再改回去。
+
 进程侧的读法固定三条：
 
-1. 只认 `/run/secrets/hive_agent_secret`（或 `HIVE_AGENT_SECRET_FILE` 指的文件），**别再加环境变量回退**；
-2. 启动时读一次进内存，改文件必须重启容器才生效——这是有意的，避免读到半个文件；
-3. **读不到就 fail-closed**：写入口返回 503 `secret_missing`，读接口照常 200。
-   看板不能因为写口缺密钥而一起挂掉，这是演示期的底线。
+1. 只认 `/run/secrets/hive_agent_secret` 或 `/run/secrets/agent_secret`（外加本地开发的
+   `~/.hive/agent_secret`），**没有环境变量回退**；
+2. 启动时读一次进内存，改文件必须重启容器才生效——有意为之，避免读到半个文件；
+3. **读不到就 fail-closed，而且只锁写口**：`POST /api/agent/report` 回 503 `secret_missing`，
+   读接口照常 200。线上实测：`summary=200 report=503`。
 
 ### 5.3 轮换
 

@@ -187,3 +187,23 @@ def test_write_off_by_default(tmp_path):
         srv.shutdown()
         srv.server_close()
         thread.join(timeout=3)
+
+
+def test_rejected_body_does_not_poison_keepalive(server):
+    """T-0906 线上实测：401 提前 return 会留下没读的 body，keep-alive 下被当成下一行请求。"""
+    conn = http.client.HTTPConnection(*server.server_address, timeout=10)
+    body = json.dumps(_event(event_id="bbbbbbbbbbbbbbbb"), ensure_ascii=False).encode()
+    # 第一条：无令牌 → 401，body 必须已经被读掉
+    conn.request("POST", "/api/agent/report", body=body, headers={"Content-Type": "application/json"})
+    first = conn.getresponse()
+    assert first.status == 401
+    first.read()
+    # 同一条连接上再发一条合法的：若 body 没读干净，这里会被解析成乱码方法名
+    conn.request("POST", "/api/agent/report", body=body,
+                 headers={"Content-Type": "application/json",
+                          "Authorization": "Bearer " + _token()})
+    second = conn.getresponse()
+    text = second.read().decode("utf-8")
+    conn.close()
+    assert second.status == 202, text
+    assert json.loads(text)["ok"] is True

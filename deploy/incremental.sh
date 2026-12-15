@@ -38,7 +38,8 @@ BACKUP_ROOT="${BACKUP_ROOT:-$API_DIR/.deploy-backups}"
 # 只部署看板层这几个文件；加文件先想清楚「谁在挂它」，别让脚本变成万能 rsync。
 # G6 三页（try/proof/report）与 dashboard.html 一样有两处副本：Caddy 的 /srv/dashboard
 # 与 API 容器的 --web-dir，漏一处就会出现「Caddy 新、API 旧」的观感分裂。
-FILES=(scripts/dashboard_api.py web/dashboard.html web/try.html web/proof.html web/report.html)
+FILES=(scripts/dashboard_api.py scripts/agent_inbox.py scripts/agent_token.py scripts/agent_quota.py
+       web/dashboard.html web/try.html web/proof.html web/report.html)
 
 SRC=""
 DRY_RUN=1          # 默认只演不练；真部署必须显式 --apply
@@ -143,6 +144,10 @@ commit_sha() {
 targets_for() {
   case "$1" in
     scripts/dashboard_api.py) printf '%s\n' "$API_DIR/scripts/dashboard_api.py" ;;
+    # T-0906：写入口依赖这三个模块；缺一个 API 就起不来（ImportError），必须一起发。
+    scripts/agent_inbox.py)   printf '%s\n' "$API_DIR/scripts/agent_inbox.py" ;;
+    scripts/agent_token.py)   printf '%s\n' "$API_DIR/scripts/agent_token.py" ;;
+    scripts/agent_quota.py)   printf '%s\n' "$API_DIR/scripts/agent_quota.py" ;;
     web/dashboard.html)       printf '%s\n' "$WEB_DIR/dashboard.html" "$API_WEB_DIR/dashboard.html" ;;
     web/try.html)             printf '%s\n' "$WEB_DIR/try.html" "$API_WEB_DIR/try.html" ;;
     web/proof.html)           printf '%s\n' "$WEB_DIR/proof.html" "$API_WEB_DIR/proof.html" ;;

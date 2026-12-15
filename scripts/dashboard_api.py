@@ -115,7 +115,7 @@ MAX_BODY_BYTES = 64 * 1024
 AGENT_MAX_BODY = 8 * 1024
 AGENT_SECRET_ENV = "HIVE_AGENT_SECRET"
 AGENT_SECRET_FILE_ENV = "HIVE_AGENT_SECRET_FILE"
-AGENT_SECRET_PATHS = ("/run/secrets/hive_agent_secret",)
+AGENT_SECRET_PATHS = ("/run/secrets/hive_agent_secret", "/run/secrets/agent_secret")
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -1768,6 +1768,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "没有验签密钥，写入口拒绝受理；读接口不受影响")
             return
         inbox, token_mod = self._agent_modules()
+        # 先把 body 收干净再判鉴权：401 提前 return 会留下一段没读的 body，
+        # keep-alive 下它会被当成下一个请求行（线上实测 501 "Unsupported method"）。
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > AGENT_MAX_BODY:
+            self._send_route((413, {
+                "error": "body_too_large", "code": 413,
+                "detail": f"body 必须在 1..{AGENT_MAX_BODY} 字节"},
+                {"Connection": "close"}))
+            return
+        body = self.rfile.read(length)
         raw = self._agent_bearer()
         if not raw:
             self._send_error_json(401, "token_missing",
@@ -1784,15 +1797,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                   "Content-Type 必须是 application/json")
             return
         try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            length = 0
-        if length <= 0 or length > AGENT_MAX_BODY:
-            self._send_error_json(413, "body_too_large",
-                                  f"body 必须在 1..{AGENT_MAX_BODY} 字节")
-            return
-        try:
-            event = json.loads(self.rfile.read(length).decode("utf-8"))
+            event = json.loads(body.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             self._send_error_json(400, "bad_json", "body 不是合法 JSON")
             return
