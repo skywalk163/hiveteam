@@ -27,7 +27,9 @@ import urllib.request
 from pathlib import Path
 
 PAGES = {
-    "dashboard": "/",
+    # 必须打 /dashboard：根域 / 只对 Accept 含 text/html 的浏览器请求 302，
+    # 门禁发的是 Accept: */*，会落到 relay 的 Web 端，于是整段误判成「看板缺 doctype」。
+    "dashboard": "/dashboard",
     "try": "/try.html",
     "proof": "/proof.html",
     "report": "/report.html",
