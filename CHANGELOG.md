@@ -4,6 +4,9 @@
 
 ## 2026-12-15
 
+- `feat(deploy)`：新增 `deploy/incremental.sh`，看板层增量部署一条命令——取源码（GitHub 失败自动回落 gitcode）→ 快照备份 → 换 `dashboard_api.py` 与两份 `dashboard.html` → 重启 API → 自证（`/api/summary` 200 + 页面逐字节哈希比对）；文件没变不重启，`--rollback` 可回退。
+  为什么：`golive.sh`/`bootstrap-ecs.sh` 假设 `/opt/hiveteam` 整栈重建，而线上实际是 `~/dashboard-p3` + `~/hiveteam/web` 两处挂载；整栈重建会顺带重启 relay。
+
 - `feat(T-0892)`：新增 `scripts/g5_gate.py`，六段出门门禁一条命令跑完（漏斗/卡源/诊断/留存/影子/零回归），输出 PASS/FAIL/SKIP 表与 `--json`，**SKIP 不计 PASS、超时记 FAIL、任一 FAIL 退出码 2**；`KNOWN_RED` 只认登记过的预存环境红，清单外的红一律 FAIL。
   为什么：G4 的教训是一组卡各自绿了、整组什么都没证明；六条门禁靠人回忆必然漏。
 

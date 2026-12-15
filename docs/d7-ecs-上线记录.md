@@ -314,3 +314,25 @@ WARN  proposals    HTTP 503
 `WARN proposals 503` 的原因不是本次改动：接口返回 `{"error":"proposals_off","detail":"提案库未挂载（启动时传 --proposals-file）"}`，属容器启动参数未配提案库，留待单独处理。
 
 回滚：把 `.bak-20261215-134010` 三个文件换回并重启 API 容器即可；无数据卷改动。
+
+### 增量部署脚本（`deploy/incremental.sh`）
+
+上面那套手工动作已收成一个脚本，放在仓库里，线上用源码缓存里的那份跑：
+
+```sh
+bash ~/.cache/hiveteam-src/deploy/incremental.sh --dry-run   # 只比哈希，不写盘
+bash ~/.cache/hiveteam-src/deploy/incremental.sh             # 真部署
+bash ~/.cache/hiveteam-src/deploy/incremental.sh --rollback  # 回到上一次部署前
+```
+
+做的事：取源码（GitHub 超时就回落 gitcode，两处同一条 main）→ 把 `scripts/dashboard_api.py`、`web/dashboard.html`（**两份**：Caddy 的 `~/hiveteam/web` 与 API 的 `~/dashboard-p3/web`）快照到 `~/dashboard-p3/.deploy-backups/<ts>/` → 替换 → 重启 `buzz-prod-dashboard-api-1` 等 healthy → 验收（`/api/summary` 200 且含 `meta`；`/dashboard` 响应字节哈希与刚装的文件**逐字节一致**）。文件没变则不重启（`--force` 可强制）。
+
+实测三条路径（2026-12-15，同一台 ECS）：
+
+| 场景 | 输出要点 |
+|---|---|
+| 首跑（有差异） | 备份 `20261215-061255`（4 行 manifest）→ 三个落点写入 → healthy（第 9 次轮询）→ API 200 → 页面 `bbd1782ecc08` 一致 |
+| 二次（幂等） | `目标文件与源码一致，无需替换`，不动容器 |
+| 回滚 | 还原到 `9536bb420066` → healthy → API 200 → 页面哈希一致 |
+
+不碰的东西：relay、postgres/redis/minio 卷、Caddy 配置；只替换看板层两个文件。`--src <目录>` 可在断网时直接指本地检出。
