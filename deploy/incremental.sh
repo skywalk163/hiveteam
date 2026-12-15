@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# 看板层增量部署：拉源码 → 快照备份 → 换文件 → 重启 API → 自证生效；可回滚。
+# 看板层增量部署：拉源码 → 快照备份（留 5 份）→ 原子换文件 → 重启 API → 三项健康检查 → 失败自动回滚。
 #
+# 默认只演不练：不加 --apply 时只比哈希、不写盘、不重启。
 # 为什么不是 deploy/golive.sh 或 bootstrap-ecs.sh：
 #   那两套假设「仓库在 /opt/hiveteam、整栈一起 up --build」。线上实况不是这样——
 #   API 容器挂的是 ~/dashboard-p3（只读 /hive），Caddy 的静态页另挂 ~/hiveteam/web，
@@ -8,14 +9,18 @@
 #   本脚本只动「看板这一层」的两个文件，relay 与卷一概不碰。
 #
 # 用法（在 ECS 上，workbuddy 用户，docker 走 sudo -n）：
-#   bash deploy/incremental.sh --dry-run     # 只看会换哪几个文件、哈希差多少
-#   bash deploy/incremental.sh               # 真部署；文件没变则跳过重启
-#   bash deploy/incremental.sh --force       # 文件没变也重启一次（排障用）
-#   bash deploy/incremental.sh --rollback    # 回到最近一次部署前的备份
-#   bash deploy/incremental.sh --rollback 20261215-134010
+#   bash deploy/incremental.sh --dry-run     # 只看会换哪几个文件、哈希差多少（默认）
+#   bash deploy/incremental.sh --apply       # 真部署；文件没变则跳过重启
+#   bash deploy/incremental.sh --apply --force   # 文件没变也重启一次（排障用）
+#   bash deploy/incremental.sh --apply --rollback        # 回到最近一次部署前的备份
+#   bash deploy/incremental.sh --apply --rollback 20261215-134010
 #
-# 退出码：0 成功；2 前置检查；3 取源码；4 落盘；5 重启/健康；6 验收。
+# 退出码：0 成功；2 前置检查；3 取源码；4 回滚也失败（人工接管）；
+#         5 健康检查失败已回滚；6 验收失败（未触发回滚的只读校验）。
 set -euo pipefail
+
+BACKUP_KEEP="${BACKUP_KEEP:-5}"
+HEALTH_TID="${HEALTH_TID:-T-0890}"
 
 REPO_URL="${REPO_URL:-https://github.com/skywalk163/hiveteam.git}"
 # ECS 到 GitHub 时常抽风（2026-12-15 实测：ls-remote 通、fetch 超时）。按顺序试，
@@ -34,7 +39,7 @@ BACKUP_ROOT="${BACKUP_ROOT:-$API_DIR/.deploy-backups}"
 FILES=(scripts/dashboard_api.py web/dashboard.html)
 
 SRC=""
-DRY_RUN=0
+DRY_RUN=1          # 默认只演不练；真部署必须显式 --apply
 FORCE=0
 ROLLBACK=""
 SKIP_VERIFY=0
@@ -45,7 +50,18 @@ die()  { local code=$1; shift; printf '[deploy][fail] %s\n' "$*" >&2; exit "$cod
 docker_() { sudo -n docker "$@"; }
 
 usage() {
-  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+  cat <<'TXT'
+用法: bash deploy/incremental.sh [--dry-run|--apply] [--src DIR] [--force] [--rollback [TS]] [--skip-verify]
+
+  --dry-run      只比哈希，不写盘、不重启（默认）
+  --apply        真部署
+  --src DIR      用本地检出，不拉远端
+  --force        文件没变也重启一次
+  --rollback [TS] 回滚到 TS（缺省为最近一次备份）
+  --skip-verify  跳过健康检查（排障用，不推荐）
+
+退出码: 0 成功 / 2 前置 / 3 取源码 / 4 回滚失败 / 5 健康失败已回滚 / 6 验收失败
+TXT
   exit 0
 }
 
@@ -60,6 +76,7 @@ parse_args() {
       --service) SERVICE="${2:?}"; shift 2 ;;
       --domain) DOMAIN="${2:?}"; shift 2 ;;
       --dry-run) DRY_RUN=1; shift ;;
+      --apply) DRY_RUN=0; shift ;;
       --force) FORCE=1; shift ;;
       --skip-verify) SKIP_VERIFY=1; shift ;;
       --rollback) ROLLBACK="${2:-latest}"; [ $# -ge 2 ] && shift 2 || shift ;;
@@ -166,7 +183,14 @@ snapshot() {
     done
   } > "$dir/manifest.txt"
   printf '%s\n' "$ts" > "$BACKUP_ROOT/.last"
-  log "备份：$dir（$(wc -l < "$dir/manifest.txt") 行 manifest）"
+  # 只留最近 BACKUP_KEEP 份；按目录名（时间戳）倒序，多的删掉。
+  local pruned
+  pruned="$(ls -1dt "$BACKUP_ROOT"/*/ 2>/dev/null | tail -n +$((BACKUP_KEEP + 1)) || true)"
+  if [ -n "$pruned" ]; then
+    printf '%s\n' "$pruned" | xargs -r rm -rf
+    log "清理旧备份：$(printf '%s\n' "$pruned" | wc -l) 份（保留 $BACKUP_KEEP）"
+  fi
+  log "备份：$dir（$(wc -l < "$dir/manifest.txt") 行 manifest，保留 $BACKUP_KEEP 份）"
 }
 
 # ---------------------------------------------------------------- 落盘
@@ -175,7 +199,9 @@ install_files() {
   for rel in "${FILES[@]}"; do
     while read -r dst; do
       mkdir -p "$(dirname "$dst")"
-      install -m 644 "$SRC/$rel" "$dst"
+      # 原子落盘：同目录写 .tmp 再 mv，避免 Caddy/容器读到半个文件。
+      install -m 644 "$SRC/$rel" "$dst.tmp.$$"
+      mv -f "$dst.tmp.$$" "$dst"
       log "写入 $dst  $(sha256sum "$dst" | cut -c1-12)"
     done < <(targets_for "$rel")
   done
@@ -201,22 +227,43 @@ verify() {
   [ "$SKIP_VERIFY" -eq 1 ] && { warn "跳过验收（--skip-verify）"; return 0; }
   local tmp; tmp="$(mktemp)"
   local code
+
+  # 1) 页面能打开
+  code="$(curl -sS -o /dev/null -w '%{http_code}' -m 30 "https://$DOMAIN/proof.html?tid=$HEALTH_TID" || true)"
+  if [ "$code" != "200" ]; then
+    warn "页面 /proof.html 返回 $code"
+    rm -f "$tmp"; return 1
+  fi
+  log "页面 200：/proof.html?tid=$HEALTH_TID"
+
+  # 2) 汇总接口能用，且还是那个形状
   code="$(curl -sS -o "$tmp" -w '%{http_code}' -m 30 "https://$DOMAIN/api/summary" || true)"
-  [ "$code" = "200" ] || { rm -f "$tmp"; die 6 "/api/summary 返回 $code"; }
-  grep -q '"meta"' "$tmp" || { rm -f "$tmp"; die 6 "/api/summary 没有 meta 字段"; }
+  if [ "$code" != "200" ] || ! grep -q '"meta"' "$tmp"; then
+    warn "/api/summary 返回 $code 或缺 meta"
+    rm -f "$tmp"; return 1
+  fi
   log "API 200，meta 字段：$(tr ',' '\n' < "$tmp" | grep -oE '"(poll_interval_s|data_warn_s|data_critical_s|data_level|data_age_s)": *[^,}]+' | tr '\n' ' ')"
+
+  # 3) 单卡接口字段齐全（id + state），缺了就当没通
+  code="$(curl -sS -o "$tmp" -w '%{http_code}' -m 30 "https://$DOMAIN/api/card/$HEALTH_TID" || true)"
+  if [ "$code" != "200" ] || ! grep -q '"id"' "$tmp" || ! grep -q '"state"' "$tmp"; then
+    warn "/api/card/$HEALTH_TID 返回 $code 或缺 id/state"
+    rm -f "$tmp"; return 1
+  fi
+  log "单卡 200：/api/card/$HEALTH_TID（id + state 在）"
   rm -f "$tmp"
 
-  # 静态页：拿线上字节的哈希跟刚装上去的文件比，而不是「看起来 200 就行」。
+  # 4) 静态页逐字节一致（不是「看起来 200 就行」）
   local served want
   want="$(sha256sum "$WEB_DIR/dashboard.html" | cut -d' ' -f1)"
   served="$(curl -fsS -m 30 "https://$DOMAIN/dashboard" | sha256sum | cut -d' ' -f1)"
-  if [ "$served" = "$want" ]; then
-    log "页面字节一致：${want:0:12}（127k 级单页，逐字节比对）"
-  else
-    die 6 "页面哈希不符：线上 ${served:0:12} ≠ 本地 ${want:0:12}（Caddy 挂的是 $WEB_DIR？）"
+  if [ "$served" != "$want" ]; then
+    warn "页面哈希不符：线上 ${served:0:12} ≠ 本地 ${want:0:12}（Caddy 挂的是 $WEB_DIR？）"
+    return 1
   fi
-  log "验收通过：API 200 + 页面哈希一致"
+  log "页面字节一致：${want:0:12}（逐字节比对）"
+  log "验收通过：页面 200 + API 200 + 单卡字段齐全 + 页面哈希一致"
+  return 0
 }
 
 # ---------------------------------------------------------------- 回滚
@@ -236,15 +283,32 @@ do_rollback() {
     done < <(targets_for "$rel")
   done
   restart_api
-  verify
+  if verify; then
+    log "回滚完成：$ts（线上已回到备份版本）"
+  else
+    warn "回滚后验收仍不通过：$ts（文件已还原，问题可能在容器/反代之外）"
+  fi
+  return 0
 }
 
 # ---------------------------------------------------------------- 主流程
 main() {
   parse_args "$@"
   preflight
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "模式：dry-run（只比哈希；真部署加 --apply）"
+  else
+    log "模式：APPLY（会备份、换文件、重启）"
+  fi
 
-  if [ -n "$ROLLBACK" ]; then do_rollback; return; fi
+  if [ -n "$ROLLBACK" ]; then
+    if [ "$DRY_RUN" -eq 1 ]; then
+      log "（dry-run）将回滚到：${ROLLBACK}（真跑请加 --apply）"
+      return
+    fi
+    do_rollback
+    return
+  fi
 
   sync_src
   log "源码 commit：$(commit_sha)"
@@ -252,7 +316,10 @@ main() {
   local changed; changed="$(changed_files || true)"
   if [ -z "$changed" ]; then
     log "目标文件与源码一致，无需替换"
-    if [ "$DRY_RUN" -eq 0 ] && [ "$FORCE" -eq 1 ]; then restart_api; verify; fi
+    if [ "$DRY_RUN" -eq 0 ] && [ "$FORCE" -eq 1 ]; then
+      restart_api
+      verify || die 6 "验收失败（文件未变，本次没有可回滚的新备份）"
+    fi
     if [ "$DRY_RUN" -eq 1 ]; then log "（dry-run）文件无变化，真跑会直接收工"; fi
     return
   fi
@@ -267,9 +334,18 @@ main() {
   snapshot "$ts"
   install_files
   restart_api
-  verify
+
+  # 健康检查不过就地回滚：先还原再退出，绝不留一个半坏不坏的线上。
+  if ! verify; then
+    warn "健康检查失败，开始回滚到 $ts"
+    if do_rollback; then
+      die 5 "健康检查失败，已回滚到 $ts"
+    fi
+    die 4 "健康检查失败，且回滚失败——人工接管（备份在 $BACKUP_ROOT/$ts）"
+  fi
+
   log "完成：commit=$(commit_sha) backup=$BACKUP_ROOT/$ts"
-  log "回滚：bash $0 --rollback $ts"
+  log "回滚：bash $0 --apply --rollback $ts"
 }
 
 main "$@"
