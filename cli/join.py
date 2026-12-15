@@ -54,6 +54,7 @@ EXIT_TIMEOUT = 4
 EXIT_AUTH = 5
 EXIT_DEGRADED = 6       # doctor：有 skip（skip 不算 PASS，但环境没坏）
 EXIT_DOCTOR_FAIL = 7    # doctor：至少一项 fail
+EXIT_GUEST = 8          # guest-claim：令牌过期/重放/单卡不符/没密钥
 
 SECRET_HINTS = ("token", "nsec", "authorization", "secret", "password", "api_key", "apikey")
 ADAPTER_FIELDS = ("name", "command", "prompt_mode", "output_parser", "env_allowlist", "cwd")
@@ -1059,6 +1060,34 @@ def selftest() -> int:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def guest_claim_main(args) -> int:
+    """把 --guest-claim 交给 cli/guest_claim.py；这里只做参数转接与输出。"""
+    import importlib.util
+
+    if not args.guest_token:
+        print(json.dumps({"ok": False, "code": "E_GUEST_NO_TOKEN",
+                          "message": "缺 --guest-token（或环境变量 HIVETEAM_GUEST_TOKEN）"},
+                         ensure_ascii=False), file=sys.stderr)
+        return EXIT_USAGE
+    path = Path(__file__).resolve().parent / "guest_claim.py"
+    spec = importlib.util.spec_from_file_location("guest_claim_cli", path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    try:
+        record = mod.claim(args.guest_token, store=args.guest_store, api=args.api,
+                           offline=args.offline, accept_unverified=args.accept_unverified,
+                           claimed_by=args.agent)
+    except mod.GuestClaimError as exc:
+        print(json.dumps(exc.to_dict(), ensure_ascii=False), file=sys.stderr)
+        return exc.exit_code
+    if args.json:
+        print(json.dumps(record, ensure_ascii=False, sort_keys=True))
+    else:
+        print(mod.render(record))
+    return EXIT_OK
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="把一家 CLI 接到 HiveTeam 房间层")
     ap.add_argument("--selftest", action="store_true")
@@ -1087,12 +1116,21 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--relay", default="", help="doctor 自检的 relay 地址（默认 $HIVETEAM_RELAY）")
     ap.add_argument("--token", default="", help="doctor 验 scope 用的 token（默认 $HIVETEAM_TOKEN）")
     ap.add_argument("--token-dir", default="", help="devtoken 台账目录（默认 $DEVTOKEN_DIR 或 <repo>/tokens）")
+    ap.add_argument("--guest-claim", action="store_true",
+                    help="用一次性只读令牌领一张卡（不写 relay、不写账；见 cli/guest_claim.py）")
+    ap.add_argument("--guest-token", default=os.environ.get("HIVETEAM_GUEST_TOKEN", ""))
+    ap.add_argument("--guest-store", default="~/.hive/guest-claims")
+    ap.add_argument("--api", default="https://hiveteam.quye.com", help="guest-claim 取卡面的只读 API 基址")
+    ap.add_argument("--accept-unverified", action="store_true",
+                    help="guest-claim：本机没有密钥时接受只做形状检查（会写进凭证 verified=false）")
     args = ap.parse_args(argv)
 
     if args.selftest:
         return selftest()
     if args.doctor:
         return doctor_main(args)
+    if args.guest_claim:
+        return guest_claim_main(args)
     if not args.agent or not args.key_file:
         print(json.dumps({"ok": False, "code": "E_AUTH_MISSING",
                           "message": "缺 --agent / --key-file",

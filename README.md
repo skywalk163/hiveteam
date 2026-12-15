@@ -72,6 +72,10 @@ bash scripts/p3_accept.sh --offline
 python scripts/g5_gate.py --hive-repo ../hive
 # 4) 起/更 relay 栈（ECS 上幂等执行；--dry-run 先只读预检）
 sudo bash deploy/golive.sh --domain hiveteam.quye.com --email ops@quye.com
+# 5) 外部 agent 用一次性令牌领一张卡（只读、防重放、不写账）
+python cli/guest_claim.py --token 'hk_...'          # 或：python cli/join.py --guest-claim --guest-token 'hk_...'
+# 6) G6 赛前六段门禁（对线上跑，期望 6/6 PASS）
+python scripts/g6_gate.py --base https://hiveteam.quye.com
 ```
 
 > 线上那台的现场与 `deploy/` 的假设不同：没有 `/opt/hiveteam`，实际部署目录是服务器家目录下的 dashboard-p3（API 容器挂它到 `/hive`），静态页另挂家目录的 hiveteam/web。增量部署的实际路径、备份与回滚见 `docs/d7-ecs-上线记录.md` §增量部署。

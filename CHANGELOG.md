@@ -4,6 +4,9 @@
 
 ## 2026-12-15
 
+- `feat(guest-claim)`：新增 `cli/guest_claim.py`，一次性访客令牌终于能真用来领卡——验签（无密钥时必须显式 `--accept-unverified`，凭证写 `verified:false`）→ nonce 防重放 → 取 `/api/card/<tid>` 公开字段 → 落一份只读凭证并打印回放链接；`cli/join.py --guest-claim` 是同一套逻辑的入口，退出码 8 专给令牌/凭证问题。
+  为什么：令牌之前只能签和验，对外说「十分钟接入」却缺了「领」这一步；同时坚持不写 relay、不写账本，凭证只证明只读权限。
+
 - `feat(deploy)`：`deploy/incremental.sh` 的 `FILES` 纳入 `web/try.html`、`web/proof.html`、`web/report.html`（各两个落点），`verify()` 对三页逐页做字节哈希；`deploy/Caddyfile` 新增 `/try /proof /report` 静态路由。
   为什么：原先除 `/dashboard*`、`/zh-stack*`、`/api/*` 外全部反代给 relay，新页会 404；脚本不纳管就永远上不了线。线上实测 6/6 门禁 PASS。
 
