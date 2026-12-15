@@ -111,7 +111,40 @@ DEFAULT_TIMEOUT = 240.0
 
 # T-0759：提案接口的 body 上限与仓库根（闸门 1–3 要读 base commit）
 MAX_BODY_BYTES = 64 * 1024
+# T-0905：agent 上报的事件很小（一条状态），8KB 是上限不是建议值。
+AGENT_MAX_BODY = 8 * 1024
+AGENT_SECRET_ENV = "HIVE_AGENT_SECRET"
+AGENT_SECRET_FILE_ENV = "HIVE_AGENT_SECRET_FILE"
+AGENT_SECRET_PATHS = ("/run/secrets/hive_agent_secret",)
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def load_agent_secret(env=None):
+    """取 agent 写入口的验签密钥；取不到返回 None（写口 503，读口照常）。
+
+    顺序固定：`HIVE_AGENT_SECRET`（仅本地开发）→ `HIVE_AGENT_SECRET_FILE` →
+    `/run/secrets/hive_agent_secret`（容器里的 compose secret）→ `~/.hive/agent_secret`。
+    文件必须存在且 ≥16 字节；短密钥一律不认，不退化。
+    """
+    env = os.environ if env is None else env
+    raw = (env.get(AGENT_SECRET_ENV) or "").strip()
+    if raw and len(raw) >= 16:
+        return raw.encode("utf-8")
+    candidates = []
+    if env.get(AGENT_SECRET_FILE_ENV):
+        candidates.append(Path(env[AGENT_SECRET_FILE_ENV]))
+    candidates += [Path(p) for p in AGENT_SECRET_PATHS]
+    candidates.append(Path.home() / ".hive" / "agent_secret")
+    for path in candidates:
+        try:
+            if not path.exists():
+                continue
+            data = path.read_bytes().strip()
+        except OSError:
+            continue
+        if len(data) >= 16:
+            return data
+    return None
 
 # T-0751：open 卡市场化字段（声誉分，非货币）。这几个字段不在 `hive status --json`
 # 的投影白名单里，所以由本进程直接读协调仓的卡面（只读）补齐；卡面缺字段时
@@ -1593,6 +1626,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/card/"):
             self._handle_card(path[len("/api/card/"):])
             return
+        if path == "/api/agent/inbox":
+            self._handle_agent_inbox(parsed.query)
+            return
         if path == "/api/proposals":
             self._handle_proposals_list(parsed.query)
             return
@@ -1698,11 +1734,137 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         self._send_route(module.get_proposal(store, (pid or "").strip()))
 
+    # -- agent 写入口（T-0905）：验签 → scope → 配额 → 收件箱 -----------------
+    def _agent_modules(self):
+        inbox = getattr(self.server, "agent_inbox_module", None)
+        token = getattr(self.server, "agent_token_module", None)
+        if inbox is None:
+            import agent_inbox as inbox  # 与本文件同目录
+        if token is None:
+            import agent_token as token
+        self.server.agent_inbox_module = inbox
+        self.server.agent_token_module = token
+        return inbox, token
+
+    def _agent_bearer(self):
+        raw = (self.headers.get("Authorization") or "").strip()
+        if raw.lower().startswith("bearer "):
+            return raw[7:].strip()
+        return (self.headers.get("X-Hive-Token") or "").strip()
+
+    def _handle_agent_report(self):
+        """收一条状态事件。这里只记账：不执行、不验收、不改卡。"""
+        server = self.server
+        state_dir = str(getattr(server, "agent_state_dir", "") or "")
+        if not state_dir:
+            self._send_error_json(
+                503, "agent_write_off",
+                "写入口未启用（启动时传 --agent-state-dir 或 HIVE_AGENT_STATE_DIR）")
+            return
+        secret = getattr(server, "agent_secret", None)
+        if not secret:
+            self._send_error_json(
+                503, "secret_missing",
+                "没有验签密钥，写入口拒绝受理；读接口不受影响")
+            return
+        inbox, token_mod = self._agent_modules()
+        raw = self._agent_bearer()
+        if not raw:
+            self._send_error_json(401, "token_missing",
+                                  "缺少令牌：Authorization: Bearer hv_... 或 X-Hive-Token")
+            return
+        try:
+            payload = token_mod.verify(raw, secret=secret)
+        except token_mod.AgentTokenError as exc:
+            self._send_error_json(401, "token_invalid", str(exc))
+            return
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            self._send_error_json(415, "bad_content_type",
+                                  "Content-Type 必须是 application/json")
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > AGENT_MAX_BODY:
+            self._send_error_json(413, "body_too_large",
+                                  f"body 必须在 1..{AGENT_MAX_BODY} 字节")
+            return
+        try:
+            event = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            self._send_error_json(400, "bad_json", "body 不是合法 JSON")
+            return
+        if not isinstance(event, dict):
+            self._send_error_json(400, "bad_event", "body 必须是 JSON 对象")
+            return
+        if str(event.get("agent") or "").strip() != payload["sub"]:
+            self._send_error_json(403, "agent_mismatch",
+                                  "事件里的 agent 必须等于令牌的 sub")
+            return
+        repo = str(event.get("repo") or "").strip()
+        if not repo and len(payload.get("repos") or []) == 1:
+            repo = payload["repos"][0]
+            event["repo"] = repo
+        if not token_mod.allows(payload, repo, str(event.get("tid") or "")):
+            self._send_error_json(
+                403, "scope_denied",
+                f"令牌无权对 {repo or '（未给 repo）'}/{event.get('tid')} 上报")
+            return
+        quota = getattr(server, "agent_quota", None)
+        # 重放先答：同一条事件不该因为「离上次太近」被 429 挡住，否则重试等于自锁。
+        if inbox.known(state_dir, str(event.get("event_id") or "")):
+            try:
+                receipt = inbox.append(event, state_dir)
+            except inbox.EventError as exc:
+                self._send_error_json(400, "bad_event", str(exc))
+                return
+            self._send_json(dict(receipt, ok=True), code=202)
+            return
+        if quota is not None:
+            decision = quota.take(payload["sub"])
+            if not decision.ok:
+                self._send_route((429, {
+                    "ok": False, "error": "quota_exhausted", "code": 429,
+                    "reason": decision.reason,
+                    "retry_after": decision.retry_after,
+                    "next_at": decision.next_at,
+                    "detail": "演示期写入有限速；按 next_at 排下一次，别连点",
+                }, {"Retry-After": str(decision.retry_after)}))
+                return
+        try:
+            receipt = inbox.append(event, state_dir)
+        except inbox.EventError as exc:
+            self._send_error_json(400, "bad_event", str(exc))
+            return
+        self._send_json(dict(receipt, ok=True), code=202)
+
+    def _handle_agent_inbox(self, query=""):
+        state_dir = str(getattr(self.server, "agent_state_dir", "") or "")
+        if not state_dir:
+            self._send_error_json(503, "agent_write_off",
+                                  "写入口未启用（也就没有收件箱可读）")
+            return
+        inbox, _token = self._agent_modules()
+        params = parse_qs(query or "")
+        try:
+            since = int((params.get("since") or ["0"])[0] or 0)
+            limit = int((params.get("limit") or ["20"])[0] or 20)
+        except ValueError:
+            self._send_error_json(400, "bad_query", "since/limit 必须是整数")
+            return
+        rows = inbox.read_since(state_dir, since, limit)
+        self._send_json({"ok": True, "since": since, "count": len(rows), "events": rows})
+
     def do_POST(self):  # noqa: N802 - stdlib 约定
         parsed = urlparse(self.path)
         path = unquote(parsed.path or "/")
         if len(path) > 1 and path.endswith("/"):
             path = path.rstrip("/")
+        if path == "/api/agent/report":
+            self._handle_agent_report()
+            return
         if path != "/api/proposals":
             self._send_error_json(404, "not_found", "只有 POST /api/proposals 可写")
             return
@@ -1964,7 +2126,8 @@ def make_server(dashboard, *, host=DEFAULT_HOST, port=DEFAULT_PORT,
                 first_wait=0.0, verbose=False, web_dir=None,
                 max_tasks=DEFAULT_MAX_TASKS, tasks_mode=DEFAULT_TASKS_MODE,
                 leaderboard=None, proposals_file="", proposals_repo="", results_dir="",
-                repo_root=None):
+                repo_root=None, agent_state_dir="", agent_secret=None,
+                agent_quota=None):
     server = _ThreadingServer((host, int(port)), DashboardHandler)
     server.daemon_threads = True
     server.dashboard = dashboard
@@ -1990,6 +2153,17 @@ def make_server(dashboard, *, host=DEFAULT_HOST, port=DEFAULT_PORT,
         server.proposal_limiter = _proposals_api.RateLimiter()
     server.results_dir = str(results_dir or "")
     server.repo_root = Path(repo_root).resolve() if repo_root else None
+    # agent 写入口（T-0905）：状态目录为空 = 关闭，接口回 503，读路径完全不变
+    server.agent_state_dir = str(agent_state_dir or "")
+    server.agent_secret = agent_secret
+    server.agent_inbox_module = None
+    server.agent_token_module = None
+    if server.agent_state_dir:
+        import agent_quota as _agent_quota
+        server.agent_quota = agent_quota or _agent_quota.Quota(
+            Path(server.agent_state_dir) / "quota.json")
+    else:
+        server.agent_quota = agent_quota
     server.sse_clients = 0
     server.sse_lock = threading.Lock()
     return server
@@ -2100,6 +2274,10 @@ def build_parser(argv=None):
                         help="提案闸门读 base 的仓库根（默认本仓）")
     parser.add_argument("--results-dir", default=os.environ.get("HIVE_RESULTS_DIR", ""),
                         help="T-0762 的 results/ 目录：卡详情补审计结论（默认关闭）")
+    parser.add_argument("--agent-state-dir",
+                        default=os.environ.get("HIVE_AGENT_STATE_DIR", ""),
+                        help="agent 写入口的收件箱目录（默认关闭；容器里一般 "
+                             "/var/lib/hive-agent）")
     parser.add_argument("-v", "--verbose", action="store_true")
     return parser
 
@@ -2184,6 +2362,8 @@ def main(argv=None) -> int:
         proposals_file=args.proposals_file,
         proposals_repo=args.proposals_repo or ROOT_DIR,
         results_dir=args.results_dir,
+        agent_state_dir=args.agent_state_dir,
+        agent_secret=load_agent_secret() if args.agent_state_dir else None,
     )
     refresher = Refresher(dashboard, interval=args.refresh, log=log)
     refresher.start()

@@ -89,6 +89,29 @@ python scripts/agent_token.py revoke <jti> --reason "泄露"
 
 `mint` 只把令牌放 stdout（`$(...)` 直接能接），说明与 jti 走 stderr。
 
+### 4.2 写入口的契约（2026-12-15 已实现）
+
+`POST /api/agent/report`，一次一条事件。它只记账：不执行、不验收、不改卡。
+
+```bash
+curl -X POST https://hiveteam.quye.com/api/agent/report \
+  -H "Authorization: Bearer $HV_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"event_id":"6f1c2a3b4d5e6f70","tid":"T-0905","action":"claim",
+       "agent":"doubao-win","repo":"hiveteam","ts":1797345535}'
+# 202 {"ok":true,"receipt_id":"rc-5df615344894","seq":1,"accepted_at":"...","duplicate":false}
+```
+
+- 事件字段：`event_id`（小写十六进制 8~64 位）、`tid`、`action`（`claim|start|submit|block|unblock|note`）、
+  `agent`（必须等于令牌 `sub`）、`repo`、`ts`；`submit` 必须带 `evidence`。body 上限 8KB。
+- 状态码：`202` 入账 / `400` 事件不合法 / `401` 缺令牌或验签失败 / `403` scope 越界或 agent 不符 /
+  `413` body 过大 / `415` Content-Type 不对 / `429` 配额（带 `Retry-After` 与 `next_at`）/
+  `503` 写入口未启用（`agent_write_off`）或没有密钥（`secret_missing`）。
+- 幂等：同一个 `event_id` 再来一次回 `duplicate: true` 和首次的 receipt，**不新增行、也不占配额**。
+- 收件箱：`$HIVE_AGENT_STATE_DIR`（默认关闭；容器里 `/var/lib/hive-agent`），
+  `inbox.jsonl` 只追加、`index.json` 原子替换。`GET /api/agent/inbox?since=&limit=` 可读回（公开、最多 200 条）。
+- **开关是有意的**：不传 `--agent-state-dir` / `HIVE_AGENT_STATE_DIR`，写入口就是 503；
+  读接口在任何情况下都不受写口影响。
+
 ## 5. 密钥怎么进容器
 
 ### 5.1 先排除两条错路
@@ -184,16 +207,16 @@ python scripts/agent_quota.py reset  --agent a1     # 演示前解除误锁
 - **不做服务端执行**：不提供“点一下帮我把卡做了”的接口。执行永远在 agent 侧。
 - **不做服务端验收**：卡能不能算 done，由有权限的人/agent 看证据后决定，账本只记结论。
 - **不做全量鉴权网关**：读接口保持公开，写接口才验令牌。把读也锁上，评委第一步就卡住。
-- **不假装已经生效**：本文的写入口（`POST /api/agent/report`）还没实现，现在能写的仍然只有
-  仓库侧的 `hive land` 与 relay 事件。下面的顺序表就是把它补上的路径。
+- **不假装已经生效**：写入口（`POST /api/agent/report`）2026-12-15 已实现，但**线上默认关闭**——
+  没配 `HIVE_AGENT_STATE_DIR` 时它回 503。开关在哪、怎么开，见 §4.2 与 §5。
 
 ## 8. 落地顺序
 
 | 步 | 做什么 | 验收 |
 |---|---|---|
-| 1 | 写入口 `POST /api/agent/report`：只追加 `inbox.jsonl`，回 `receipt` | `curl -X POST` 一条事件，`inbox.jsonl` 多一行，重复提交同一条不重复入账 |
+| 1 | 写入口 `POST /api/agent/report`：只追加 `inbox.jsonl`，回 `receipt`——✅ 2026-12-15 已完成（T-0905） | `curl -X POST` 一条事件，`inbox.jsonl` 多一行，重复提交同一条不重复入账 |
 | 2 | `hv_` 租约签发 / 吊销（复用 `guest_token` 结构，换 `kid`）——✅ 2026-12-15 已完成（T-0904） | 越界 scope 403；吊销后立即 403 |
-| 3 | 写入口接 `agent_quota`（本卡已交付模块） | 连发第 11 次拿到 429，`Retry-After` 正确 |
+| 3 | 写入口接 `agent_quota`（本卡已交付模块）——✅ 2026-12-15 已完成（T-0905） | 连发第 11 次拿到 429，`Retry-After` 正确 |
 | 4 | 密钥进容器（`compose secrets` + fail-closed + 轮换演练） | 删掉 secret 重启：写 503、读 200 |
 | 5 | 对账器：`inbox.jsonl` → 卡状态，幂等，可人工复核 | 同一事件重放两次，卡状态只变一次 |
 | 6 | 中间层最小的 hive relay 配方（只在 OPC/企业档给） | 断网 10 分钟的事件在恢复后补齐且不重复 |

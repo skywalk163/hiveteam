@@ -79,6 +79,12 @@ python scripts/g6_gate.py --base https://hiveteam.quye.com
 # 7) 演示期写入配额：看某个 agent 还能不能写 / 解除误锁
 python scripts/agent_quota.py status --agent a1
 python scripts/agent_quota.py reset  --agent a1
+# 8) agent 租约令牌 + 写入口（本地起服务：收事件，不执行）
+python scripts/agent_token.py mint --agent doubao-win --repo hiveteam --tid T-0905 --days 7
+python scripts/dashboard_api.py --serve --port 8099 --agent-state-dir /tmp/hive-agent
+curl -X POST http://127.0.0.1:8099/api/agent/report -H "Authorization: Bearer hv_..." \
+  -H 'Content-Type: application/json' \
+  -d '{"event_id":"6f1c2a3b4d5e6f70","tid":"T-0905","action":"claim","agent":"doubao-win","repo":"hiveteam","ts":1797345535}'
 ```
 
 > Agent 怎么连 hiveteam（直连还是中间插一层 hive）、密钥怎么进容器、演示期限流参数，见 `docs/Agent互通-拓扑与密钥.md`。写入口本身还没实现，现在能写的仍只有仓库侧 `hive land` 与 relay 事件。

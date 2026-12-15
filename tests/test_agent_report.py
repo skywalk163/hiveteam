@@ -1,0 +1,189 @@
+# -*- coding: utf-8 -*-
+"""写入口验收：验签 → scope → 配额 → 收件箱（起真服务打真请求）。
+
+重点：没有令牌 401、scope 越界 403、令牌过期 401、缺密钥 503 但读接口照常、
+重放不重复入账、配额用尽 429 带 Retry-After、body 超限 413。
+
+跑法：python -m pytest -q tests/test_agent_report.py
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT))
+
+import agent_token as at  # noqa: E402
+import dashboard_api as api  # noqa: E402
+
+SECRET = b"unit-test-agent-secret-write-01"
+
+
+def _token(*, tid=None, agent="doubao-win", now=None, days=1):
+    return at.mint(agent, ["hiveteam"], [tid] if tid else None, days,
+                   secret=SECRET, now=now if now is not None else int(time.time()))
+
+
+def _event(**over):
+    ev = {"event_id": "6f1c2a3b4d5e6f70", "tid": "T-0905", "action": "claim",
+          "agent": "doubao-win", "repo": "hiveteam", "ts": int(time.time())}
+    ev.update(over)
+    return ev
+
+
+def _server(tmp_path, *, state=True, secret=SECRET):
+    return api.make_server(
+        api.Dashboard(api.StaticStatus([]), ttl=60.0, cache_file=None),
+        host="127.0.0.1", port=0,
+        agent_state_dir=str(tmp_path / "state") if state else "",
+        agent_secret=secret,
+    )
+
+
+@pytest.fixture()
+def server(tmp_path):
+    srv = _server(tmp_path)
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    try:
+        yield srv
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=3)
+
+
+def post(srv, body, token=None, *, ctype="application/json"):
+    conn = http.client.HTTPConnection(*srv.server_address, timeout=10)
+    payload = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
+    headers = {"Content-Type": ctype}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    conn.request("POST", "/api/agent/report", body=payload, headers=headers)
+    resp = conn.getresponse()
+    text = resp.read().decode("utf-8")
+    conn.close()
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = {"raw": text}
+    return resp.status, dict(resp.getheaders()), data
+
+
+def get(srv, path):
+    conn = http.client.HTTPConnection(*srv.server_address, timeout=10)
+    conn.request("GET", path)
+    resp = conn.getresponse()
+    text = resp.read().decode("utf-8")
+    conn.close()
+    return resp.status, text
+
+
+def test_report_ok_returns_receipt_and_lands_in_inbox(server):
+    status, _h, body = post(server, _event(), _token())
+    assert status == 202
+    assert body["ok"] is True and body["duplicate"] is False
+    assert body["receipt_id"].startswith("rc-")
+    code, text = get(server, "/api/agent/inbox")
+    assert code == 200
+    assert json.loads(text)["count"] == 1
+
+
+def test_replay_is_duplicate_not_new_row(server):
+    post(server, _event(), _token())
+    status, _h, body = post(server, _event(), _token())
+    assert status == 202 and body["duplicate"] is True
+    _code, text = get(server, "/api/agent/inbox")
+    assert json.loads(text)["count"] == 1
+
+
+def test_missing_token_is_401(server):
+    status, _h, body = post(server, _event())
+    assert status == 401 and body["error"] == "token_missing"
+
+
+def test_expired_token_is_401(server):
+    token = _token(now=int(time.time()) - 3 * 86400)
+    status, _h, body = post(server, _event(), token)
+    assert status == 401 and "过期" in body["detail"]
+
+
+def test_scope_denied_is_403(server):
+    token = _token(tid="T-0999")
+    status, _h, body = post(server, _event(tid="T-0905"), token)
+    assert status == 403 and body["error"] == "scope_denied"
+
+
+def test_agent_mismatch_is_403(server):
+    token = _token(agent="other-agent")
+    status, _h, body = post(server, _event(agent="doubao-win"), token)
+    assert status == 403 and body["error"] == "agent_mismatch"
+
+
+def test_bad_action_is_400(server):
+    status, _h, body = post(server, _event(action="delete"), _token())
+    assert status == 400 and body["error"] == "bad_event"
+
+
+def test_body_too_large_is_413(server):
+    status, _h, _body = post(server, b"{" + b" " * (api.AGENT_MAX_BODY + 10) + b"}", _token())
+    assert status == 413
+
+
+def test_wrong_content_type_is_415(server):
+    status, _h, body = post(server, _event(), _token(), ctype="text/plain")
+    assert status == 415 and body["error"] == "bad_content_type"
+
+
+def test_second_event_within_interval_is_429(tmp_path):
+    srv = _server(tmp_path)
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    try:
+        assert post(srv, _event(), _token())[0] == 202
+        status, headers, body = post(srv, _event(event_id="aaaaaaaaaaaaaaaa"), _token())
+        assert status == 429 and body["reason"] == "interval"
+        assert int(headers["Retry-After"]) > 0
+        assert body["next_at"].endswith("Z")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=3)
+
+
+def test_missing_secret_blocks_write_but_not_read(tmp_path):
+    srv = _server(tmp_path, secret=None)
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    try:
+        status, _h, body = post(srv, _event(), _token())
+        assert status == 503 and body["error"] == "secret_missing"
+        # 读接口不受影响：没有快照时是 warming 503，而不是 secret_missing
+        code, text = get(srv, "/api/summary")
+        assert "secret_missing" not in text
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=3)
+
+
+def test_write_off_by_default(tmp_path):
+    srv = _server(tmp_path, state=False)
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    try:
+        status, _h, body = post(srv, _event(), _token())
+        assert status == 503 and body["error"] == "agent_write_off"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=3)

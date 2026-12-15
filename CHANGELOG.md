@@ -4,6 +4,9 @@
 
 ## 2026-12-15
 
+- `feat(T-0905)`：新增 `scripts/agent_inbox.py`（只追加收件箱，`event_id` 幂等，坏行计数不炸）与 `POST /api/agent/report`——Bearer 验签 → `allows()` scope → 配额 → 入账，回 202 receipt；重放先答 duplicate（不占配额）；缺密钥 503 `secret_missing`、写入口未配置 503 `agent_write_off`，两者都只锁写口，读接口不受影响；另加 `GET /api/agent/inbox`（公开、最多 200 条）。
+  为什么：hiveteam 要有「写」的门，但只能收事件、不能变成执行器；把开关做成默认关闭，是为了线上在没人值守时不可能被写穿。
+
 - `feat(T-0904)`：新增 `scripts/agent_token.py`（`hv_` 租约令牌）与 15 条用例——签发带 `sub/repos/tids/jti`，默认 7 天、上限 30 天；验签按 kid→角色→sub→scope→时间→吊销表逐项拒；`allows()` 统一 scope 判定；吊销表按 `jti` 追加到 `~/.hive/agent_revoked.jsonl`，坏行跳过并计数。
   为什么：`hk_` 只能看一张卡且一次性，agent 要长期报状态必须有一种可重复用、能吊销、scope 写死的令牌，否则写入口只能靠共享密钥。
 
