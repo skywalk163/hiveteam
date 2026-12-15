@@ -617,6 +617,7 @@
         <span class="dot" style="background:var(--blue);box-shadow:none"></span><span id="nowText">--:--:--</span>
       </div>
       <a class="ghost-btn" id="boardEntry" href="#leaderboard" style="text-decoration:none" title="跳到战绩榜：只算过护栏的真实合入">榜单 ↓</a>
+      <a class="ghost-btn" id="tryEntry" href="/try.html" style="text-decoration:none" title="陌生人 90 秒沙盒接活：生成一个可回放的演示编号">5 分钟试一次 →</a>
       <button type="button" class="ghost-btn" id="guideOpen" aria-haspopup="dialog" title="三句话说明这块屏幕">这是啥</button>
     </div>
   </header>
@@ -850,6 +851,7 @@
     <div class="detail-head">
       <div class="htext">
         <span class="detail-tid" id="detailTid">卡片详情</span>
+        <a class="detail-tid" id="detailProof" href="/proof.html" target="_blank" rel="noopener" style="text-decoration:none" hidden>验卡 ↗</a>
         <h3 id="detailTitle">正在读取…</h3>
       </div>
       <button type="button" class="detail-close" id="detailClose" aria-label="关闭卡片详情">×</button>
@@ -2054,6 +2056,15 @@
       : "";
 
     $("detailTid").textContent = tid || "卡片详情";
+    var proofLink = $("detailProof");
+    if (proofLink) {
+      if (tid) {
+        proofLink.href = "/proof.html?tid=" + encodeURIComponent(tid);
+        proofLink.hidden = false;
+      } else {
+        proofLink.hidden = true;
+      }
+    }
     $("detailTitle").textContent = c.title || "（无标题）";
     var overviewHtml =
       '<div class="detail-badges">' + detailBadges(c) + "</div>" +

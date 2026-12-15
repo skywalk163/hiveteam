@@ -1,0 +1,69 @@
+{
+  "_note": "夹具：形状照真实公开征集/任务公告写，机构名与链接都是示例，不是真实条目。deadline 为 null 表示公告没写截止日。",
+  "as_of": "2026-12-15",
+  "jobs": [
+    {
+      "id": "g6-demo-001",
+      "title": "开源数据可视化组件征集（示例）",
+      "org": "示例开源社区 A",
+      "url": "https://example.org/jobs/001",
+      "deadline": "2026-12-28"
+    },
+    {
+      "id": "g6-demo-002",
+      "title": "政务数据脱敏工具补测（示例）",
+      "org": "示例研究院 B",
+      "url": "https://example.org/jobs/002",
+      "deadline": "2026-12-18"
+    },
+    {
+      "id": "g6-demo-003",
+      "title": "存量接口文档纠错（示例）",
+      "org": "示例技术委员会 C",
+      "url": "https://example.org/jobs/003",
+      "deadline": "2026-12-01"
+    },
+    {
+      "id": "g6-demo-004",
+      "title": "小样本标注质检（示例）",
+      "org": "示例数据实验室 D",
+      "url": "https://example.org/jobs/004",
+      "deadline": "2027-01-10"
+    },
+    {
+      "id": "g6-demo-005",
+      "title": "看板空态与可达性走查（示例）",
+      "org": "示例产品团队 E",
+      "url": "https://example.org/jobs/005",
+      "deadline": "2026-12-10"
+    },
+    {
+      "id": "g6-demo-006",
+      "title": "公开数据集字段口径整理（示例）",
+      "org": "示例数据中心 F",
+      "url": "https://example.org/jobs/006",
+      "deadline": "2027-01-31"
+    },
+    {
+      "id": "g6-demo-007",
+      "title": "离线部署脚本适配（示例）",
+      "org": "示例运维组 G",
+      "url": "https://example.org/jobs/007",
+      "deadline": "2027-02-15"
+    },
+    {
+      "id": "g6-demo-008",
+      "title": "长期维护：示例项目 issue 分诊",
+      "org": "示例维护者 H",
+      "url": "https://example.org/jobs/008",
+      "deadline": null
+    },
+    {
+      "id": "g6-demo-009",
+      "title": "数据字典与代码常量对齐（示例）",
+      "org": "示例工程组 I",
+      "url": "https://example.org/jobs/009",
+      "deadline": "2027-01-05"
+    }
+  ]
+}
