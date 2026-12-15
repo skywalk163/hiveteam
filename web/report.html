@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="hiveteam-build" content="unknown/unknown">
+<title>G6 战报卡 · 三个真数字</title>
+<style>
+  :root{
+    --bg:#060b16;--panel:#0f1a2b;--line:#1e2f47;
+    --text:#eef5ff;--muted:#93a9c6;--dim:#5f7590;
+    --cyan:#38e1ff;--green:#37e0a0;--amber:#ffc247;--violet:#a78bfa;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:radial-gradient(1000px 520px at 10% -10%, #10233d 0%, transparent 60%), var(--bg);
+    color:var(--text);
+    font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+    min-height:100vh;
+  }
+  .wrap{max-width:640px;margin:0 auto;padding:20px 16px 48px}
+  header{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline;margin-bottom:14px}
+  h1{font-size:22px;margin:0}
+  .sub{color:var(--muted);font-size:14px}
+  .frame{
+    position:relative;width:100%;aspect-ratio:3/4;border-radius:18px;overflow:hidden;
+    border:1px solid var(--line);
+    background:
+      radial-gradient(680px 380px at 8% 0%, #123152 0%, transparent 62%),
+      radial-gradient(520px 300px at 100% 100%, #0d2f36 0%, transparent 60%),
+      #08111f;
+    padding:26px 24px;display:flex;flex-direction:column;
+  }
+  .brand{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+  .brand .name{font-size:13px;letter-spacing:2px;color:var(--cyan);text-transform:uppercase}
+  .brand .date{font-size:13px;color:var(--dim);font-family:ui-monospace,Consolas,monospace}
+  .headline{margin-top:18px;font-size:clamp(22px,6vw,30px);font-weight:800;line-height:1.25;letter-spacing:.3px}
+  .headline em{font-style:normal;color:var(--cyan)}
+  .stats{margin-top:auto;display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+  .stat{border:1px solid rgba(56,225,255,.18);border-radius:14px;padding:12px 10px;background:rgba(15,26,43,.72)}
+  .stat .n{font-size:clamp(26px,9vw,40px);font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
+  .stat .n.small{font-size:clamp(18px,6vw,26px)}
+  .stat .k{color:var(--muted);font-size:12px;margin-top:8px;line-height:1.35}
+  .sentence{margin-top:16px;font-size:clamp(14px,4.2vw,17px);line-height:1.6;color:#d9e7f7}
+  .sentence b{color:#fff}
+  .foot{margin-top:12px;display:flex;justify-content:space-between;gap:10px;font-size:11px;color:var(--dim)}
+  .foot .mono{font-family:ui-monospace,Consolas,monospace}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:16px}
+  button{
+    min-height:44px;padding:10px 16px;border-radius:10px;border:1px solid var(--line);
+    background:#111f33;color:#d7e6fa;font-size:14px;cursor:pointer;
+  }
+  button:hover{border-color:#31547a;background:#16283f}
+  button.primary{border-color:rgba(56,225,255,.55);background:rgba(22,72,96,.55);color:#d6f7ff;font-weight:650}
+  button:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+  .hint{color:var(--dim);font-size:13px;margin-top:10px;line-height:1.5}
+  .warn{border:1px solid #5a4620;background:#241a09;color:#ffd98a;border-radius:12px;padding:10px 12px;font-size:13px;margin-bottom:12px}
+  .stale .n{color:var(--amber)}
+  @media print{ body{background:#fff} .row,.hint,header{display:none} }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>战报卡</h1>
+    <span class="sub">三个真数字 + 一句人话 · 导出 3:4 图</span>
+  </header>
+
+  <div class="warn" id="warn" hidden></div>
+
+  <section class="frame" id="card" aria-label="战报卡">
+    <div class="brand">
+      <span class="name">hiveteam · G6</span>
+      <span class="date" id="cardDate">----</span>
+    </div>
+
+    <div class="headline" id="headline">今天，我们把 <em id="hDone">--</em> 件事做完了</div>
+
+    <div class="stats">
+      <div class="stat"><div class="n" id="nDone">--</div><div class="k">已完成任务</div></div>
+      <div class="stat"><div class="n" id="nToday">--</div><div class="k">今天完成</div></div>
+      <div class="stat"><div class="n small" id="nTotal">--</div><div class="k">在册任务总数</div></div>
+    </div>
+
+    <p class="sentence" id="sentence">数据还没取到，这一句先空着——<b>不拿假数字顶</b>。</p>
+
+    <div class="foot">
+      <span>数据：本机 /api/summary · 取回 <span class="mono" id="fetchedAt">--:--:--</span></span>
+      <span class="mono" id="cardId">tpl-1</span>
+    </div>
+  </section>
+
+  <div class="row">
+    <button type="button" class="primary" id="exportPng">导出 PNG（1080×1440）</button>
+    <button type="button" id="reload">重新取数</button>
+  </div>
+  <p class="hint">
+    数字全部来自本机 <code>/api/summary</code> 的 <code>counts</code>；取不到就显示「--」并在顶部说明，
+    不按比例估算、不写「累计服务 N 人次」这类没法核的话。
+  </p>
+  <p class="hint">
+    导出不依赖任何外部库：把同一套版式按 1080×1440 画在 canvas 上再下载，所以离线也能用。
+  </p>
+</div>
+
+<script>
+(function(){
+  "use strict";
+
+  var W = 1080, H = 1440;
+  var stats = null;
+
+  function $(id){ return document.getElementById(id); }
+  function pad2(n){ return (n < 10 ? "0" : "") + n; }
+  function todayStr(d){
+    d = d || new Date();
+    return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate());
+  }
+  function clockStr(d){
+    d = d || new Date();
+    return pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds());
+  }
+
+  function warn(msg){
+    var el = $("warn");
+    if (!msg) { el.hidden = true; el.textContent = ""; return; }
+    el.hidden = false;
+    el.textContent = msg;
+  }
+
+  function setNumbers(s){
+    $("nDone").textContent = s ? String(s.done) : "--";
+    $("nToday").textContent = s ? String(s.today) : "--";
+    $("nTotal").textContent = s ? String(s.total) : "--";
+    $("hDone").textContent = s ? String(s.done) : "--";
+    $("cardDate").textContent = todayStr();
+    $("fetchedAt").textContent = clockStr();
+    $("sentence").innerHTML = s
+      ? ("其中 <b>" + s.today + "</b> 件是今天收的；剩下 <b>" + Math.max(0, s.total - s.done) + "</b> 件还在队列里，卡号都在看板上，点开就能验。")
+      : "数据还没取到，这一句先空着——<b>不拿假数字顶</b>。";
+    $("cardId").textContent = s ? ("snap-" + s.fetched_ms) : "tpl-1";
+  }
+
+  function load(){
+    warn("");
+    var started = Date.now();
+    fetch("/api/summary", { cache: "no-store", headers: { "Accept": "application/json" } })
+      .then(function(res){
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        return res.json();
+      })
+      .then(function(data){
+        var c = data && data.counts;
+        if (!c || typeof c.done !== "number" || typeof c.total !== "number") {
+          throw new Error("counts 不完整");
+        }
+        var today = Array.isArray(data.today_done) ? data.today_done.length : Number(c.today_done || 0);
+        stats = { done: c.done, total: c.total, today: today, fetched_ms: Date.now() - started };
+        setNumbers(stats);
+        if (data.source && data.source !== "hive-status") {
+          warn("数据源是 " + data.source + "，不是实时 hive-status；卡片上已标快照号。");
+        }
+      })
+      .catch(function(err){
+        stats = null;
+        setNumbers(null);
+        warn("取数失败（" + (err && err.message ? err.message : "unknown") + "）：卡片保持「--」，不估算、不补数。");
+      });
+  }
+
+  // ---------- 导出：手画 1080×1440，不引外部库 ----------
+
+  function wrap(ctx, text, x, y, maxWidth, lineHeight){
+    var line = "", out = [];
+    for (var i = 0; i < text.length; i++) {
+      var test = line + text[i];
+      if (ctx.measureText(test).width > maxWidth && line) {
+        out.push(line);
+        line = text[i];
+      } else {
+        line = test;
+      }
+    }
+    if (line) out.push(line);
+    out.forEach(function(ln, idx){ ctx.fillText(ln, x, y + idx * lineHeight); });
+    return y + out.length * lineHeight;
+  }
+
+  function drawRoundRect(ctx, x, y, w, h, r){
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function exportPng(){
+    var canvas = document.createElement("canvas");
+    canvas.width = W; canvas.height = H;
+    var ctx = canvas.getContext("2d");
+    var font = '"PingFang SC","Microsoft YaHei",system-ui,sans-serif';
+
+    var g = ctx.createLinearGradient(0, 0, W, H);
+    g.addColorStop(0, "#0b1a2e");
+    g.addColorStop(0.6, "#08121f");
+    g.addColorStop(1, "#0a1c22");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.fillStyle = "rgba(56,225,255,.10)";
+    ctx.beginPath(); ctx.arc(140, 60, 320, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "rgba(55,224,160,.07)";
+    ctx.beginPath(); ctx.arc(W - 80, H - 120, 300, 0, Math.PI * 2); ctx.fill();
+
+    var P = 96;
+    // 品牌行
+    ctx.fillStyle = "#38e1ff";
+    ctx.font = "600 30px " + font;
+    ctx.fillText("HIVETEAM · G6", P, P + 24);
+    ctx.fillStyle = "#5f7590";
+    ctx.font = "28px ui-monospace,Consolas,monospace";
+    ctx.textAlign = "right";
+    ctx.fillText(todayStr(), W - P, P + 24);
+    ctx.textAlign = "left";
+
+    // 主标题
+    ctx.fillStyle = "#eef5ff";
+    ctx.font = "800 76px " + font;
+    var s = stats;
+    var head = s ? ("今天，我们把 " + s.done + " 件事做完了") : "今天的数字还没取到";
+    var y = wrap(ctx, head, P, 300, W - P * 2, 96);
+
+    // 三个数字
+    var boxW = (W - P * 2 - 24 * 2) / 3, boxH = 250, boxY = H - 640;
+    var items = [
+      { n: s ? String(s.done) : "--", k: "已完成任务", color: "#eef5ff" },
+      { n: s ? String(s.today) : "--", k: "今天完成", color: "#37e0a0" },
+      { n: s ? String(s.total) : "--", k: "在册任务总数", color: "#a78bfa" }
+    ];
+    items.forEach(function(it, i){
+      var x = P + i * (boxW + 24);
+      ctx.fillStyle = "rgba(15,26,43,.86)";
+      ctx.strokeStyle = "rgba(56,225,255,.18)";
+      ctx.lineWidth = 2;
+      drawRoundRect(ctx, x, boxY, boxW, boxH, 22);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = it.color;
+      ctx.font = "800 96px " + font;
+      ctx.fillText(it.n, x + 28, boxY + 120);
+      ctx.fillStyle = "#93a9c6";
+      ctx.font = "26px " + font;
+      wrap(ctx, it.k, x + 28, boxY + 176, boxW - 56, 34);
+    });
+
+    // 一句人话
+    ctx.fillStyle = "#d9e7f7";
+    ctx.font = "30px " + font;
+    var sen = s
+      ? ("其中 " + s.today + " 件是今天收的；剩下 " + Math.max(0, s.total - s.done) + " 件还在队列里，卡号都在看板上，点开就能验。")
+      : "数据没取到就不写数：这张卡只显示「--」，等接口恢复再导一次。";
+    wrap(ctx, sen, P, boxY + boxH + 70, W - P * 2, 48);
+
+    // 页脚
+    ctx.fillStyle = "#5f7590";
+    ctx.font = "24px ui-monospace,Consolas,monospace";
+    ctx.fillText("数据：/api/summary · 取回 " + clockStr() + (s ? " · snap-" + s.fetched_ms : " · 无快照"), P, H - 84);
+    ctx.textAlign = "right";
+    ctx.fillText("每一张卡都可点开验", W - P, H - 84);
+    ctx.textAlign = "left";
+
+    var name = "g6-report-" + todayStr().replace(/-/g, "") + ".png";
+    try {
+      var url = canvas.toDataURL("image/png");
+      var a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      $("exportPng").textContent = "已导出 " + name;
+      setTimeout(function(){ $("exportPng").textContent = "导出 PNG（1080×1440）"; }, 2400);
+    } catch (e) {
+      warn("导出失败：" + (e && e.message ? e.message : "浏览器拒绝导出") + "。可以改用截图，数字同上。");
+    }
+  }
+
+  function boot(){
+    setNumbers(null);
+    $("exportPng").addEventListener("click", exportPng);
+    $("reload").addEventListener("click", load);
+    load();
+  }
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else boot();
+})();
+</script>
+</body>
+</html>
