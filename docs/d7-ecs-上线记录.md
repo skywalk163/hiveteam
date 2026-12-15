@@ -277,3 +277,40 @@ python3 scripts/d6_verify_events.py
 
 **未伪造任何结论**：本记录所有数字（容器状态、证书日期、HTTP 码、镜像大小）均为
 2026-12-07 实测输出；未做的一律标"未做"，不以文档存在代替验收。
+## 增量部署：G5 看板阈值入 meta（T-0891，2026-12-15）
+
+承接文档开头「ECS 部署未由本机执行」：凭据补齐后，本轮**首次由本机直连 ECS 完成增量部署**。
+
+现场与实际路径（与 `deploy/` 假设不同，记下来免得下次猜）：
+
+| 项 | 实际值 |
+|---|---|
+| 登录 | `workbuddy@hiveteam.quye.com`（Ubuntu 20.04，公钥登录；`sudo -n` 可用） |
+| 仓库检出 | **`/opt/hiveteam` 不存在**；旁路副本在 `~/hiveteam`（仅 `deploy/` 与 `web/`，非 git 仓） |
+| 部署目录 | `~/dashboard-p3`：compose 文件、`scripts/`、`web/`、`status.json`、`hive/` |
+| API 容器 | `buzz-prod-dashboard-api-1`，挂 `~/dashboard-p3` → `/hive:ro`，跑 `/hive/scripts/dashboard_api.py --status-file /hive/status.json --web-dir /hive/web` |
+| 静态页 | Caddy 挂 `~/hiveteam/web` → `/srv/dashboard`（两个副本都要换） |
+| 刷新节奏 | cron `*/5` 跑 `refresh_snapshot.sh`，`status.json` 每 5 分钟 touch → `data_age_s` 常态 <300s |
+
+动作（每步都留了 `.bak-20261215-134010`）：
+
+1. 备份并替换 `~/dashboard-p3/scripts/dashboard_api.py`、`~/dashboard-p3/web/dashboard.html`、`~/hiveteam/web/dashboard.html`；
+2. `sudo docker restart buzz-prod-dashboard-api-1`（静态页是 bind mount，无需重启 Caddy）；
+3. 验收（本机跑 `scripts/ecs_accept.py --domain hiveteam.quye.com`）：
+
+```
+PASS  nip11        status=200 name=Buzz Relay version=0.3.0
+PASS  dashboard    status=200 title_hit=True bytes=127972
+PASS  api-summary  status=200 keys=12 generated_at=2026-12-15T05:40:02+00:00
+PASS  freshness    generated_at 距今 0.0h（阈值 24.0h）
+PASS  stream       status=200 ctype=text/event-stream; charset=utf-8
+PASS  leaderboard  status=200 ctype=application/json; charset=utf-8
+WARN  proposals    HTTP 503
+== PASS ==
+```
+
+线上 `meta` 已出现同源三字段：`poll_interval_s=60.0 / data_warn_s=600.0 / data_critical_s=1800.0`，`data_level=ok`；页面 `GET /dashboard` 200 且含 `freshnessWarned`、`source: "meta"`，即前端已改走「后端给阈值」。
+
+`WARN proposals 503` 的原因不是本次改动：接口返回 `{"error":"proposals_off","detail":"提案库未挂载（启动时传 --proposals-file）"}`，属容器启动参数未配提案库，留待单独处理。
+
+回滚：把 `.bak-20261215-134010` 三个文件换回并重启 API 容器即可；无数据卷改动。
