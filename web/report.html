@@ -147,6 +147,15 @@
     el.textContent = msg;
   }
 
+  function pendingOf(s){ return Math.max(0, s.total - s.done); }
+  // 「未完成」不等于「还在队列里」：搁置与受阻也是没做完，但不该算在队列里。
+  function tailOf(s){
+    var parts = [];
+    if (s.shelved) parts.push("搁置 " + s.shelved);
+    if (s.blocked) parts.push("受阻 " + s.blocked);
+    return parts.length ? ("（含" + parts.join("、") + "）") : "";
+  }
+
   function setNumbers(s){
     $("nDone").textContent = s ? String(s.done) : "--";
     $("nToday").textContent = s ? String(s.today) : "--";
@@ -155,7 +164,7 @@
     $("cardDate").textContent = todayStr();
     $("fetchedAt").textContent = clockStr();
     $("sentence").innerHTML = s
-      ? ("其中 <b>" + s.today + "</b> 件是今天收的；剩下 <b>" + Math.max(0, s.total - s.done) + "</b> 件还在队列里，卡号都在看板上，点开就能验。")
+      ? ("其中 <b>" + s.today + "</b> 件是今天收的；剩下 <b>" + pendingOf(s) + "</b> 件未完成" + tailOf(s) + "，卡号都在看板上，点开就能验。")
       : "数据还没取到，这一句先空着——<b>不拿假数字顶</b>。";
     $("cardId").textContent = s ? ("snap-" + s.fetched_ms) : "tpl-1";
   }
@@ -173,8 +182,16 @@
         if (!c || typeof c.done !== "number" || typeof c.total !== "number") {
           throw new Error("counts 不完整");
         }
-        var today = Array.isArray(data.today_done) ? data.today_done.length : Number(c.today_done || 0);
-        stats = { done: c.done, total: c.total, today: today, fetched_ms: Date.now() - started };
+        var today = 0;
+        if (Array.isArray(data.today_done)) today = data.today_done.length;
+        else if (data.today_done != null && !isNaN(Number(data.today_done)) && data.today_done !== "") today = Number(data.today_done);
+        else if (data.today && typeof data.today === "object" && typeof data.today.done === "number") today = data.today.done;
+        else if (typeof data.today === "number") today = data.today;
+        stats = {
+          done: c.done, total: c.total, today: today,
+          shelved: Number(c.shelved || 0), blocked: Number(c.blocked || 0),
+          fetched_ms: Date.now() - started
+        };
         setNumbers(stats);
         if (data.source && data.source !== "hive-status") {
           warn("数据源是 " + data.source + "，不是实时 hive-status；卡片上已标快照号。");
@@ -277,7 +294,7 @@
     ctx.fillStyle = "#d9e7f7";
     ctx.font = "30px " + font;
     var sen = s
-      ? ("其中 " + s.today + " 件是今天收的；剩下 " + Math.max(0, s.total - s.done) + " 件还在队列里，卡号都在看板上，点开就能验。")
+      ? ("其中 " + s.today + " 件是今天收的；剩下 " + pendingOf(s) + " 件未完成" + tailOf(s) + "，卡号都在看板上，点开就能验。")
       : "数据没取到就不写数：这张卡只显示「--」，等接口恢复再导一次。";
     wrap(ctx, sen, P, boxY + boxH + 64, W - P * 2, 46);
 
