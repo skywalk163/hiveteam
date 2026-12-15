@@ -38,6 +38,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "mcp"))
 sys.path.insert(0, str(ROOT / "examples" / "mcp"))
 
 from jsonrpc_min import McpError, RpcError, StdioClient  # noqa: E402
@@ -50,6 +52,8 @@ EXIT_USAGE = 2
 EXIT_VERIFY = 3
 EXIT_TIMEOUT = 4
 EXIT_AUTH = 5
+EXIT_DEGRADED = 6       # doctor：有 skip（skip 不算 PASS，但环境没坏）
+EXIT_DOCTOR_FAIL = 7    # doctor：至少一项 fail
 
 SECRET_HINTS = ("token", "nsec", "authorization", "secret", "password", "api_key", "apikey")
 ADAPTER_FIELDS = ("name", "command", "prompt_mode", "output_parser", "env_allowlist", "cwd")
@@ -428,6 +432,566 @@ class Worker:
         return EXIT_OK
 
 
+# --------------------------------------------------------------------- doctor
+DOCTOR_TIMEOUT_S = 5.0
+DOCTOR_ROOM = "hiveteam"
+DEFAULT_RELAY = os.environ.get("HIVETEAM_RELAY", "wss://hiveteam.quye.com")
+DOCTOR_SK_FIXTURE = "0" * 63 + "5"  # 只给 --offline 用，别拿去签真东西
+
+# 拒绝码释义表：relay / token 吐出来的码原样保留，这里只补一句人话 + 下一步
+REJECT_HINTS = {
+    "auth-required": ("relay 要求先做 NIP-42 认证", "用同一把钥先发 AUTH 再写；见 docs/接入配方-诊断.md §3"),
+    "blocked": ("这把 pubkey 不在 relay 的写入白名单里", "把 pubkey 发给管理员加白；细节见 docs/接入配方-诊断.md §3"),
+    "restricted": ("relay 只对已授权 pubkey 开放写", "找管理员加白；细节见 docs/接入配方-诊断.md §3"),
+    "scope_denied": ("token 少了这个动作的 scope", "重签时显式带 --scopes room:read,card:create,card:claim,card:submit"),
+    "room_denied": ("token 的 rooms 白名单里没有这个房间", "签发时带 --rooms hiveteam"),
+    "rate-limited": ("被 relay 限流了", "等 60s 再跑一次 doctor，别连点"),
+    "invalid": ("事件签名对不上（key 文件不是这把钥）", "确认 --key-file 与签 token 用的是同一把钥"),
+    "error": ("relay 内部报错", "把这段原样贴到 issue，附上时间"),
+}
+
+
+def _reject_hint(reason: str) -> tuple[str, str]:
+    text = (reason or "").strip().lower()
+    for key, hint in REJECT_HINTS.items():
+        if text.startswith(key) or key in text:
+            return hint
+    return ("relay 拒绝码：%s" % (reason or "(空)"), "把这个码原样贴到 issue，别自己猜")
+
+
+def _parse_key_text(text: str) -> str:
+    raw = (text or "").strip()
+    if raw.startswith("nsec"):
+        raise JoinError("E_KEY_NSEC", "key 文件是 nsec1 格式，先转成 64 位 hex 再放进来", EXIT_USAGE)
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", raw):
+        raise JoinError("E_KEY_FORMAT", "key 文件要是 64 位 hex，现在是 %d 个字符" % len(raw), EXIT_USAGE)
+    return raw.lower()
+
+
+def _token_row(token: str, token_dir: Path) -> dict | None:
+    """在 devtoken 台账里按 sha256 找这一行；找不到返回 None（不报错，交给调用方判）。"""
+    import hashlib
+    digest = hashlib.sha256((token or "").strip().encode()).hexdigest()
+    registry = Path(token_dir) / "registry.jsonl"
+    if not registry.is_file():
+        return None
+    for line in registry.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if row.get("token_sha256") == digest:
+            return row
+    return None
+
+
+class LiveProbe:
+    """真跑：TCP/TLS、NIP-11、relay 读写、token 台账、本机依赖。"""
+
+    name = "live"
+
+    def __init__(self, relay: str, key_file: str, timeout: float = DOCTOR_TIMEOUT_S):
+        self.relay = relay
+        self.key_file = key_file
+        self.timeout = timeout
+
+    def tcp(self) -> dict:
+        import socket
+        import ssl
+        from urllib.parse import urlsplit
+
+        parts = urlsplit(self.relay)
+        if parts.scheme not in ("ws", "wss"):
+            raise JoinError("E_RELAY_URL", "relay 地址要以 ws:// 或 wss:// 开头：%s" % self.relay, EXIT_USAGE)
+        host = parts.hostname or ""
+        port = parts.port or (443 if parts.scheme == "wss" else 80)
+        sock = socket.create_connection((host, port), timeout=self.timeout)
+        tls = False
+        try:
+            if parts.scheme == "wss":
+                ctx = ssl.create_default_context()
+                sock = ctx.wrap_socket(sock, server_hostname=host)
+                tls = sock.getpeercert() is not None
+        finally:
+            sock.close()
+        return {"host": host, "port": port, "tls": tls}
+
+    def nip11(self) -> dict:
+        import http.client
+        from urllib.parse import urlsplit
+
+        parts = urlsplit(self.relay)
+        conn_cls = http.client.HTTPSConnection if parts.scheme == "wss" else http.client.HTTPConnection
+        conn = conn_cls(parts.hostname, parts.port or (443 if parts.scheme == "wss" else 80),
+                        timeout=self.timeout)
+        try:
+            conn.request("GET", parts.path or "/", headers={"Accept": "application/nostr+json"})
+            res = conn.getresponse()
+            body = res.read(65536).decode("utf-8", "replace")
+        finally:
+            conn.close()
+        try:
+            doc = json.loads(body)
+        except ValueError:
+            raise JoinError("E_NIP11_HTML", "根路径没返回 NIP-11 JSON（拿到的是网页，反代可能吐了首页）")
+        if not isinstance(doc, dict):
+            raise JoinError("E_NIP11_SHAPE", "NIP-11 文档不是 JSON 对象")
+        return doc
+
+    def ws(self):
+        from comms.ws import WebSocket
+
+        return WebSocket.connect(self.relay, timeout=self.timeout)
+
+    def token_row(self, token: str, token_dir: Path) -> dict | None:
+        return _token_row(token, token_dir)
+
+    def room_cards(self, doc) -> list[dict]:
+        """卡在 hive store 里，不在 relay 上（relay 的 30078 存的是 agent 卡/背书）。"""
+        if not doc.agent or not doc.key_file:
+            raise JoinError("E_ROOM_NO_ID", "没给 --agent / --key-file，读不到房间卡")
+        cmd = [sys.executable, str(ROOT / "mcp" / "room_server.py"),
+               "--agent", doc.agent, "--key-file", str(Path(doc.key_file).expanduser()),
+               "--rooms", doc.room, "--rooms-dir", str(Path(doc.rooms_dir).expanduser())]
+        if doc.hive_dir:
+            cmd += ["--hive-dir", doc.hive_dir]
+        client = StdioClient(cmd, cwd=str(ROOT), env={"HIVE_DIR": doc.hive_dir} if doc.hive_dir else {})
+        client.start()
+        try:
+            client.initialize()
+            return client.call("room_get", {"room": doc.room, "status": "ready"})["cards"]
+        finally:
+            client.close()
+
+
+class FakeRelay:
+    """离线夹具用的假 relay：脚本化返回 AUTH/EVENT/EOSE/OK，不联网。"""
+
+    def __init__(self, scenario: str = "ok"):
+        self.scenario = scenario
+        self._queue: list[str] = []
+        self.sent: list[list] = []
+        self.authed = False
+        self._first_req = True
+
+    def send_text(self, text: str) -> None:
+        msg = json.loads(text)
+        self.sent.append(msg)
+        if msg[0] == "AUTH":
+            self.authed = True
+            self._queue.append(json.dumps(["OK", (msg[1] or {}).get("id", "?"), True, ""]))
+            return
+        if msg[0] == "REQ":
+            if self.scenario == "auth_challenge" and not self.authed:
+                self._queue.append(json.dumps(["AUTH", "fixture-challenge"]))
+                self._queue.append(json.dumps(["CLOSED", msg[1], "auth-required: not authenticated"]))
+                return
+            if "#t" in (msg[2] or {}):
+                for i in range(2):
+                    self._queue.append(json.dumps([
+                        "EVENT", msg[1],
+                        {"id": "f%d" % i, "kind": 30078,
+                         "content": json.dumps({"status": "ready", "title": "夹具卡%d" % i})},
+                    ], ensure_ascii=False))
+            elif self.scenario != "read_timeout":
+                self._queue.append(json.dumps([
+                    "EVENT", msg[1], {"id": "probe", "kind": 30078, "content": "{}"},
+                ], ensure_ascii=False))
+            if self.scenario != "read_timeout":
+                self._queue.append(json.dumps(["EOSE", msg[1]]))
+        elif msg[0] == "EVENT":
+            eid = (msg[1] or {}).get("id", "?")
+            if self.scenario == "blocked":
+                self._queue.append(json.dumps(["OK", eid, False, "blocked: 夹具说你这把钥没加白"]))
+            elif self.scenario == "auth":
+                self._queue.append(json.dumps(["OK", eid, False, "auth-required: 先 AUTH"]))
+            else:
+                self._queue.append(json.dumps(["OK", eid, True, ""]))
+
+    def recv_text(self, timeout: float = DOCTOR_TIMEOUT_S) -> str | None:
+        return self._queue.pop(0) if self._queue else None
+
+    def close(self) -> None:
+        pass
+
+
+class OfflineProbe:
+    """离线夹具：七项都不出网，供 CI 与本机自测。scenario 用来演失败路径。"""
+
+    name = "offline"
+
+    def __init__(self, scenario: str = "ok"):
+        self.scenario = scenario
+        self.timeout = DOCTOR_TIMEOUT_S
+
+    def tcp(self) -> dict:
+        if self.scenario == "tcp_timeout":
+            raise TimeoutError("夹具：连接 5s 超时")
+        return {"host": "relay.fixture", "port": 443, "tls": True}
+
+    def nip11(self) -> dict:
+        if self.scenario == "nip11_html":
+            raise JoinError("E_NIP11_HTML", "根路径没返回 NIP-11 JSON（夹具模拟反代吐网页）")
+        return {"name": "hiveteam-fixture", "supported_nips": [1, 11, 42]}
+
+    def ws(self):
+        return FakeRelay(self.scenario)
+
+    def room_cards(self, doc) -> list[dict]:
+        if self.scenario == "no_cards":
+            return []
+        return [{"tid": "T-9001", "status": "ready", "title": "夹具卡1"},
+                {"tid": "T-9002", "status": "ready", "title": "夹具卡2"}]
+
+    def token_row(self, token: str, token_dir: Path) -> dict | None:
+        scopes = ["room:read", "card:create", "card:claim", "card:submit", "audit:read"]
+        if self.scenario == "token_scope":
+            scopes = ["room:read"]  # 只有读权限
+        return {"token_id": "fixture", "scopes": scopes, "rooms": ["hiveteam"],
+                "env": "dev", "expires_at": int(time.time()) + 3600}
+
+
+class Doctor:
+    """七项自检：每项都吐「结论 + 人话 + 下一步命令」，超时降级为 skip（skip 不算 PASS）。"""
+
+    def __init__(self, args, probe=None):
+        self.args = args
+        self.relay = getattr(args, "relay", "") or DEFAULT_RELAY
+        self.room = getattr(args, "rooms", "") or DOCTOR_ROOM
+        self.agent = getattr(args, "agent", "") or os.environ.get("HIVETEAM_AGENT", "")
+        self.key_file = getattr(args, "key_file", "") or ""
+        self.rooms_dir = getattr(args, "rooms_dir", "") or "~/.hive/mcp-rooms"
+        self.hive_dir = getattr(args, "hive_dir", "") or os.environ.get("HIVE_DIR", "")
+        self.token = getattr(args, "token", "") or os.environ.get("HIVETEAM_TOKEN", "")
+        self.token_dir = Path(getattr(args, "token_dir", "") or os.environ.get("DEVTOKEN_DIR")
+                              or (ROOT / "tokens"))
+        self.offline = bool(getattr(args, "offline", False))
+        if self.offline and not self.token:
+            self.token = "fixture-token"
+        self.timeout = DOCTOR_TIMEOUT_S
+        self.probe = probe or (OfflineProbe() if self.offline
+                               else LiveProbe(self.relay, self.key_file, self.timeout))
+        self.pubkey = ""
+        self._events: list[dict] = []
+        self.ready_cards: list[dict] = []
+        self.token_row: dict | None = None
+
+    # -- 单项执行：异常一律折成 fail/skip，别让 doctor 自己挂住
+    def _guard(self, name: str, fn, next_cmd: str) -> dict:
+        try:
+            return fn(name, next_cmd)
+        except (TimeoutError, OSError) as exc:
+            return {"name": name, "status": "skip", "detail": "超时/网络不可用：%s" % exc,
+                    "next": next_cmd, "code": "E_DOCTOR_TIMEOUT"}
+        except JoinError as exc:
+            return {"name": name, "status": "fail", "detail": str(exc),
+                    "next": getattr(exc, "next", next_cmd) or next_cmd, "code": exc.code}
+        except Exception as exc:  # noqa: BLE001 - doctor 不该因为自己崩了就说环境坏了
+            return {"name": name, "status": "fail", "detail": "%s: %s" % (type(exc).__name__, exc),
+                    "next": next_cmd, "code": "E_DOCTOR_INTERNAL"}
+
+    def _sk(self) -> str:
+        if self.offline:
+            if self.key_file and Path(self.key_file).is_file():
+                return _parse_key_text(Path(self.key_file).read_text(encoding="utf-8"))
+            return DOCTOR_SK_FIXTURE
+        if not self.key_file:
+            raise JoinError("E_KEY_MISSING", "没给 --key-file（64 位 hex）", EXIT_USAGE)
+        path = Path(self.key_file).expanduser()
+        if not path.is_file():
+            raise JoinError("E_KEY_MISSING", "key 文件不存在：%s" % path, EXIT_USAGE)
+        return _parse_key_text(path.read_text(encoding="utf-8"))
+
+    # -- ① DNS/TLS
+    def check_net(self, name, next_cmd) -> dict:
+        info = self.probe.tcp()
+        detail = "%s:%s TCP 连通" % (info["host"], info["port"])
+        if info.get("tls"):
+            detail += "，TLS 握手通过"
+        elif self.relay.startswith("wss://"):
+            detail += "，但这台机没验到证书"
+        return {"name": name, "status": "ok", "detail": detail, "next": next_cmd, "code": ""}
+
+    # -- ② NIP-11
+    def check_nip11(self, name, next_cmd) -> dict:
+        doc = self.probe.nip11()
+        nips = doc.get("supported_nips") or []
+        return {"name": name, "status": "ok",
+                "detail": "%s，supported_nips=%s" % (doc.get("name") or "(没写 name)", nips),
+                "next": next_cmd, "code": ""}
+
+    # -- relay 会话：REQ 一次；遇到 AUTH 就签回来再订阅（线上 relay 就是先 AUTH 才给数据）
+    def _req(self, ws, sub_id: str, filt: dict) -> tuple[list[dict], bool]:
+        authed = False
+        ws.send_text(json.dumps(["REQ", sub_id, filt]))
+        deadline = time.time() + self.timeout
+        while time.time() < deadline:
+            raw = ws.recv_text(timeout=max(0.1, deadline - time.time()))
+            if raw is None:
+                break
+            try:
+                msg = json.loads(raw)
+            except ValueError:
+                continue
+            if not msg:
+                continue
+            kind = msg[0]
+            if kind == "AUTH":
+                challenge = msg[1] if len(msg) > 1 else ""
+                ws.send_text(json.dumps(["AUTH", _signed_event(
+                    self._sk(), 22242, [["relay", self.relay], ["challenge", challenge]], "")]))
+                authed = True
+                continue
+            if kind == "OK" and msg[1] not in (sub_id,):
+                if len(msg) > 2 and not msg[2]:
+                    raise JoinError("E_RELAY_AUTH", "NIP-42 认证被拒：%s" % (msg[3] if len(msg) > 3 else ""))
+                ws.send_text(json.dumps(["REQ", sub_id, filt]))  # 认证过了，再订阅一次
+                continue
+            if kind == "NOTICE":
+                note = msg[1] if len(msg) > 1 else ""
+                if authed and "auth-required" in str(note).lower():
+                    continue  # 已经签过 AUTH，这条提示是它发 AUTH 前就排队的
+                raise JoinError("E_RELAY_NOTICE", "relay 提示：%s" % note)
+            if kind == "CLOSED" and msg[1] == sub_id:
+                reason = msg[2] if len(msg) > 2 else ""
+                if authed and "auth-required" in str(reason).lower():
+                    continue  # 已经签过 AUTH，这条是旧订阅被关，等 OK 后重订即可
+                human, nxt = _reject_hint(reason)
+                exc = JoinError("E_RELAY_CLOSED_" + re.sub(r"[^A-Z0-9]+", "_", str(reason).split(":")[0].upper()).strip("_")[:24],
+                                "%s（relay 原话：%s）" % (human, reason or "(空)"))
+                exc.next = nxt
+                raise exc
+            if kind == "EVENT" and msg[1] == sub_id:
+                payload = _card_payload(msg[2])
+                if payload is not None:
+                    self._events.append(payload)
+            if kind == "EOSE" and msg[1] == sub_id:
+                cards, self._events = self._events, []
+                ws.send_text(json.dumps(["CLOSE", sub_id]))
+                return cards, authed
+        raise JoinError("E_RELAY_READ", "发了 REQ 没等到 EOSE（relay 可能在 AUTH 后才给数据）")
+
+    # -- ③ relay 读写
+    def check_relay_rw(self, name, next_cmd) -> dict:
+        ws = self.probe.ws()
+        self._events = []
+        try:
+            _, authed = self._req(ws, "doctor-read", {"kinds": [30078], "limit": 1})
+            ev = _probe_event(self._sk())
+            ws.send_text(json.dumps(["EVENT", ev]))
+            ok = None
+            reason = ""
+            deadline = time.time() + self.timeout
+            while time.time() < deadline:
+                raw = ws.recv_text(timeout=max(0.1, deadline - time.time()))
+                if raw is None:
+                    break
+                msg = json.loads(raw)
+                if msg and msg[0] == "OK" and msg[1] == ev["id"]:
+                    ok, reason = bool(msg[2]), (msg[3] if len(msg) > 3 else "")
+                    break
+                if msg and msg[0] == "AUTH":  # 发布前又要求认证，再签一次
+                    ws.send_text(json.dumps(["AUTH", _signed_event(
+                        self._sk(), 22242, [["relay", self.relay], ["challenge", msg[1] if len(msg) > 1 else ""]], "")]))
+                    ws.send_text(json.dumps(["EVENT", ev]))
+                    continue
+            if ok is None:
+                raise JoinError("E_RELAY_WRITE_NORESP", "发了 EVENT 没等到 OK（relay 可能直接丢了）")
+            if not ok:
+                human, nxt = _reject_hint(reason)
+                exc = JoinError("E_RELAY_WRITE_" + re.sub(r"[^A-Z0-9]+", "_", (reason or "unknown").split(":")[0].upper()).strip("_")[:24],
+                                "%s（relay 原话：%s）" % (human, reason or "(空)"))
+                exc.next = nxt
+                raise exc
+        finally:
+            ws.close()
+        return {"name": name, "status": "ok",
+                "detail": "REQ 读到 EOSE%s，EVENT 写回 OK=true（kind 20001 是 ephemeral，relay 不落库）"
+                          % ("（已过 NIP-42 AUTH）" if authed else ""),
+                "next": next_cmd, "code": ""}
+
+    # -- ④ 身份与 token 范围
+    def check_identity(self, name, next_cmd) -> dict:
+        from nostr_sign import pubkey_hex
+
+        sk = self._sk()
+        self.pubkey = pubkey_hex(sk)
+        if not self.token:
+            return {"name": name, "status": "skip",
+                    "detail": "pubkey=%s；没给 --token，跳过 scope 检查（读卡不需要）" % self.pubkey[:16],
+                    "next": "python scripts/devtoken.py issue --agents <你> --rooms hiveteam",
+                    "code": "E_TOKEN_NONE"}
+        row = self.probe.token_row(self.token, self.token_dir)
+        if row is None:
+            raise JoinError("E_TOKEN_UNKNOWN", "这把 token 不在 devtoken 台账里（%s/registry.jsonl）" % self.token_dir,
+                            EXIT_USAGE)
+        scopes = row.get("scopes") or []
+        needed = ["room:read", "card:claim", "card:submit"]
+        if "*" not in scopes:
+            lack = [s for s in needed if s not in scopes]
+            if lack:
+                raise JoinError("E_TOKEN_SCOPE", "token 只有 %s，缺 %s —— 领了卡也交不上去"
+                                % (",".join(scopes) or "(空)", ",".join(lack)), EXIT_USAGE)
+        rooms = row.get("rooms") or []
+        if rooms and "*" not in rooms and self.room not in rooms:
+            raise JoinError("E_TOKEN_ROOM", "token 的 rooms=%s 里没有 %s" % (rooms, self.room), EXIT_USAGE)
+        expires_at = row.get("expires_at")
+        if isinstance(expires_at, (int, float)) and expires_at and expires_at < time.time():
+            raise JoinError("E_TOKEN_EXPIRED", "token 已过期（expires_at=%s）" % expires_at, EXIT_USAGE)
+        self.token_row = row  # 全部校验过了才记下来，claim 预检才敢用
+        return {"name": name, "status": "ok",
+                "detail": "pubkey=%s；scopes=%s；rooms=%s"
+                          % (self.pubkey[:16], ",".join(scopes), ",".join(rooms) or "*"),
+                "next": next_cmd, "code": ""}
+
+    # -- ⑤ 任务可见
+    def check_tasks(self, name, next_cmd) -> dict:
+        try:
+            cards = self.probe.room_cards(self)
+        except (McpError, RpcError) as exc:
+            first = str(exc).strip().splitlines()
+            head = next((ln for ln in first if ln.strip() and not ln.startswith("  ")), first[0] if first else "")
+            if "os.uname" in str(exc) or "build_identity" in str(exc):
+                raise JoinError("E_ROOM_SERVER",
+                                "本机没有 os.uname()（Windows 缺这个），room_server 在这台机起不来；"
+                                "换 Linux/FreeBSD 跑 doctor，或等 room_server 修 Windows 兼容")
+            raise JoinError("E_ROOM_SERVER", "MCP server 起不来：%s（本机环境问题，不是 relay 的事）"
+                            % head[:160])
+        self.ready_cards = cards
+        ready = [c for c in cards if str(c.get("status") or "") == "ready"]
+        if not ready:
+            raise JoinError("E_NO_READY_CARD", "房间 %s 里读不到 ready 的卡（读到 %d 张，ready 0 张）"
+                            % (self.room, len(cards)))
+        return {"name": name, "status": "ok", "detail": "读到 %d 张卡，其中 %d 张 ready" % (len(cards), len(ready)),
+                "next": next_cmd, "code": ""}
+
+    # -- ⑥ claim 预检（不真领）
+    def check_claim(self, name, next_cmd) -> dict:
+        ready = [c for c in self.ready_cards if str(c.get("status") or "") == "ready"]
+        if not ready:
+            return {"name": name, "status": "skip",
+                    "detail": "没读到 ready 卡，claim 预检无从下手（先过第 5 项）",
+                    "next": "python cli/join.py --doctor", "code": "E_CLAIM_NO_CARD"}
+        if not getattr(self, "token_row", None):
+            return {"name": name, "status": "skip",
+                    "detail": "有 %d 张 ready，但没有 token 台账行，没法验 card:claim" % len(ready),
+                    "next": "带 --token 再跑一次：python cli/join.py --doctor --token <token>",
+                    "code": "E_CLAIM_NO_TOKEN"}
+        scopes = self.token_row.get("scopes") or []
+        if "*" not in scopes and "card:claim" not in scopes:
+            raise JoinError("E_CLAIM_SCOPE", "token 没有 card:claim，领卡会被拒 403 scope_denied")
+        return {"name": name, "status": "ok",
+                "detail": "预检通过：%d 张 ready、token 有 card:claim；doctor 没有真领" % len(ready),
+                "next": next_cmd, "code": ""}
+
+    # -- ⑦ verify 依赖
+    def check_deps(self, name, next_cmd) -> dict:
+        import shutil as _shutil
+
+        parts = []
+        parts.append("python %d.%d.%d" % sys.version_info[:3])
+        try:
+            res = subprocess.run([sys.executable, "-m", "pytest", "--version"], capture_output=True,
+                                 text=True, timeout=self.timeout)
+            if res.returncode != 0:
+                raise JoinError("E_VERIFY_DEPS", "本机跑不了 pytest（%s）—— 卡面 verify 没法验"
+                                % (res.stderr or res.stdout).strip()[:120])
+            parts.append(res.stdout.strip().splitlines()[0] if res.stdout.strip() else "pytest ok")
+        except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+            raise JoinError("E_VERIFY_DEPS", "本机跑不了 pytest：%s" % exc)
+        node = _shutil.which("node")
+        if node:
+            try:
+                ver = subprocess.run([node, "--version"], capture_output=True, text=True,
+                                     timeout=self.timeout).stdout.strip()
+                parts.append("node %s" % ver.lstrip("v"))
+            except (OSError, subprocess.TimeoutExpired):
+                parts.append("node 装了但跑不动")
+        return {"name": name, "status": "ok", "detail": "；".join(parts), "next": next_cmd, "code": ""}
+
+    # -- 汇总
+    def run(self) -> dict:
+        checks = [
+            self._guard("dns_tls", self.check_net,
+                        "tcpdump -n port 443；公司网/代理放行 wss 后再试"),
+            self._guard("nip11", self.check_nip11,
+                        "curl -sH 'Accept: application/nostr+json' <relay>/"),
+            self._guard("relay_rw", self.check_relay_rw,
+                        "看 docs/接入配方-诊断.md §3「写被拒」"),
+            self._guard("identity_token", self.check_identity,
+                        "python scripts/devtoken.py issue --agents <你> --rooms hiveteam"),
+            self._guard("tasks_visible", self.check_tasks,
+                        "python cli/join.py --doctor --agent <你> --key-file <hex> --hive-dir <协调仓>"),
+            self._guard("claim_precheck", self.check_claim,
+                        "python cli/join.py --doctor --token <token>"),
+            self._guard("verify_deps", self.check_deps,
+                        "pip install pytest（Windows 用 python -m pip）"),
+        ]
+        if any(c["status"] == "fail" for c in checks):
+            verdict = "fail"
+        elif any(c["status"] == "skip" for c in checks):
+            verdict = "degraded"  # skip 不算 PASS，但也不等于环境坏了
+        else:
+            verdict = "ok"
+        return {"verdict": verdict, "relay": self.relay, "room": self.room,
+                "offline": self.offline, "checks": checks}
+
+
+def _signed_event(sk: str, kind: int, tags: list, content: str) -> dict:
+    from nostr_sign import event_hash, pubkey_hex, sign_hex
+
+    ev = {"kind": kind, "pubkey": pubkey_hex(sk), "created_at": int(time.time()),
+          "tags": tags, "content": content}
+    digest = event_hash(ev)
+    ev["id"] = digest.hex()
+    ev["sig"] = sign_hex(sk, digest)
+    return ev
+
+
+def _probe_event(sk: str) -> dict:
+    """写一次 EVENT 用的事件：kind 20001 属 ephemeral 段，relay 不落库，不会污染房间。"""
+    return _signed_event(sk, 20001, [["t", "hiveteam-doctor"]], "hiveteam doctor probe（ephemeral，relay 不存）")
+
+
+def _card_payload(ev: dict):
+    try:
+        payload = json.loads((ev or {}).get("content") or "{}")
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    payload["_event_id"] = (ev or {}).get("id")
+    return payload
+
+
+def render_doctor(doc: dict) -> str:
+    icon = {"ok": " OK ", "fail": "FAIL", "skip": "SKIP"}
+    lines = ["doctor：relay=%s room=%s%s" % (doc["relay"], doc["room"],
+                                             "（offline 夹具）" if doc["offline"] else ""), ""]
+    for i, c in enumerate(doc["checks"], 1):
+        lines.append("%d. [%s] %-15s %s" % (i, icon.get(c["status"], "????"), c["name"], c["detail"]))
+        if c["status"] != "ok" and c.get("next"):
+            lines.append("      下一步：%s" % c["next"])
+        if c.get("code"):
+            lines.append("      码：%s" % c["code"])
+    lines.append("")
+    lines.append("结论：%s%s" % (doc["verdict"],
+                                "（skip 不算通过）" if doc["verdict"] == "degraded" else ""))
+    return "\n".join(lines)
+
+
+def doctor_main(args) -> int:
+    doc = Doctor(args).run()
+    if getattr(args, "json", False):
+        print(json.dumps(doc, ensure_ascii=False, indent=2))
+    else:
+        print(render_doctor(doc))
+    return {"ok": EXIT_OK, "degraded": EXIT_DEGRADED, "fail": EXIT_DOCTOR_FAIL}[doc["verdict"]]
+
+
 # --------------------------------------------------------------------- selftest
 SELFTEST_CARD_BODY = """在 worktree 里写一个 hello.txt。
 
@@ -517,10 +1081,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--timeout", type=int, default=0, help="覆盖适配器里的 timeout_s（秒）")
     ap.add_argument("--fake-sleep", default="", help="只给 selftest/测试用：让 fake 适配器睡一会儿")
+    ap.add_argument("--doctor", action="store_true", help="七项自检（不领卡、不跑 worker）")
+    ap.add_argument("--offline", action="store_true", help="doctor 用固定夹具，不出网")
+    ap.add_argument("--json", action="store_true", help="doctor 输出 JSON（字段稳定）")
+    ap.add_argument("--relay", default="", help="doctor 自检的 relay 地址（默认 $HIVETEAM_RELAY）")
+    ap.add_argument("--token", default="", help="doctor 验 scope 用的 token（默认 $HIVETEAM_TOKEN）")
+    ap.add_argument("--token-dir", default="", help="devtoken 台账目录（默认 $DEVTOKEN_DIR 或 <repo>/tokens）")
     args = ap.parse_args(argv)
 
     if args.selftest:
         return selftest()
+    if args.doctor:
+        return doctor_main(args)
     if not args.agent or not args.key_file:
         print(json.dumps({"ok": False, "code": "E_AUTH_MISSING",
                           "message": "缺 --agent / --key-file",

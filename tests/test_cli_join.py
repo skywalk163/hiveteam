@@ -28,6 +28,12 @@ import jsonrpc_min  # noqa: E402
 import room_core  # noqa: E402
 
 JOIN = ROOT / "cli" / "join.py"
+
+
+def join_main(argv: list[str]) -> int:
+    sys.path.insert(0, str(ROOT / "cli"))
+    import join as join_mod
+    return join_mod.main(argv)
 KEY_SK = "0" * 63 + "5"
 
 
@@ -287,3 +293,80 @@ def test_output_parser_contract_is_exit_code():
         assert adapter["output_parser"] == "exit-code", path.name
     assert join_mod.auth_failed({"auth_fail_patterns": ["not logged in"]}, "Error: Not Logged In")
     assert not join_mod.auth_failed({"auth_fail_patterns": []}, "anything")
+
+
+# ---------------------------------------------------------------- doctor（T-0888）
+def doctor_ns(**over):
+    import argparse
+    base = dict(relay="", rooms="hiveteam", key_file="", token="", token_dir="", offline=True, json=True)
+    base.update(over)
+    return argparse.Namespace(**base)
+
+
+def doctor(mod, scenario="ok", **over):
+    return mod.Doctor(doctor_ns(**over), probe=mod.OfflineProbe(scenario)).run()
+
+
+def test_doctor_offline_seven_checks_all_ok():
+    sys.path.insert(0, str(ROOT / "cli"))
+    import join as join_mod
+    doc = doctor(join_mod)
+    names = [c["name"] for c in doc["checks"]]
+    assert names == ["dns_tls", "nip11", "relay_rw", "identity_token",
+                     "tasks_visible", "claim_precheck", "verify_deps"]
+    assert doc["verdict"] == "ok", doc
+    for check in doc["checks"]:
+        assert set(check) == {"name", "status", "detail", "next", "code"}, check
+        assert check["detail"], check["name"]
+
+
+def test_doctor_token_without_write_scope_says_which_scope():
+    sys.path.insert(0, str(ROOT / "cli"))
+    import join as join_mod
+    doc = doctor(join_mod, "token_scope")
+    bad = {c["name"]: c for c in doc["checks"] if c["status"] != "ok"}
+    assert bad["identity_token"]["code"] == "E_TOKEN_SCOPE"
+    assert "card:claim" in bad["identity_token"]["detail"]      # 缺哪个说哪个，别让人猜
+    assert doc["verdict"] == "fail"
+
+
+def test_doctor_relay_write_rejected_keeps_original_code():
+    sys.path.insert(0, str(ROOT / "cli"))
+    import join as join_mod
+    doc = doctor(join_mod, "blocked")
+    rw = next(c for c in doc["checks"] if c["name"] == "relay_rw")
+    assert rw["status"] == "fail" and rw["code"] == "E_RELAY_WRITE_BLOCKED"
+    assert "白名单" in rw["detail"]                                # 人话解释
+    assert "docs/接入配方-诊断.md" in rw["next"]                   # 下一步指到文档
+
+
+def test_doctor_timeout_degrades_to_skip_not_fail():
+    sys.path.insert(0, str(ROOT / "cli"))
+    import join as join_mod
+    doc = doctor(join_mod, "tcp_timeout")
+    net = next(c for c in doc["checks"] if c["name"] == "dns_tls")
+    assert net["status"] == "skip" and net["code"] == "E_DOCTOR_TIMEOUT"
+    assert doc["verdict"] == "degraded", "skip 不算 PASS，但也不该判成环境坏了"
+
+
+def test_doctor_offline_cli_prints_json_and_exits_zero(capsys):
+    code = join_main(["--doctor", "--offline", "--json"])
+    out = json.loads(capsys.readouterr().out)
+    assert code == 0 and out["verdict"] == "ok" and len(out["checks"]) == 7
+
+
+def test_doctor_needs_no_agent_or_key(capsys):
+    # doctor 的目的就是「还没配好时自救」，所以不能强制要求 --agent/--key-file
+    code = join_main(["--doctor", "--offline"])
+    text = capsys.readouterr().out
+    assert code == 0 and "结论：ok" in text and "doctor 没有真领" in text
+
+
+def test_doctor_handles_nip42_auth_challenge():
+    # 线上 relay（Buzz Relay）就是先发 AUTH 才给数据：doctor 必须自己签回来
+    sys.path.insert(0, str(ROOT / "cli"))
+    import join as join_mod
+    doc = doctor(join_mod, "auth_challenge")
+    rw = next(c for c in doc["checks"] if c["name"] == "relay_rw")
+    assert rw["status"] == "ok", rw
+    assert "AUTH" in rw["detail"], "该明说已经过认证，别让人以为是裸连成的"

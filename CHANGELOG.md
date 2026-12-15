@@ -1,0 +1,18 @@
+# CHANGELOG
+
+只记「行为变了」的改动；纯文档整理不进来。格式：`类型(卡号): 一句话`，后面跟一句「为什么」。
+
+## 2026-12-15
+
+- `feat(T-0888)`：`hive join --doctor` 七项自检（DNS/TLS、NIP-11、relay 读写、身份与 token 范围、房间读卡、claim 预检、verify 依赖），每项给结论 + 人话 + 下一步命令，`--json` 输出字段稳定（`checks[{name,status,detail,next,code}]` + `verdict`），`--offline` 用夹具不出网。
+  为什么：外部陌生 pubkey 至今没交过卡，失败时只能整段贴日志；现在能自己定位到第几步。
+- `feat(T-0888)`：doctor 内置 NIP-42 AUTH——线上 relay 先发 `AUTH` 才给数据，旧文档漏了这一步，新人会误判成网络问题。
+  为什么：不自己把 AUTH 走完，第 3 项永远 `E_RELAY_NOTICE`。
+- `feat(T-0888)`：doctor 的房间读卡走 MCP `room_get`，不走 relay `#t` 订阅。
+  为什么：实跑发现 relay 的 kind 30078 存的是 agent 名片与背书，任务卡在 hive store；`#t=hiveteam` 过滤是 0 条。
+- `feat(T-0887)`：`scripts/card_forge.py` 能出 `drafts/` 草稿（doc_drift / test_gap 两类），默认预演、`--emit` 才落盘，三路去重 + 24h 状态 + 单次上限 5。
+  为什么：卡源要能自造，但不能自造垃圾；审计类过不了 `draft lint` 的强验收，一律拦下。
+- `feat(T-0886)`：`scripts/card_forge.py --survey` 盘点四类卡源信号（审计报告/活体审计/文档漂移/测试缺口），跨信号去重。
+  为什么：先把「哪来的卡」量出来，再谈产能。
+- `feat(T-0885)`：`scripts/funnel_ledger.py` 出参与漏斗台账（建卡→领取→落地），领取段缺日志时如实输出 `null` 并打标记。
+  为什么：`drop_rate` 用 `1 - done/assigned` 会算出负数，必须先承认「领取事件没有日志」这个事实。
