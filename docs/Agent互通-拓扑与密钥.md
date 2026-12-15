@@ -1,0 +1,178 @@
+# Agent 与 hiveteam 互通：拓扑、密钥、限流
+
+> 定稿口径 2026-12-15。回答三个问题：agent 怎么连 hiveteam、密钥怎么进容器、
+> 演示期怎么不被写爆。**本文先定架构，写入口本身另开卡实现。**
+
+## 1. 一句话定位
+
+**hiveteam 是账本，不是调度器。** 它只存两样东西：任务卡的身份（卡号、标题、所属 repo）
+和状态标签（ready / assigned / submitted / done / blocked / shelved）。领卡、干活、自检、
+交活、验收都发生在终端 agent 那一侧；hiveteam 收的是一条「事实已发生」的短事件，不执行任何业务。
+
+这条线一划，服务器就不用长成 Jenkins + 任务队列 + 执行器的样子。2 核 3.87G 也够。
+
+## 2. 三层与各自的家当
+
+| 层 | 存什么 | 做什么 | 不做什么 |
+|---|---|---|---|
+| 终端 agent | 代码、结果、本地凭证 | 领卡、执行、自检、交活 | 不写账本细节、不改别人卡 |
+| hive（中间层，可选） | 本地缓存、重试队列、去重表 | 路由、排队、重试、离线缓冲、配额执行 | 不定义任务语义 |
+| hiveteam | 任务卡 + 状态标签 + 公开投影 | 记账、出看板、出验卡页 | 不做调度、不做执行、不做验收 |
+
+数据流只有两条：
+
+```
+读：agent ──GET /api/tasks.json、/api/card/<tid>──> hiveteam（公开，不要 key）
+写：agent ──一条状态事件──> [hive 排队/重试] ──> hiveteam（要 key，进配额闸门）
+```
+
+读公开、写才鉴权，是 hiveteam 不重的关键：评委、路人、爬虫都走读路径，不占鉴权资源。
+
+## 3. 什么时候直连，什么时候插一层 hive
+
+判据不用猜，按四个数看，**任一项超线就建议插中间层**：
+
+| 维度 | 直连 hiveteam | 中间插 hive |
+|---|---|---|
+| repo 数 | 1 | ≥ 2 |
+| agent 数 | ≤ 2 | ≥ 3 |
+| 操作系统数 | 1 | ≥ 2 |
+| 每日事件量 | ≤ 20 | ≥ 50 |
+| 网络 | 能直连公网 | 内网隔离、弱网、要离线跑 |
+
+三档建议：
+
+- **个人**：直连就行，中间层可有可无。一个人一台机器，事件一天几条，插一层只是多一个要维护的进程。
+- **OPC（一人公司）**：建议插。典型是 1 个人 + 2~3 个 agent + Mac/Linux 两台机器，agent 各自有重试逻辑，
+  直连会让同一条事实重复上报三次；中间层做去重和排队最省事。
+- **小型企业**：必插。多 repo 多 OS 多人，还需要本地审计和“账本写不进去时先攒着”。
+
+中间层不是 hiveteam 的一部分，是**接入侧的一个可选进程**：它自己也可以是一个 agent，
+只是它的活是「替别人排队」。这样 hiveteam 的接口面永远是那两个，不随客户规模膨胀。
+
+## 4. 密钥模型：三种令牌，各管一段
+
+| 令牌 | 谁拿 | 能干什么 | 命长 | 现状 |
+|---|---|---|---|---|
+| 无 | 任何人 | 读公开投影（任务列表、单卡公开字段） | — | 已上线 |
+| `hk_` 访客 | 评委、外部试用者 | 只读一张卡，单卡单次 | ≤ 24h，一次性 | 已上线（`guest_token.py` / `guest_claim.py`） |
+| `hv_` agent 租约 | 接入的 agent | 对指定 repo / 卡号上报状态事件 | 7 天，可吊销 | 待做 |
+| nostr 密钥 | 走 relay 的 agent | 往 relay 发事件（NIP-42） | 长期 | 已有（relay 路径） |
+
+三条规矩：
+
+1. **一枚令牌只对应一个 agent 名**（`sub`），配额、审计、吊销都按这个名字走。共用令牌等于共用额度。
+2. **写操作必须带令牌**，令牌里写死 scope（哪些 repo、哪些卡号），越界直接 403，不做“默认全开”。
+3. **吊销要有名单**：按 `jti` 记吊销表，验签时先查表。没有吊销通道的 key 不算 key。
+
+`hv_` 与 `hk_` 用同一套 HMAC 结构（`kid` + payload + 签名），只是 `kid` 不同、角色不同、
+不一次性。这样验签代码只有一份。
+
+## 5. 密钥怎么进容器
+
+### 5.1 先排除两条错路
+
+- **环境变量**：`docker inspect` 明文可见。线上实测过：
+
+  ```
+  $ sudo docker inspect buzz-prod-dashboard-api-1 --format '{{json .Config.Env}}'
+  ["HIVE_DIR=/hive","DASHBOARD_API_PORT=8099",...]      ← 全是明文
+  ```
+
+  密钥放这里，等于把它写进任何一份 inspect 备份、任何一次 `docker ps --format` 的排障截图。
+- **镜像内置 / 进 git**：换密钥要重建镜像，回滚还带着旧密钥。直接否。
+
+### 5.2 用 compose secrets（推荐）
+
+宿主上放文件，权限 600，挂进容器 `/run/secrets/`，进程启动读一次：
+
+```bash
+# 宿主（一次性）
+umask 077
+mkdir -p ~/.hive
+head -c 32 /dev/urandom | base64 > ~/.hive/agent_secret
+chmod 600 ~/.hive/agent_secret
+```
+
+```yaml
+# deploy/compose.dashboard.yml 追加
+services:
+  dashboard-api:
+    secrets:
+      - hive_agent_secret
+    volumes:
+      - dashboard-agent-state:/var/lib/hive-agent
+
+secrets:
+  hive_agent_secret:
+    file: ${HIVE_AGENT_SECRET_FILE:-/home/workbuddy/.hive/agent_secret}
+
+volumes:
+  dashboard-agent-state:
+```
+
+进程侧的读法固定三条：
+
+1. 只认 `/run/secrets/hive_agent_secret`（或 `HIVE_AGENT_SECRET_FILE` 指的文件），**别再加环境变量回退**；
+2. 启动时读一次进内存，改文件必须重启容器才生效——这是有意的，避免读到半个文件；
+3. **读不到就 fail-closed**：写入口返回 503 `secret_missing`，读接口照常 200。
+   看板不能因为写口缺密钥而一起挂掉，这是演示期的底线。
+
+### 5.3 轮换
+
+双 `kid` 并行，不做“一刀切”：
+
+1. 生成新密钥 `~/.hive/agent_secret.new`，容器同时认 `hv1`（旧）和 `hv2`（新）；
+2. 新签发的令牌一律 `hv2`，旧令牌继续验到过期（最长 7 天）；
+3. 7 天后删掉 `hv1` 的验签分支，`mv agent_secret.new agent_secret`，`docker compose up -d dashboard-api`。
+
+演练一次要能回答：换密钥期间旧令牌还能不能用（能）、新令牌多久生效（重启后立刻）、
+密钥文件丢了怎么办（所有 `hv_` 令牌作废，重新签发；`hk_` 不受影响，因为它是另一套密钥）。
+
+## 6. 演示期限流
+
+参数（`scripts/agent_quota.py` 默认值，已实现并有测试）：
+
+| 项 | 值 | 说明 |
+|---|---|---|
+| 同 agent 最小间隔 | 120 s | 两次写之间至少隔 2 分钟 |
+| 连发额度 | 10 次 | 前 10 次按间隔放行 |
+| 连发用完冷却 | 1800 s | 第 10 次之后锁 30 分钟，再从 0 数 |
+| 全站每日上限 | 500 次 | 防多个 agent 合谋绕过单 agent 限额 |
+
+语义：
+
+- 被拒一律 **429 + `Retry-After: <秒>`**，响应体再给一个 `next_at`（UTC ISO 时间），
+  因为 agent 的调度器多半按绝对时间排下一次，光给秒数它还得自己算。
+- 被拒**不占额度**（`burst_used` 不动），否则 agent 重试一次就把自己锁死。
+- 状态落盘在 `/var/lib/hive-agent/quota.json`（命名卷，容器重启不清零）。宁可重启后不刷新，
+  也不要留“重启即解锁”的口子。
+- 状态文件损坏：备份成 `.corrupt` 后按空档继续，不让整站 500。
+- 现有实现是**单副本假设**（进程内锁 + 原子替换写）。哪天要开第二个 API 副本，
+  这层必须换成 redis 计数——现在只有 redis 容器在，但别提前上。
+
+手动看一个 agent 还剩多少：
+
+```bash
+python scripts/agent_quota.py status --agent a1
+python scripts/agent_quota.py reset  --agent a1     # 演示前解除误锁
+```
+
+## 7. 明确不做的
+
+- **不做服务端执行**：不提供“点一下帮我把卡做了”的接口。执行永远在 agent 侧。
+- **不做服务端验收**：卡能不能算 done，由有权限的人/agent 看证据后决定，账本只记结论。
+- **不做全量鉴权网关**：读接口保持公开，写接口才验令牌。把读也锁上，评委第一步就卡住。
+- **不假装已经生效**：本文的写入口（`POST /api/agent/report`）还没实现，现在能写的仍然只有
+  仓库侧的 `hive land` 与 relay 事件。下面的顺序表就是把它补上的路径。
+
+## 8. 落地顺序
+
+| 步 | 做什么 | 验收 |
+|---|---|---|
+| 1 | 写入口 `POST /api/agent/report`：只追加 `inbox.jsonl`，回 `receipt` | `curl -X POST` 一条事件，`inbox.jsonl` 多一行，重复提交同一条不重复入账 |
+| 2 | `hv_` 租约签发 / 吊销（复用 `guest_token` 结构，换 `kid`） | 越界 scope 403；吊销后立即 403 |
+| 3 | 写入口接 `agent_quota`（本卡已交付模块） | 连发第 11 次拿到 429，`Retry-After` 正确 |
+| 4 | 密钥进容器（`compose secrets` + fail-closed + 轮换演练） | 删掉 secret 重启：写 503、读 200 |
+| 5 | 对账器：`inbox.jsonl` → 卡状态，幂等，可人工复核 | 同一事件重放两次，卡状态只变一次 |
+| 6 | 中间层最小的 hive relay 配方（只在 OPC/企业档给） | 断网 10 分钟的事件在恢复后补齐且不重复 |

@@ -4,6 +4,12 @@
 
 ## 2026-12-15
 
+- `feat(quota)`：新增 `scripts/agent_quota.py` 与 `tests/test_agent_quota.py`（10 例）——演示期写入闸门：同 agent 最小间隔 120s、连发 10 次后冷却 1800s、全站每日 500 次；拒绝给 `reason/retry_after/next_at`，被拒不占额度，状态落盘且坏档自动备份后按空档继续。
+  为什么：2 核 3.87G 的赛事云上，一个跑飞的写循环就能把看板拖死；闸门得先有，写入口才好接。
+
+- `docs(arch)`：新增 `docs/Agent互通-拓扑与密钥.md`——hiveteam 只做记账，领卡/执行/验收留在终端；直连与中间 hive 按 repo/agent/OS/事件量四项判据选档；密钥走 compose secrets（`docker inspect` 明文可见环境变量这条错路已实测排除），缺密钥 fail-closed 只锁写口。
+  为什么：这三件事一直在口头讨论里，写下来才能分卡；也顺手把「不做服务端执行/验收」的边界钉死。
+
 - `feat(guest-claim)`：新增 `cli/guest_claim.py`，一次性访客令牌终于能真用来领卡——验签（无密钥时必须显式 `--accept-unverified`，凭证写 `verified:false`）→ nonce 防重放 → 取 `/api/card/<tid>` 公开字段 → 落一份只读凭证并打印回放链接；`cli/join.py --guest-claim` 是同一套逻辑的入口，退出码 8 专给令牌/凭证问题。
   为什么：令牌之前只能签和验，对外说「十分钟接入」却缺了「领」这一步；同时坚持不写 relay、不写账本，凭证只证明只读权限。
 

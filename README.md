@@ -76,7 +76,12 @@ sudo bash deploy/golive.sh --domain hiveteam.quye.com --email ops@quye.com
 python cli/guest_claim.py --token 'hk_...'          # 或：python cli/join.py --guest-claim --guest-token 'hk_...'
 # 6) G6 赛前六段门禁（对线上跑，期望 6/6 PASS）
 python scripts/g6_gate.py --base https://hiveteam.quye.com
+# 7) 演示期写入配额：看某个 agent 还能不能写 / 解除误锁
+python scripts/agent_quota.py status --agent a1
+python scripts/agent_quota.py reset  --agent a1
 ```
+
+> Agent 怎么连 hiveteam（直连还是中间插一层 hive）、密钥怎么进容器、演示期限流参数，见 `docs/Agent互通-拓扑与密钥.md`。写入口本身还没实现，现在能写的仍只有仓库侧 `hive land` 与 relay 事件。
 
 > 线上那台的现场与 `deploy/` 的假设不同：没有 `/opt/hiveteam`，实际部署目录是服务器家目录下的 dashboard-p3（API 容器挂它到 `/hive`），静态页另挂家目录的 hiveteam/web。增量部署的实际路径、备份与回滚见 `docs/d7-ecs-上线记录.md` §增量部署。
 
