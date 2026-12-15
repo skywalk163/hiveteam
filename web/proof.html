@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="hiveteam-build" content="unknown/unknown">
+<title>验卡 · 一张卡的证据链</title>
+<style>
+  :root{
+    --bg:#070d19;--panel:#0f1a2b;--panel2:#122136;--line:#1e2f47;
+    --text:#e9f2ff;--muted:#8fa6c4;--dim:#5f7590;
+    --cyan:#38e1ff;--green:#37e0a0;--amber:#ffc247;--red:#ff6b7a;
+    --radius:14px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:
+      radial-gradient(1000px 520px at 10% -10%, #10233d 0%, transparent 60%),
+      var(--bg);
+    color:var(--text);
+    font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+    font-size:16px;line-height:1.55;min-height:100vh;
+    padding-bottom:64px;
+  }
+  a{color:var(--cyan)}
+  .wrap{max-width:940px;margin:0 auto;padding:22px 18px 40px}
+  header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:4px}
+  h1{font-size:24px;margin:0}
+  .sub{color:var(--muted);font-size:14px}
+  .badge{
+    display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;
+    font-size:13px;border:1px solid var(--line);background:#101d30;
+  }
+  .badge .dot{width:9px;height:9px;border-radius:50%;background:var(--dim)}
+  .badge[data-state="done"]{border-color:#22523f;color:#b8f5da}
+  .badge[data-state="done"] .dot{background:var(--green)}
+  .badge[data-state="running"]{border-color:#1d4b5c;color:#c9f4ff}
+  .badge[data-state="running"] .dot{background:var(--cyan)}
+  .badge[data-state="blocked"]{border-color:#5a4620;color:#ffe1a3}
+  .badge[data-state="blocked"] .dot{background:var(--amber)}
+  .panel{border:1px solid var(--line);border-radius:var(--radius);background:var(--panel);padding:16px;margin-top:16px}
+  h2{font-size:16px;margin:0 0 10px;color:#cfe3fa}
+  .timeline{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+  .tl{display:grid;grid-template-columns:92px 1fr;gap:10px;border-left:2px solid var(--line);padding-left:12px}
+  .tl .k{color:var(--dim);font-size:13px;font-family:ui-monospace,Consolas,monospace}
+  .tl .v{font-size:14px}
+  .tl.missing .v{color:var(--dim)}
+  .mono{font-family:ui-monospace,Consolas,monospace;font-size:13px;word-break:break-all}
+  pre{margin:0;white-space:pre-wrap;word-break:break-word;font-size:14px;background:#0b1626;border:1px solid var(--line-soft,#17263c);border-radius:10px;padding:12px;color:#dbe9fb}
+  .kv{display:grid;grid-template-columns:110px 1fr;gap:6px 12px;font-size:14px;margin:0}
+  .kv dt{color:var(--dim)}
+  .kv dd{margin:0}
+  .checks{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+  .check{display:flex;gap:10px;align-items:baseline;border:1px solid var(--line);border-radius:10px;padding:9px 12px;background:var(--panel2)}
+  .check .code{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:var(--green)}
+  .check .code.bad{color:var(--red)}
+  .check .cmd{flex:1;font-family:ui-monospace,Consolas,monospace;font-size:13px;word-break:break-all}
+  button{
+    min-height:44px;padding:10px 16px;border-radius:10px;cursor:pointer;
+    border:1px solid var(--line);background:#111f33;color:#d7e6fa;font-size:14px;
+  }
+  button:hover{border-color:#31547a;background:#16283f}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:10px}
+  .hint{color:var(--dim);font-size:13px;margin-top:8px}
+  .empty{border:1px dashed #2a4160;border-radius:var(--radius);padding:20px;background:#0c1727}
+  footer.fixed{
+    position:fixed;left:0;right:0;bottom:0;background:#08111f;border-top:1px solid var(--line);
+    padding:10px 16px;color:var(--muted);font-size:13px;text-align:center;z-index:5;
+  }
+  .err{color:var(--red)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>验卡</h1>
+    <span class="sub">一张卡的证据链：谁领的、交了什么、判据怎么过</span>
+  </header>
+
+  <div id="stateEmpty" class="empty" hidden>
+    <p><b>没给卡号。</b>用法：在本页地址后加 <code>?tid=</code> 卡号。</p>
+    <p>示例：<a href="/proof.html?tid=T-0894">/proof.html?tid=T-0894</a>（一张真实的文档卡）。</p>
+  </div>
+
+  <div id="stateError" class="empty" hidden>
+    <p class="err" id="errText"></p>
+    <div class="row"><button type="button" id="retry">重试</button></div>
+  </div>
+
+  <main id="content" hidden>
+    <section class="panel" id="headPanel">
+      <header style="margin:0">
+        <span class="mono" id="tid"></span>
+        <span class="badge" id="badge" data-state=""><span class="dot"></span><span id="badgeText"></span></span>
+      </header>
+      <h2 id="title" style="margin:10px 0 0"></h2>
+      <div class="row"><span class="hint" id="repoLine"></span></div>
+    </section>
+
+    <section class="panel">
+      <h2>时间线</h2>
+      <ol class="timeline" id="timeline"></ol>
+      <p class="hint">缺哪段就写「该卡无此段记录」：不补零、不估时。</p>
+    </section>
+
+    <section class="panel">
+      <h2>交付摘要</h2>
+      <pre id="summary">（该卡没有 result_summary）</pre>
+    </section>
+
+    <section class="panel">
+      <h2>判据与退出码</h2>
+      <ul class="checks" id="checks"></ul>
+      <p class="hint" id="checksHint" hidden>该卡的接口返回里没有 verify 明细。</p>
+    </section>
+
+    <section class="panel">
+      <h2>这次取到的数据</h2>
+      <dl class="kv">
+        <dt>取回时间</dt><dd class="mono" id="fetchedAt"></dd>
+        <dt>JSON SHA-256</dt><dd class="mono" id="hashShort"></dd>
+        <dt>完整哈希</dt><dd class="mono" id="hashFull"></dd>
+      </dl>
+      <div class="row">
+        <button type="button" id="copyHash">复制完整哈希</button>
+        <button type="button" id="copyJson">复制 JSON</button>
+      </div>
+      <p class="hint" id="hashNote"></p>
+      <p class="hint">规范口径：对象键名升序、数组保序、去掉缩进与多余空白，按 UTF-8 取字节。<b>它只证明这次取到的 JSON 没被改</b>，不证明链上事件本身。</p>
+    </section>
+  </main>
+</div>
+
+<footer class="fixed">本页不缓存、不改数据，每次打开都现取 /api/card/&lt;tid&gt;。</footer>
+
+<script>
+(function(){
+  "use strict";
+
+  function $(id){ return document.getElementById(id); }
+  function esc(s){
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){
+      return {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c];
+    });
+  }
+  function show(el, on){ el.hidden = !on; }
+
+  function tidFromUrl(){
+    var m = /[?&]tid=([^&#]+)/.exec(location.search || "");
+    if (!m) return "";
+    try { return decodeURIComponent(m[1]).trim(); } catch(e){ return m[1].trim(); }
+  }
+
+  function canonical(v){
+    if (v === null || typeof v !== "object") return JSON.stringify(v);
+    if (Array.isArray(v)) return "[" + v.map(canonical).join(",") + "]";
+    var keys = Object.keys(v).sort();
+    return "{" + keys.map(function(k){ return JSON.stringify(k) + ":" + canonical(v[k]); }).join(",") + "}";
+  }
+  function sha256(text){
+    if (!(window.crypto && window.crypto.subtle && window.crypto.subtle.digest)) {
+      return Promise.resolve(null);
+    }
+    var bytes = new TextEncoder().encode(text);
+    return window.crypto.subtle.digest("SHA-256", bytes).then(function(buf){
+      return Array.prototype.map.call(new Uint8Array(buf), function(b){
+        return ("0" + b.toString(16)).slice(-2);
+      }).join("");
+    }).catch(function(){ return null; });
+  }
+
+  var STATE_TEXT = {done:"已完成", running:"进行中", assigned:"已分配", submitted:"已提交", ready:"待领取", blocked:"受阻", shelved:"已搁置", closed:"已关闭"};
+  var STATE_KEY = {done:"done", submitted:"done", running:"running", assigned:"running", ready:"", blocked:"blocked", shelved:"blocked", closed:""};
+
+  function applyState(state){
+    var s = String(state || "").toLowerCase();
+    $("badge").setAttribute("data-state", STATE_KEY[s] || "");
+    $("badgeText").textContent = (STATE_TEXT[s] || s || "状态未知") + "（" + (s || "?") + "）";
+  }
+
+  function tl(label, value, missing){
+    return '<li class="tl' + (missing ? " missing" : "") + '">' +
+      '<span class="k">' + esc(label) + '</span>' +
+      '<span class="v">' + value + '</span></li>';
+  }
+
+  function renderTimeline(c){
+    var rows = [];
+    rows.push(tl("created", c.created ? '<span class="mono">' + esc(c.created) + '</span>' : "该卡无此段记录", !c.created));
+
+    var agent = c.claim_agent || "";
+    if (!agent) {
+      rows.push(tl("claimed", "该卡无此段记录", true));
+    } else if (c.claimed_at) {
+      rows.push(tl("claimed", esc(agent) + ' · <span class="mono">' + esc(c.claimed_at) + '</span>', false));
+    } else {
+      // 接口没给领取时刻，就说没给；不拿 updated_at 冒充。
+      rows.push(tl("claimed", esc(agent) + ' · <span class="hint">接口未给领取时刻</span>', false));
+    }
+
+    var hasSubmit = !!(c.result || c.result_summary || c.commit);
+    rows.push(tl("submitted", hasSubmit
+      ? (c.commit ? 'commit <span class="mono">' + esc(String(c.commit).slice(0, 12)) + '</span>' : "有结果记录（无 commit）")
+      : "该卡无此段记录", !hasSubmit));
+
+    rows.push(tl("finished", c.finished_at ? '<span class="mono">' + esc(c.finished_at) + '</span>' : "该卡无此段记录", !c.finished_at));
+    $("timeline").innerHTML = rows.join("");
+  }
+
+  function verifyList(c){
+    var v = c.verify;
+    // 线上 /api/card 的 verify 有时是单条对象、有时是数组；两种都认，别把有数据说成没数据。
+    if (Array.isArray(v)) return v;
+    if (v && typeof v === "object" && (v.cmd || v.code != null)) return [v];
+    var ev = c.evidence_summary && c.evidence_summary.verify;
+    if (Array.isArray(ev)) return ev;
+    return [];
+  }
+
+  function renderChecks(c){
+    var list = verifyList(c);
+    var box = $("checks");
+    box.innerHTML = "";
+    $("checksHint").hidden = list.length > 0;
+    list.forEach(function(it){
+      if (!it) return;
+      var cmd = typeof it === "string" ? it : (it.cmd || "");
+      var code = (typeof it === "object" && it.code != null) ? Number(it.code) : null;
+      var ok = code === 0;
+      var li = document.createElement("li");
+      li.className = "check";
+      li.innerHTML = '<span class="code' + (ok ? "" : " bad") + '">' + (code === null ? "?" : "exit " + code) + '</span>' +
+                     '<span class="cmd">' + esc(cmd) + '</span>';
+      box.appendChild(li);
+    });
+  }
+
+  function paint(c, raw, fetchedAt){
+    show($("stateEmpty"), false);
+    show($("stateError"), false);
+    show($("content"), true);
+
+    $("tid").textContent = c.id || "";
+    $("title").textContent = c.title || "（无标题）";
+    applyState(c.state);
+    var bits = [];
+    if (c.repo) bits.push("repo " + c.repo);
+    if (c.priority) bits.push("priority " + c.priority);
+    if (c.owner) bits.push("owner " + c.owner);
+    if (c.series) bits.push("series " + c.series);
+    $("repoLine").textContent = bits.join(" · ");
+
+    renderTimeline(c);
+    $("summary").textContent = c.result_summary || "（该卡没有 result_summary）";
+    renderChecks(c);
+
+    $("fetchedAt").textContent = fetchedAt;
+    var text = canonical(raw);
+    sha256(text).then(function(h){
+      if (!h) {
+        $("hashShort").textContent = "未计算";
+        $("hashFull").textContent = "未计算";
+        $("hashNote").textContent = "当前上下文没有 WebCrypto（或不是安全上下文），所以没有计算哈希；不要声称校验过。";
+        return;
+      }
+      $("hashShort").textContent = h.slice(0, 16) + "…";
+      $("hashFull").textContent = h;
+      $("hashNote").textContent = "把上面这段 JSON 原样喂给同一套规范化规则，会得到同一个哈希。";
+    });
+    $("copyJson").onclick = function(){
+      copy(text, $("copyJson"));
+    };
+    $("copyHash").onclick = function(){
+      copy($("hashFull").textContent, $("copyHash"));
+    };
+  }
+
+  function copy(text, btn){
+    var old = btn.textContent;
+    function flash(msg){ btn.textContent = msg; setTimeout(function(){ btn.textContent = old; }, 1600); }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function(){ flash("已复制"); }, function(){ window.prompt("请手动复制：", text); });
+    } else {
+      window.prompt("请手动复制：", text);
+    }
+  }
+
+  function load(tid){
+    show($("stateEmpty"), false);
+    show($("stateError"), false);
+    show($("content"), false);
+    $("errText").textContent = "正在取 /api/card/" + tid + " …";
+    show($("stateError"), true);
+
+    var fetchedAt = new Date().toISOString();
+    fetch("/api/card/" + encodeURIComponent(tid), { cache: "no-store", headers: { "Accept": "application/json" } })
+      .then(function(res){
+        if (res.status === 404) {
+          var e = new Error("卡号不存在");
+          e.httpStatus = 404;
+          throw e;
+        }
+        if (!res.ok) {
+          var e2 = new Error("取不到数据");
+          e2.httpStatus = res.status;
+          throw e2;
+        }
+        return res.json();
+      })
+      .then(function(raw){
+        if (!raw || typeof raw !== "object") throw new Error("返回不是 JSON 对象");
+        var card = raw.card && typeof raw.card === "object" ? raw.card : raw;
+        paint(card, raw, fetchedAt);
+      })
+      .catch(function(err){
+        show($("content"), false);
+        show($("stateEmpty"), false);
+        show($("stateError"), true);
+        if (err && err.httpStatus === 404) {
+          $("errText").textContent = "卡号不存在：" + tid + "（HTTP 404）。检查卡号大小写与连字符。";
+        } else if (err && err.httpStatus) {
+          $("errText").textContent = "取不到数据：/api/card/" + tid + " 返回 HTTP " + err.httpStatus + "。";
+        } else {
+          $("errText").textContent = "取不到数据：网络失败或被拦截（" + (err && err.message ? err.message : "unknown") + "）。可能不是从看板/反代打开的。";
+        }
+      });
+  }
+
+  function boot(){
+    var tid = tidFromUrl();
+    if (!tid) {
+      show($("stateEmpty"), true);
+      return;
+    }
+    $("retry").onclick = function(){ load(tid); };
+    load(tid);
+  }
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else boot();
+})();
+</script>
+</body>
+</html>

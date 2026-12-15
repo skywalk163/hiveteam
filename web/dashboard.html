@@ -849,6 +849,7 @@
     <div class="detail-head">
       <div class="htext">
         <span class="detail-tid" id="detailTid">卡片详情</span>
+        <a class="detail-tid" id="detailProof" href="/proof.html" target="_blank" rel="noopener" style="text-decoration:none" hidden>验卡 ↗</a>
         <h3 id="detailTitle">正在读取…</h3>
       </div>
       <button type="button" class="detail-close" id="detailClose" aria-label="关闭卡片详情">×</button>
@@ -2053,6 +2054,15 @@
       : "";
 
     $("detailTid").textContent = tid || "卡片详情";
+    var proofLink = $("detailProof");
+    if (proofLink) {
+      if (tid) {
+        proofLink.href = "/proof.html?tid=" + encodeURIComponent(tid);
+        proofLink.hidden = false;
+      } else {
+        proofLink.hidden = true;
+      }
+    }
     $("detailTitle").textContent = c.title || "（无标题）";
     var overviewHtml =
       '<div class="detail-badges">' + detailBadges(c) + "</div>" +
