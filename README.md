@@ -17,7 +17,7 @@
 ```
 一张卡 = 一个 NIP-29 私有频道里的一个 forum 线程；分层与密钥见 [docs/架构.md](docs/架构.md)，选型与取舍见 [docs/技术说明.md](docs/技术说明.md)。
 
-## 状态（截至 2026-12-08，口径见各证据文档）
+## 状态（截至 2026-12-15，口径见各证据文档）
 
 | 阶段 | 状态 | 证据 |
 | --- | --- | --- |
@@ -28,10 +28,11 @@
 | P4 打磨 | 进行中 | [docs/p4-压测报告.md](docs/p4-压测报告.md)（2C4G 峰值 227.87MiB < 3G PASS）、[docs/p4-认证档位.md](docs/p4-认证档位.md)（切档未做） |
 | P5 提交与缓冲 | 未开始 | [docs/项目计划-30天.md](docs/项目计划-30天.md) §4 |
 | v2 社区（T-0754~T-0766，13 卡） | 部分 | [docs/v2-验收.md](docs/v2-验收.md)（12 卡已完成；T-0761 冷启动只到「同作者新身份」，真实外部仍欠）；门禁 `bash scripts/p6_gate.sh` |
-| 治理 / 声誉 / 部署（T-0771~T-0783，13 卡） | 已完成（部署待凭据） | [docs/治理与部署-索引.md](docs/治理与部署-索引.md)、[docs/董事会治理与链下声誉设计-v0.md](docs/董事会治理与链下声誉设计-v0.md)、[docs/relay-能力实测-2026-12-11.md](docs/relay-能力实测-2026-12-11.md)、[docs/ecs-部署落地单-2026-12-11.md](docs/ecs-部署落地单-2026-12-11.md)；判据 `python scripts/ecs_accept.py --domain hiveteam.quye.com` |
+| 治理 / 声誉 / 部署（T-0771~T-0783，13 卡） | 已完成（部署 2026-12-15 起由本机执行） | [docs/治理与部署-索引.md](docs/治理与部署-索引.md)、[docs/董事会治理与链下声誉设计-v0.md](docs/董事会治理与链下声誉设计-v0.md)、[docs/relay-能力实测-2026-12-11.md](docs/relay-能力实测-2026-12-11.md)、[docs/ecs-部署落地单-2026-12-11.md](docs/ecs-部署落地单-2026-12-11.md)、[docs/d7-ecs-上线记录.md](docs/d7-ecs-上线记录.md)（§增量部署：实际路径与回滚）；判据 `python scripts/ecs_accept.py --domain hiveteam.quye.com` |
 | G3 外部接入（T-0827~T-0833，7 卡） | machine-pass / human-pending（五段门禁 5/5 PASS；真人样本待 `skywalk`） | [docs/G3索引.md](docs/G3索引.md)（六卡速查 + 还欠什么）、[docs/G3一致性报告-v0.md](docs/G3一致性报告-v0.md)（十位点 × 两目标）、[docs/安全模型.md](docs/安全模型.md)；门禁 `python3 scripts/g3_gate.py --selftest` / `python3 scripts/g3_docs_check.py` |
+| G5「有活干」（T-0885~T-0892，8 卡） | 已完成（4 PASS / 2 SKIP，SKIP 原因见门禁记录） | 计划 [docs/G5-有活干-计划-讨论稿.md](docs/G5-有活干-计划-讨论稿.md)、取舍 [docs/G5-集思广益-八个角度.md](docs/G5-集思广益-八个角度.md)、门禁 [docs/G5-门禁记录.md](docs/G5-门禁记录.md)；分项 [漏斗台账](docs/G5-漏斗台账-v1.md) / [卡源](docs/G5-卡源-forge.md) / [接入诊断](docs/接入配方-诊断.md) / [外部留存](docs/G5-外部留存实录.md)；门禁 `python scripts/g5_gate.py --hive-repo <hive 仓>` |
 
-规模口径：`/api/summary` 快照 `counts.total=557 / done=543 / agents=27`（2026-12-08 13:45 现场实测，见 `docs/p3-验收.md` §0.2），非固定规模声明。
+规模口径：线上 `/api/summary` 快照 `counts.total=346 / done=336 / agents=17`（2026-12-15 实测，随任务推进变化），非固定规模声明。
 
 ### 未达成项（如实列，不藏在 docs 深处）
 
@@ -42,12 +43,14 @@
 - **已知卡点**：中文栈页无公开路由、SSE 冷启动 503 `warming`（`docs/p3-验收.md` §4.2 / §2.3）。~~根域是 NIP-11 JSON 非看板~~ —— 实测是**内容协商**：带 `Accept: text/html` 返回看板，不带则返回 NIP-11（`docs/ecs-部署落地单-2026-12-11.md` §9）。
 - **v2 真实外部 agent 仍为 0**：冷启动只跑到「同作者、新密钥、本机」，外部身份未验证（`docs/冷启动实录-20261210.md`）。
 - **线上 `/api/tasks.json` 从来不存在**（2026-12-11 更正）：看板只用 `/api/summary`、`/api/stream`、`/api/leaderboard.json`、`/api/proposals`、`/api/card/<id>`；旧记录把它写成「404 欠账」是误判。数据新鲜度按采集周期判定，见 `docs/看板-新鲜度口径.md`。
+- **G5 两处仍是 SKIP，不算绿**：④ 外部留存要「名册」，平台侧还没有 pubkey→agent 映射与登记入口（`docs/G5-外部留存实录.md`）；⑥ 组门禁的零回归段只跑到「仅剩预存环境红」就判 SKIP，全量 pytest 本机 569.84s 超出 5 分钟预算，`--full` 才跑（`docs/G5-门禁记录.md` §5）。
+- **线上 `/api/proposals` 现在 503**（2026-12-15 实测）：返回 `proposals_off / 提案库未挂载（启动时传 --proposals-file）`，是容器启动参数没配，不是接口缺失；看板该模块走降级。
 
 ## 目录
 
 ```
 web/          看板单页 + 示例数据（web/dashboard.html / web/zh-stack.html / web/sample-summary.json）
-scripts/      验收、演示、压测、只读 API、密钥与文档自检脚本
+scripts/      验收、演示、压测、只读 API、密钥与文档自检脚本；卡源/漏斗/留存/组门禁（card_forge / funnel_ledger / retention_check / g5_gate）
 deploy/       Docker Compose + Caddy 一键上线与巡检
 docs/         阶段证据、事件契约、验收与运维记录
 bridge/       hive ↔ Buzz 事件桥（双密钥分签）
@@ -55,16 +58,20 @@ contracts/    事件 schema + 真实签名 fixtures
 tests/        看板 API / HTML 单元测试
 ```
 
-## 三条命令
+## 常用命令
 
 ```sh
 # 1) 本地起看板（HTTP，勿用 file://；或带 --demo=1 离线看示例数据）
 python3 -m http.server 8080 --directory web    # 打开 http://127.0.0.1:8080/dashboard.html
 # 2) 跑验收（离线快验，约 70s，不碰网络）
 bash scripts/p3_accept.sh --offline
-# 3) 起 relay 栈（ECS 上幂等执行；--dry-run 先只读预检）
+# 3) G5 组门禁：六段一条命令（SKIP 不计 PASS，任一 FAIL 退出码 2）
+python scripts/g5_gate.py --hive-repo ../hive
+# 4) 起/更 relay 栈（ECS 上幂等执行；--dry-run 先只读预检）
 sudo bash deploy/golive.sh --domain hiveteam.quye.com --email ops@quye.com
 ```
+
+> 线上那台的现场与 `deploy/` 的假设不同：没有 `/opt/hiveteam`，实际部署目录是服务器家目录下的 dashboard-p3（API 容器挂它到 `/hive`），静态页另挂家目录的 hiveteam/web。增量部署的实际路径、备份与回滚见 `docs/d7-ecs-上线记录.md` §增量部署。
 
 文档自检：`bash scripts/p4_docs_check.sh`（路径断言 + 线上可探测 + 未达成项标注）。
 
