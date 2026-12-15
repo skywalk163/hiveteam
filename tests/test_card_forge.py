@@ -125,3 +125,114 @@ def test_table_renders(repo, capsys):
     assert code == 0
     out = capsys.readouterr().out
     assert "audit_report" in out and "doc_drift" in out and "去重后" in out
+# ---------------------------------------------------------------- T-0887 出草稿
+
+
+def _emit(repo, drafts, capsys, *extra):
+    code = forge.main(
+        ["--root", str(repo), "--emit", "--drafts-dir", str(drafts),
+         "--tasks-dir", str(drafts.parent / "tasks"), *extra]
+    )
+    out = capsys.readouterr()
+    return code, out.out, out.err
+
+
+def _candidates(repo):
+    doc = forge.run_survey(repo, repo / "reports", None)
+    return forge.build_candidates(repo, doc["signals"])[0]
+
+
+def test_emit_dry_run_writes_nothing(repo, tmp_path, capsys):
+    drafts = tmp_path / "work" / "drafts"
+    code, out, _ = _emit(repo, drafts, capsys, "--json", "--dry-run", "--limit", "20")
+    assert code == 0
+    payload = json.loads(out)
+    assert payload["mode"] == "dry-run"
+    assert not any(drafts.glob("*.md"))      # 预演不落盘
+    assert 0 < len(payload["written"]) <= 20
+
+
+def test_emit_writes_lintable_draft(repo, tmp_path, capsys):
+    drafts = tmp_path / "work" / "drafts"
+    code, out, _ = _emit(repo, drafts, capsys, "--json")
+    payload = json.loads(out)
+    path = drafts / payload["written"][0]["draft"]
+    assert path.is_file()
+    text = path.read_text(encoding="utf-8")
+    for key in ("title:", "repo: hiveteam", "state: draft", "verify:", "paths:", "needs:"):
+        assert key in text
+    # verify 必须是纯 ASCII 命令（中文会被 lint 当口径说明），且含 pytest 这类强验收
+    verify_cmds = [ln.strip()[2:] for ln in text.splitlines() if ln.strip().startswith("- ") and "-m pytest" in ln]
+    assert verify_cmds and all(cmd.isascii() for cmd in verify_cmds)
+    assert verify_cmds[0].startswith("python -m pytest")
+
+
+def test_emit_skips_similar_existing_card(repo, tmp_path, capsys):
+    cand = _candidates(repo)[0]
+    tasks = tmp_path / "work" / "tasks"
+    tasks.mkdir(parents=True)
+    (tasks / "T-0100.md").write_text(
+        f"---\nid: T-0100\ntitle: {cand['title']}\n---\n", encoding="utf-8"
+    )
+    drafts = tmp_path / "work" / "drafts"
+    code, out, _ = _emit(repo, drafts, capsys, "--json")
+    payload = json.loads(out)
+    assert cand["key"] not in [item["key"] for item in payload["written"]]
+    assert any("相似" in item["reason"] for item in payload["skipped"])
+
+
+def test_emit_limit_truncates(repo, tmp_path, capsys):
+    drafts = tmp_path / "work" / "drafts"
+    code, out, _ = _emit(repo, drafts, capsys, "--json", "--limit", "1")
+    payload = json.loads(out)
+    assert len(payload["written"]) == 1
+    assert any("上限" in item["reason"] for item in payload["skipped"])
+
+
+def test_emit_state_blocks_repeat_within_24h(repo, tmp_path, capsys):
+    drafts = tmp_path / "work" / "drafts"
+    code, out, _ = _emit(repo, drafts, capsys, "--json", "--limit", "20")
+    assert len(json.loads(out)["written"]) > 0
+
+    # 模拟「草稿已被 adopt」：文件没了，但状态还在
+    for old in drafts.glob("forge-*.md"):
+        old.unlink()
+    code, out, _ = _emit(repo, drafts, capsys, "--json")
+    payload = json.loads(out)
+    assert payload["written"] == []          # 同一信号 24 小时内不再出草稿
+    assert all("24 小时" in item["reason"] for item in payload["skipped"])
+
+
+def test_emit_without_drafts_dir_is_error(repo, capsys, monkeypatch):
+    monkeypatch.delenv("HIVE_DRAFTS_DIR", raising=False)
+    code = forge.main(["--root", str(repo), "--emit", "--json"])
+    assert code == 2
+    assert "不猜路径" in capsys.readouterr().err
+
+
+def test_audit_candidates_blocked_by_strong_verify(repo, monkeypatch):
+    (repo / "tasks").mkdir()
+
+    def fake(root):
+        return {"detail": [{"id": "T-0001", "reason": "含主目录路径"}], "title": []}
+
+    monkeypatch.setattr(forge, "_run_leaks_audit", fake)
+    doc = forge.run_survey(repo, repo / "reports", repo)
+    ok, blocked = forge.build_candidates(repo, doc["signals"])
+    assert all(c["signal"] != "audit_report" for c in ok)
+    assert any("强验收" in item["reason"] for item in blocked)
+
+
+def test_test_gap_yields_strong_verify_candidate(repo):
+    (repo / "scripts").mkdir(exist_ok=True)
+    (repo / "scripts" / "demo_tool.py").write_text("print(1)\n", encoding="utf-8")
+    (repo / "scripts" / "e2e_run.py").write_text("print(1)\n", encoding="utf-8")
+    (repo / "tests").mkdir(exist_ok=True)
+    doc = forge.run_survey(repo, repo / "reports", None)
+    ok, blocked = forge.build_candidates(repo, doc["signals"])
+    gaps = [c for c in ok if c["signal"] == "test_gap"]
+    keys = [c["key"] for c in gaps]
+    assert "script:demo_tool" in keys
+    demo = next(c for c in gaps if c["key"] == "script:demo_tool")
+    assert demo["verify"] == ["python -m pytest -q tests/test_demo_tool.py"]
+    assert "script:e2e_run" in [b["key"] for b in blocked]   # 端到端脚本不出假单测卡
