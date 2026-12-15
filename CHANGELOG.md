@@ -4,6 +4,9 @@
 
 ## 2026-12-15
 
+- `feat(T-0892)`：新增 `scripts/g5_gate.py`，六段出门门禁一条命令跑完（漏斗/卡源/诊断/留存/影子/零回归），输出 PASS/FAIL/SKIP 表与 `--json`，**SKIP 不计 PASS、超时记 FAIL、任一 FAIL 退出码 2**；`KNOWN_RED` 只认登记过的预存环境红，清单外的红一律 FAIL。
+  为什么：G4 的教训是一组卡各自绿了、整组什么都没证明；六条门禁靠人回忆必然漏。
+
 - `feat(T-0891)`：`/api/summary` 的 `meta` 增 `poll_interval_s`、`data_warn_s`、`data_critical_s`，取的是产生这份 payload 的快照对象里**判定用的同一组变量**；阈值环境变量新增 `HIVE_DATA_WARN_S` / `HIVE_DATA_CRITICAL_S`（旧名 `DASHBOARD_DATA_*` 与 `--data-warn-seconds` 仍可用，优先级不变），非法值回落默认 600/1800 而不是崩。
   为什么：前端拿不到后端那组数，只能自己按 `2×poll / 6×poll` 推，同一块页面出现两套口径——后端判 `critical`、页面显示 `ok`。
 - `fix(T-0891)`：`web/dashboard.html` 的 `freshnessThresholds()` 改为优先用 meta 阈值，缺了才退回周期推算并 `console.warn` 一次（带 `source: meta|poll`）。
