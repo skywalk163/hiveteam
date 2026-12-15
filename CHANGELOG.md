@@ -4,6 +4,9 @@
 
 ## 2026-12-15
 
+- `feat(T-0907)`：新增 `scripts/agent_reconcile.py` + 15 条用例——收件箱事件按 `seq` 顺序折成卡状态：默认 dry-run 只打计划，`--apply` 才改卡；同一 `event_id` 重放记进 `skip`（`.hive/agent-applied.jsonl`）；状态不许走或不是本人操作的一律进 `conflicts` 且**不改卡**，退出码 3 提示有人得看一眼。
+  为什么：写入口只负责收事件，收下之后卡状态怎么变必须有一个人能看懂、可重放、可拒绝的路径；让机器「尽力而为地改」比不改更糟——`claim` 撞上已 `done` 的卡时，该由人决定这条迟到事件算不算。
+
 - `feat(T-0906)`：写入口上线——`deploy/compose.dashboard.yml` 加 `dashboard-agent-state` 卷与 `~/.hive:/run/secrets:ro` 目录挂载，`deploy/agent_secret_init.sh` 生成 600 密钥，`deploy/incremental.sh` 的 `FILES/targets_for` 纳入 `agent_inbox/agent_token/agent_quota` 三个模块（缺一个 API 就 ImportError）。
   为什么：密钥放 environment 会被 `docker inspect` 明文打出；而 compose 的 `secrets:` 在文件缺失时会让容器**起不来**（runc mount 失败，实测），那就成了「缺密钥=整站挂掉」。改用挂目录后实测：拔掉密钥 → `summary=200 report=503`，容器照常运行。
 - `fix(T-0906)`：`POST /api/agent/report` 先读干净 body 再判鉴权。原先 401 提前 return 会留下未读 body，keep-alive 下被当成下一行请求（线上实测 501 `Unsupported method ('{...}POST')`）；`413` 现在带 `Connection: close`，并补 `test_rejected_body_does_not_poison_keepalive`。

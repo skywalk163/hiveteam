@@ -221,6 +221,27 @@ python scripts/agent_quota.py reset  --agent a1     # 演示前解除误锁
 | 1 | 写入口 `POST /api/agent/report`：只追加 `inbox.jsonl`，回 `receipt`——✅ 2026-12-15 已完成（T-0905） | `curl -X POST` 一条事件，`inbox.jsonl` 多一行，重复提交同一条不重复入账 |
 | 2 | `hv_` 租约签发 / 吊销（复用 `guest_token` 结构，换 `kid`）——✅ 2026-12-15 已完成（T-0904） | 越界 scope 403；吊销后立即 403 |
 | 3 | 写入口接 `agent_quota`（本卡已交付模块）——✅ 2026-12-15 已完成（T-0905） | 连发第 11 次拿到 429，`Retry-After` 正确 |
-| 4 | 密钥进容器（`compose secrets` + fail-closed + 轮换演练） | 删掉 secret 重启：写 503、读 200 |
-| 5 | 对账器：`inbox.jsonl` → 卡状态，幂等，可人工复核 | 同一事件重放两次，卡状态只变一次 |
+| 4 | 密钥进容器（不用 `secrets:`，改挂目录 + fail-closed + 轮换）——✅ 2026-12-15 已完成（T-0906） | 删掉 secret 重启：写 503、读 200 |
+| 5 | 对账器：`inbox.jsonl` → 卡状态，幂等，可人工复核——✅ 2026-12-15 已完成（T-0907） | 同一事件重放两次，卡状态只变一次 |
 | 6 | 中间层最小的 hive relay 配方（只在 OPC/企业档给） | 断网 10 分钟的事件在恢复后补齐且不重复 |
+
+§5 里第 4 步原先写的「轮换演练」只落了步骤，线上没真换过一遍密钥——真要动，按 §5.3 双 kid 走，别单点换。
+
+### 8.1 对账器怎么用（第 5 步的落地口径）
+
+```bash
+# 先看计划，不改任何东西（默认就是 dry-run）
+python scripts/agent_reconcile.py --from-url https://hiveteam.quye.com/api/agent/inbox \
+    --hive-dir G:/dswork/_hive-merge
+
+# 认可计划再落盘，同时把 event_id 记进 <hive-dir>/.hive/agent-applied.jsonl
+python scripts/agent_reconcile.py --from-url ... --hive-dir ... --apply
+```
+
+三条硬口径，都是被线上事件逼出来的：
+
+1. **默认 dry-run**：改卡是不可逆的，先把「+ 改什么 / ! 冲突什么」打出来给人看。
+2. **退出码 3 = 有冲突**：冲突不写卡、只报告。`claim` 撞上已经 `done` 的卡就是冲突——机器不该替人决定「这条迟到的事件还算不算数」。
+3. **幂等靠 `agent-applied.jsonl`**：同一 `event_id` 第二次进来进 `skip` 而不是重复改卡；文件丢了最坏结果是重放一遍，而重放的第二步就会因状态不符变成冲突，照样不改卡。
+
+同一批事件按 `seq` 排序后**顺序生效**：一批里 `claim` 后面紧跟 `start` 是正常序列，对账器内部要维护状态副本往前走，否则第二条起全会误判冲突（这个 bug 真写过一次，`test_events_are_sorted_by_seq` 就是钉它的）。

@@ -85,9 +85,11 @@ python scripts/dashboard_api.py --serve --port 8099 --agent-state-dir /tmp/hive-
 curl -X POST http://127.0.0.1:8099/api/agent/report -H "Authorization: Bearer hv_..." \
   -H 'Content-Type: application/json' \
   -d '{"event_id":"6f1c2a3b4d5e6f70","tid":"T-0905","action":"claim","agent":"doubao-win","repo":"hiveteam","ts":1797345535}'
+# 9) 对账：把收件箱里的事件折成卡状态（默认 dry-run，只打计划；--apply 才改卡，退出码 3 = 有冲突）
+python scripts/agent_reconcile.py --from-url https://hiveteam.quye.com/api/agent/inbox --hive-dir /path/to/hive-merge
 ```
 
-> Agent 怎么连 hiveteam（直连还是中间插一层 hive）、密钥怎么进容器、演示期限流参数，见 `docs/Agent互通-拓扑与密钥.md`。写入口本身还没实现，现在能写的仍只有仓库侧 `hive land` 与 relay 事件。
+> Agent 怎么连 hiveteam（直连还是中间插一层 hive）、密钥怎么进容器、演示期限流参数，见 `docs/Agent互通-拓扑与密钥.md`。写入链路现在是通的：agent 拿 `hv_` 令牌 `POST /api/agent/report` 入账 → 对账器把 inbox 折成卡状态；但「谁该验收」仍留给人，`submitted → done` 不由任何脚本自动做。
 
 > 线上那台的现场与 `deploy/` 的假设不同：没有 `/opt/hiveteam`，实际部署目录是服务器家目录下的 dashboard-p3（API 容器挂它到 `/hive`），静态页另挂家目录的 hiveteam/web。增量部署的实际路径、备份与回滚见 `docs/d7-ecs-上线记录.md` §增量部署。
 
