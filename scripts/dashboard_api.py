@@ -81,6 +81,24 @@ TID_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,63}$")
 DEFAULT_PORT = 8099
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_TTL = 60.0
+
+
+def _env_seconds(*names, default: float) -> float:
+    """按顺序取第一个能解析成秒的环境变量；全没有就用默认值。
+
+    T-0891：同一件事两个前缀都认——`DASHBOARD_DATA_*` 是线上在用的旧名，
+    `HIVE_DATA_*` 是本次统一口径的新名。解析不出来宁可回落默认值，也不让
+    一个手滑的 `HIVE_DATA_WARN_S=abc` 把整个看板打成 500。
+    """
+    for name in names:
+        raw = os.environ.get(name)
+        if raw is None or str(raw).strip() == "":
+            continue
+        try:
+            return float(str(raw).strip())
+        except ValueError:
+            continue
+    return float(default)
 DEFAULT_REFRESH = 90.0
 DEFAULT_STREAM_INTERVAL = 3.0
 DEFAULT_MAX_EVENTS = 60
@@ -1034,6 +1052,12 @@ class Snapshot:
         meta["data_age_s"] = fresh["data_age_s"]
         meta["data_level"] = fresh["data_level"]
         meta["data_stale"] = fresh["data_stale"]
+        # T-0891：把后端**实际用来判定**的阈值原样交给前端，别让前端自己推周期。
+        # poll_interval_s 是快照 TTL（后端取数节拍），warn/critical 是判定阈值——
+        # 三者都取自本快照的同一份变量，和上面 _freshness 用的是同一组数。
+        meta["poll_interval_s"] = float(self.ttl or 0.0)
+        meta["data_warn_s"] = float(self.data_warn_s)
+        meta["data_critical_s"] = float(self.data_critical_s)
         out = dict(self.summary)
         out["meta"] = meta
         return out
@@ -2036,10 +2060,12 @@ def build_parser(argv=None):
     parser.add_argument("--refresh", type=float, default=DEFAULT_REFRESH,
                         help=f"后台刷新间隔秒数（默认 {DEFAULT_REFRESH:.0f}）")
     parser.add_argument("--data-warn-seconds", type=float,
-                        default=float(os.environ.get("DASHBOARD_DATA_WARN_S", DEFAULT_DATA_WARN_S)),
+                        default=_env_seconds("DASHBOARD_DATA_WARN_S", "HIVE_DATA_WARN_S",
+                                             default=DEFAULT_DATA_WARN_S),
                         help=f"数据年龄超过该秒数显黄（默认 {DEFAULT_DATA_WARN_S:.0f}）")
     parser.add_argument("--data-critical-seconds", type=float,
-                        default=float(os.environ.get("DASHBOARD_DATA_CRITICAL_S", DEFAULT_DATA_CRITICAL_S)),
+                        default=_env_seconds("DASHBOARD_DATA_CRITICAL_S", "HIVE_DATA_CRITICAL_S",
+                                             default=DEFAULT_DATA_CRITICAL_S),
                         help=f"数据年龄超过该秒数显红（默认 {DEFAULT_DATA_CRITICAL_S:.0f}）")
     parser.add_argument("--stream-interval", type=float, default=DEFAULT_STREAM_INTERVAL,
                         help=f"SSE 心跳间隔秒数（默认 {DEFAULT_STREAM_INTERVAL:.0f}）")

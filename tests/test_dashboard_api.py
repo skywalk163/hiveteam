@@ -817,3 +817,54 @@ def test_leaky_card_is_skipped_not_fatal():
     assert out["meta"]["projection_skipped"][0]["id"] == "T-0901"
     assert all(e["tid"] != "T-0901" for e in out["events"])
     assert all("workbuddy" not in json.dumps(c, ensure_ascii=False) for c in out["cards"])
+
+# ------------------------------------------------ T-0891 阈值入 meta（同源）
+def _snap(*, ttl=60.0, warn=600.0, crit=1800.0, age_s=0.0):
+    now = datetime.now(timezone.utc)
+    generated = (now - timedelta(seconds=age_s)).isoformat()
+    summary = api.aggregate([], generated_at=generated)
+    return api.Snapshot(summary, {}, time.time(), 1.0, 1, ttl=ttl,
+                        data_generated_at=generated,
+                        data_warn_s=warn, data_critical_s=crit)
+
+
+def test_meta_carries_thresholds_and_poll_interval():
+    meta = _snap(ttl=7200.0, warn=600.0, crit=1800.0).payload()["meta"]
+    assert meta["poll_interval_s"] == 7200.0
+    assert meta["data_warn_s"] == 600.0
+    assert meta["data_critical_s"] == 1800.0
+
+
+def test_meta_thresholds_match_same_request_decision():
+    """同一次 payload 里：meta 给的阈值必须就是这次判 level 用的那组。"""
+    for age_s, want in ((0, "ok"), (700, "warn"), (2000, "critical")):
+        meta = _snap(age_s=age_s, warn=600.0, crit=1800.0).payload()["meta"]
+        assert meta["data_level"] == want
+        assert meta["data_warn_s"] == 600.0 and meta["data_critical_s"] == 1800.0
+
+
+def test_meta_thresholds_follow_custom_values():
+    meta = _snap(age_s=100.0, warn=50.0, crit=5000.0).payload()["meta"]
+    assert meta["data_warn_s"] == 50.0 and meta["data_level"] == "warn"
+
+
+def test_env_thresholds_read_hive_and_dashboard_names(monkeypatch):
+    monkeypatch.delenv("DASHBOARD_DATA_WARN_S", raising=False)
+    monkeypatch.setenv("HIVE_DATA_WARN_S", "120")
+    assert api._env_seconds("DASHBOARD_DATA_WARN_S", "HIVE_DATA_WARN_S",
+                            default=600.0) == 120.0
+    monkeypatch.setenv("DASHBOARD_DATA_WARN_S", "90")
+    assert api._env_seconds("DASHBOARD_DATA_WARN_S", "HIVE_DATA_WARN_S",
+                            default=600.0) == 90.0
+    monkeypatch.setenv("HIVE_DATA_WARN_S", "abc")
+    monkeypatch.setenv("DASHBOARD_DATA_WARN_S", "  ")
+    assert api._env_seconds("DASHBOARD_DATA_WARN_S", "HIVE_DATA_WARN_S",
+                            default=600.0) == 600.0
+
+
+def test_cli_threshold_flags_still_win(monkeypatch):
+    monkeypatch.setenv("HIVE_DATA_WARN_S", "999")
+    args = api.build_parser([]).parse_args(["--data-warn-seconds", "42"])
+    assert args.data_warn_seconds == 42.0
+    args = api.build_parser([]).parse_args([])
+    assert args.data_warn_seconds == 999.0

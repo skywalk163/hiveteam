@@ -402,7 +402,8 @@ def test_data_freshness_follows_poll_interval(script: str):
         _js_function(script, n)
         for n in ("parseTime", "pollIntervalS", "freshnessThresholds", "dataFreshness")
     )
-    consts = "".join(re.findall(r"var\s+(?:DEFAULT_POLL_S|MIN_POLL_S)\s*=\s*[^;]+;", script))
+    consts = "".join(re.findall(
+        r"var\s+(?:DEFAULT_POLL_S|MIN_POLL_S|freshnessWarned)\s*=\s*[^;]+;", script))
     assert "DEFAULT_POLL_S" in consts and "MIN_POLL_S" in consts, "缺周期常量定义"
     cases = [
         ({"data_age_s": 7569, "poll_interval_s": 7200}, "ok"),        # 2.1h，一个周期内
@@ -421,6 +422,39 @@ def test_data_freshness_follows_poll_interval(script: str):
     )
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "fresh.js"
+        path.write_text(harness, encoding="utf-8")
+        proc = subprocess.run(["node", str(path)], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    got = [row["level"] for row in json.loads(proc.stdout)]
+    assert got == [c[1] for c in cases], f"等级序列不符：{got}"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="本机没有 node，跳过 JS 行为检查")
+def test_freshness_prefers_backend_thresholds(script: str):
+    """T-0891：meta 给了 data_warn_s/data_critical_s 就照它判，别再自己推。"""
+    fns = "\n".join(
+        _js_function(script, n)
+        for n in ("parseTime", "pollIntervalS", "freshnessThresholds", "dataFreshness")
+    )
+    consts = "".join(re.findall(
+        r"var\s+(?:DEFAULT_POLL_S|MIN_POLL_S|freshnessWarned)\s*=\s*[^;]+;", script))
+    cases = [
+        # 后端说 warn=100、critical=400：150 秒就该是 warn（按 poll 推会判 ok）
+        ({"data_age_s": 150, "poll_interval_s": 7200,
+          "data_warn_s": 100, "data_critical_s": 400}, "warn"),
+        ({"data_age_s": 500, "poll_interval_s": 7200,
+          "data_warn_s": 100, "data_critical_s": 400}, "critical"),
+        # 后端阈值非法（critical ≤ warn）→ 退回 2×poll / 6×poll
+        ({"data_age_s": 100, "poll_interval_s": 3600,
+          "data_warn_s": 400, "data_critical_s": 100}, "ok"),
+    ]
+    harness = (
+        consts + "\n" + fns
+        + "\nvar cases = " + json.dumps([c[0] for c in cases]) + ";\n"
+        + "console.log(JSON.stringify(cases.map(function (m) { return dataFreshness(m); })));\n"
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "fresh_meta.js"
         path.write_text(harness, encoding="utf-8")
         proc = subprocess.run(["node", str(path)], capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stderr

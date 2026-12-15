@@ -1091,6 +1091,7 @@
   //   阈值来自 --data-warn-seconds/--data-critical-seconds，与采集周期无关。
   var DEFAULT_POLL_S = 7200;
   var MIN_POLL_S = 60;
+  var freshnessWarned = false;
 
   function pollIntervalS(meta) {
     meta = meta || {};
@@ -1100,8 +1101,22 @@
   }
 
   function freshnessThresholds(meta) {
+    // T-0891：优先用后端给的阈值（meta.data_warn_s / data_critical_s），
+    //   那是后端**实际判定**用的同一份变量；缺了才按 poll 推，且必须喊一声——
+    //   静默回落正是「同一块页面两套口径」的来源。
+    meta = meta || {};
     var poll = pollIntervalS(meta);
-    return { poll_s: poll, warn_s: 2 * poll, critical_s: 6 * poll };
+    var warn = Number(meta.data_warn_s);
+    var crit = Number(meta.data_critical_s);
+    if (isFinite(warn) && warn > 0 && isFinite(crit) && crit > warn) {
+      return { poll_s: poll, warn_s: warn, critical_s: crit, source: "meta" };
+    }
+    if (!freshnessWarned) {
+      freshnessWarned = true;
+      console.warn("[dashboard] meta 缺 data_warn_s/data_critical_s，按 poll_interval_s 推算阈值；" +
+                   "后端升级到 T-0891 后这条会消失");
+    }
+    return { poll_s: poll, warn_s: 2 * poll, critical_s: 6 * poll, source: "poll" };
   }
 
   function dataFreshness(meta) {

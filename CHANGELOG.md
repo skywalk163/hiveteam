@@ -4,6 +4,11 @@
 
 ## 2026-12-15
 
+- `feat(T-0891)`：`/api/summary` 的 `meta` 增 `poll_interval_s`、`data_warn_s`、`data_critical_s`，取的是产生这份 payload 的快照对象里**判定用的同一组变量**；阈值环境变量新增 `HIVE_DATA_WARN_S` / `HIVE_DATA_CRITICAL_S`（旧名 `DASHBOARD_DATA_*` 与 `--data-warn-seconds` 仍可用，优先级不变），非法值回落默认 600/1800 而不是崩。
+  为什么：前端拿不到后端那组数，只能自己按 `2×poll / 6×poll` 推，同一块页面出现两套口径——后端判 `critical`、页面显示 `ok`。
+- `fix(T-0891)`：`web/dashboard.html` 的 `freshnessThresholds()` 改为优先用 meta 阈值，缺了才退回周期推算并 `console.warn` 一次（带 `source: meta|poll`）。
+  为什么：静默回落正是「两套口径」的来源；缺字段要能用、也要说出来。
+
 - `feat(T-0888)`：`hive join --doctor` 七项自检（DNS/TLS、NIP-11、relay 读写、身份与 token 范围、房间读卡、claim 预检、verify 依赖），每项给结论 + 人话 + 下一步命令，`--json` 输出字段稳定（`checks[{name,status,detail,next,code}]` + `verdict`），`--offline` 用夹具不出网。
   为什么：外部陌生 pubkey 至今没交过卡，失败时只能整段贴日志；现在能自己定位到第几步。
 - `feat(T-0888)`：doctor 内置 NIP-42 AUTH——线上 relay 先发 `AUTH` 才给数据，旧文档漏了这一步，新人会误判成网络问题。
