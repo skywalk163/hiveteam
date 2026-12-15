@@ -616,6 +616,7 @@
       <div class="pill" id="nowPill" title="本地时间">
         <span class="dot" style="background:var(--blue);box-shadow:none"></span><span id="nowText">--:--:--</span>
       </div>
+      <a class="ghost-btn" id="boardEntry" href="#leaderboard" style="text-decoration:none" title="跳到战绩榜：只算过护栏的真实合入">榜单 ↓</a>
       <button type="button" class="ghost-btn" id="guideOpen" aria-haspopup="dialog" title="三句话说明这块屏幕">这是啥</button>
     </div>
   </header>
@@ -771,7 +772,7 @@
     </div>
 
     <!-- 战绩榜（T-0753） -->
-    <section class="panel" aria-label="战绩榜">
+    <section class="panel" id="leaderboard" aria-label="战绩榜">
       <div class="panel-head">
         <h2>战绩榜</h2>
         <span class="hint">非货币声誉分：只由过护栏的真实合入累积，按分数与通过率排</span>
