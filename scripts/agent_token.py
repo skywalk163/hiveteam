@@ -49,6 +49,21 @@ DEFAULT_DAYS = 7
 SECRET_ENV = "HIVE_AGENT_SECRET"
 SECRET_PATH = Path.home() / ".hive" / "agent_secret"
 REVOKED_PATH = Path.home() / ".hive" / "agent_revoked.jsonl"
+# T-0910：容器里 HOME=/root，~/.hive 不在那儿；宿主机 ~/.hive 是只读挂到 /run/secrets 的。
+# 吊销表要读挂载目录里那份；compose 里用这个环境变量显式指过去。
+REVOKED_ENV = "HIVE_AGENT_REVOKED_FILE"
+REVOKED_CONTAINER_PATH = Path("/run/secrets/agent_revoked.jsonl")
+
+
+def resolve_revoked_path(env: dict | None = None) -> Path:
+    """吊销表在哪儿（T-0910）：HIVE_AGENT_REVOKED_FILE → /run/secrets/agent_revoked.jsonl（存在才用）→ ~/.hive/agent_revoked.jsonl。"""
+    env = os.environ if env is None else env
+    raw = (env.get(REVOKED_ENV) or "").strip()
+    if raw:
+        return Path(raw)
+    if REVOKED_CONTAINER_PATH.exists():
+        return REVOKED_CONTAINER_PATH
+    return REVOKED_PATH
 AGENT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 TID_RE = re.compile(r"^T-\d{3,5}$")
 
@@ -223,8 +238,11 @@ def mint(agent: str, repos, tids=None, days: int = DEFAULT_DAYS, *,
 
 
 def load_revoked(path: Path | None = None) -> tuple[set[str], int]:
-    """读吊销表；返回 (jti 集合, 坏行数)。坏行跳过但计数，不装作没发生。"""
-    file_path = Path(path or REVOKED_PATH)
+    """读吊销表；返回 (jti 集合, 坏行数)。坏行跳过但计数，不装作没发生。
+
+    不传 path 时走 resolve_revoked_path()（T-0910：容器里读 /run/secrets 下挂进来那份）。
+    """
+    file_path = Path(path) if path else resolve_revoked_path()
     revoked: set[str] = set()
     bad = 0
     if not file_path.exists():
@@ -329,7 +347,7 @@ def revoke(jti: str, reason: str = "", *, path: Path | None = None,
     jti = str(jti or "").strip()
     if not re.match(r"^[0-9a-f]{8,64}$", jti):
         raise AgentTokenError(f"jti 不合法：{jti!r}（应是小写十六进制，8~64 位）")
-    target = Path(path or REVOKED_PATH)
+    target = Path(path) if path else resolve_revoked_path()
     target.parent.mkdir(parents=True, exist_ok=True)
     row = {"jti": jti, "reason": reason, "revoked_at": int(now if now is not None else time.time())}
     with target.open("a", encoding="utf-8") as fh:
@@ -388,7 +406,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.cmd == "list":
             revoked, bad = load_revoked()
-            print(f"吊销表 {REVOKED_PATH}：{len(revoked)} 条" + (f"，{bad} 行坏了被跳过" if bad else ""))
+            print(f"吊销表 {resolve_revoked_path()}：{len(revoked)} 条" + (f"，{bad} 行坏了被跳过" if bad else ""))
             for jti in sorted(revoked):
                 print(f"  {jti}")
             return 0

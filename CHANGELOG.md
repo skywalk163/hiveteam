@@ -4,6 +4,9 @@
 
 ## 2026-12-16
 
+- `feat(T-0910)`：吊销表接线到容器挂载——`agent_token.resolve_revoked_path()` 按 `HIVE_AGENT_REVOKED_FILE` → `/run/secrets/agent_revoked.jsonl`（存在才用）→ `~/.hive/agent_revoked.jsonl` 解析；`load_revoked` / `verify` 默认吊销表与 `revoke` 默认写入都走它，CLI `list` 显示真实路径；`deploy/compose.dashboard.yml` 给 `dashboard-api` 显式加 `HIVE_AGENT_REVOKED_FILE: /run/secrets/agent_revoked.jsonl`。
+  为什么：容器里 `HOME=/root`，`~/.hive/agent_revoked.jsonl` 指向不存在的 `/root/.hive/...`，宿主机 `revoke` 写的行容器读不到，线上按 jti 吊销一直不生效；宿主机 `~/.hive` 本就只读挂在 `/run/secrets`，指过去即可（每次验签现读，不用重启容器）。
+
 - `feat(T-0909)`：`agent_token.py` 引入密钥表（kid→key）并改为**按 kid 选钥验签**——密钥文件单行裸串仍视作 `hv1`（向后兼容，线上旧文件不改照用），多行 `hv1=<hex>` / `hv2=<hex>` 可两把并存；`verify()` 先解码载荷取 kid 再取对应钥匙，缺该 kid 直接拒（「没有 kid=… 的钥匙」），错钥签的被判签名不匹配；`mint --kid hv2` 只从表里取 hv2，表里没有就报错不错签。`dashboard_api.load_agent_secret()` 随之返回 kid→key 表（格式坏按无密钥处理，fail-closed 不变）。
   为什么：之前 `kid` 只是白名单标签、`verify` 只用一把密钥——换钥只能一刀切，旧令牌全灭；有密钥表才能做「旧钥 hv1 / 新钥 hv2 并存 → 新令牌签 hv2 → 旧令牌自然过期」的轮换演练。
 

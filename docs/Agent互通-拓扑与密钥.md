@@ -196,9 +196,19 @@ to rootfs at "/run/secrets/hive_agent_secret": no such file or directory
 演练一次要能回答：换密钥期间旧令牌还能不能用（能）、新令牌多久生效（重启后立刻）、
 密钥文件丢了怎么办（所有 `hv_` 令牌作废，重新签发；`hk_` 不受影响，因为它是另一套密钥）。
 
-> ⚠️ 吊销路径**还没接线**（T-0910 正在补）：`REVOKED_PATH = Path.home()/".hive"/"agent_revoked.jsonl"`，容器里 `HOME=/root`
-> → 读的是 `/root/.hive/agent_revoked.jsonl`（不存在），宿主的 `~/.hive` 挂在只读的 `/run/secrets`。
-> 宿主机 `agent_token.py revoke <jti>` 写的行，容器里目前看不到，**线上按 jti 吊销还不生效**（只有过期与换钥生效）。
+**按 jti 吊销（T-0910 已接线）**：吊销表的位置由 `resolve_revoked_path()` 定，顺序是
+`HIVE_AGENT_REVOKED_FILE` 环境变量 → `/run/secrets/agent_revoked.jsonl`（存在才用）→ `~/.hive/agent_revoked.jsonl`。
+compose 里给 `dashboard-api` 显式设了 `HIVE_AGENT_REVOKED_FILE=/run/secrets/agent_revoked.jsonl`，
+而宿主机 `~/.hive` 正挂着容器的 `/run/secrets`（只读）。所以：
+
+```bash
+# 在宿主机上（不要在容器里，容器里是只读挂载）
+python scripts/agent_token.py revoke <jti> --reason "泄露"
+# 不用重启容器；下一次带这枚令牌的请求立刻 401 token_invalid「令牌已吊销（jti=…）」
+```
+
+`verify()` 每次验签都现读吊销表（逐行追加的文本，坏行跳过并计数）；吊销只针对该 `jti`，别的令牌不受影响。
+容器里 `HOME=/root`，默认路径 `~/.hive/agent_revoked.jsonl` 在容器里不存在——这正是之前线上吊销不生效的原因，靠 env 指到挂载目录解决。
 
 ## 6. 演示期限流
 
@@ -248,7 +258,7 @@ python scripts/agent_quota.py reset  --agent a1     # 演示前解除误锁
 | 5 | 对账器：`inbox.jsonl` → 卡状态，幂等，可人工复核——✅ 2026-12-15 已完成（T-0907） | 同一事件重放两次，卡状态只变一次 |
 | 6 | 中间层最小的 hive relay 配方（只在 OPC/企业档给）——✅ 2026-12-15 已完成（T-0908，见 `docs/Agent互通-中间层配方.md` + `examples/agent-outbox/`） | 断网 10 分钟的事件在恢复后补齐且不重复 |
 
-§5 里第 4 步原先写的「轮换演练」只落了步骤，线上没真换过一遍密钥——真要动，按 §5.3 双 kid 走，别单点换。
+§5 里第 4 步原先写的「轮换演练」只落了步骤与前置（T-0909 按 kid 分钥、T-0910 吊销表接线），**线上还没真换过一遍密钥**——真要动，按 §5.3 走。
 
 ### 8.1 对账器怎么用（第 5 步的落地口径）
 

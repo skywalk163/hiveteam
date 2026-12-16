@@ -312,3 +312,42 @@ def test_load_agent_secret_returns_keyring(tmp_path):
     bad = tmp_path / "bad"
     bad.write_text(f"hv9={K1.decode()}\n", encoding="utf-8")
     assert api.load_agent_secret(env={"HIVE_AGENT_SECRET_FILE": str(bad)}) is None
+
+
+# -- T-0910：吊销表走 env 指的路径，吊销后下一次请求立刻 401 -------------------
+
+class _PermitQuota:
+    """放行所有写入的假配额：本用例只验吊销，不想被 2 分钟间隔挡住。"""
+
+    def take(self, agent):
+        class _D:
+            ok = True
+        return _D()
+
+
+def test_revoked_jti_takes_effect_via_env_path(tmp_path, monkeypatch):
+    revoked = tmp_path / "agent_revoked.jsonl"
+    monkeypatch.setenv("HIVE_AGENT_REVOKED_FILE", str(revoked))
+    srv = api.make_server(
+        api.Dashboard(api.StaticStatus([]), ttl=60.0, cache_file=None),
+        host="127.0.0.1", port=0,
+        agent_state_dir=str(tmp_path / "state"), agent_secret=SECRET,
+        agent_quota=_PermitQuota(),
+    )
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    try:
+        token = _token()
+        assert post(srv, _event(), token)[0] == 202
+        jti = at.verify(token, secret=SECRET)["jti"]
+        at.revoke(jti, "演练", path=revoked)              # 相当于宿主机上执行 revoke
+        status, _h, body = post(srv, _event(event_id="eeeeeeeeeeeeeeee"), token)
+        assert status == 401 and body["error"] == "token_invalid"
+        assert "吊销" in body["detail"]
+        # 没被吊销的另一枚令牌照常能写（吊销只针对 jti，不误伤）
+        other = _token()
+        assert post(srv, _event(event_id="ffffffffffffffff"), other)[0] == 202
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=3)

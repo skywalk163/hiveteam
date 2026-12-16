@@ -212,3 +212,28 @@ def test_load_keyring_from_file_and_env(monkeypatch, tmp_path):
     assert at.load_keyring() == {"hv1": KEY1}
     with pytest.raises(at.AgentTokenError, match="没有 kid=hv2"):
         at.mint("doubao-win", ["hiveteam"], now=T0, kid="hv2")
+
+
+# -- T-0910：吊销表接挂载（容器里读 /run/secrets 那份） -----------------------
+
+def test_resolve_revoked_path_order(monkeypatch, tmp_path):
+    monkeypatch.setenv(at.REVOKED_ENV, str(tmp_path / "r.jsonl"))
+    assert at.resolve_revoked_path() == tmp_path / "r.jsonl"
+    monkeypatch.delenv(at.REVOKED_ENV, raising=False)
+    monkeypatch.setattr(at, "REVOKED_CONTAINER_PATH", tmp_path / "nope.jsonl")
+    monkeypatch.setattr(at, "REVOKED_PATH", tmp_path / "home.jsonl")
+    assert at.resolve_revoked_path() == tmp_path / "home.jsonl"
+    container = tmp_path / "container.jsonl"
+    container.write_text("", encoding="utf-8")
+    monkeypatch.setattr(at, "REVOKED_CONTAINER_PATH", container)
+    assert at.resolve_revoked_path() == container
+
+
+def test_verify_reads_revoked_from_env_path(monkeypatch, tmp_path):
+    """不传 revoked/path：默认走 env 指过去的吊销表；revoke 默认也写那儿。"""
+    monkeypatch.setenv(at.REVOKED_ENV, str(tmp_path / "agent_revoked.jsonl"))
+    token = _mint()
+    payload = at.verify(token, secret=SECRET, now=T0)          # 还没吊销：能过
+    at.revoke(payload["jti"], "演练", now=T0)
+    with pytest.raises(at.AgentTokenError, match="吊销"):
+        at.verify(token, secret=SECRET, now=T0)

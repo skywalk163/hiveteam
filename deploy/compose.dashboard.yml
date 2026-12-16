@@ -38,6 +38,8 @@ services:
       PYTHONIOENCODING: utf-8
       # T-0906：agent 写入口（收事件，不执行）；目录可写见下面 volumes。
       HIVE_AGENT_STATE_DIR: /var/lib/hive-agent
+      # T-0910：吊销表读挂进 /run/secrets 的那份（容器 HOME=/root，默认路径找不到宿主的 ~/.hive）。
+      HIVE_AGENT_REVOKED_FILE: /run/secrets/agent_revoked.jsonl
     volumes:
       # 仓库根只读挂进 /hive：脚本、tests、web 都在里面；不落任何写操作。
       - ${DASHBOARD_REPO_ROOT:-..}:/hive:ro
