@@ -2,6 +2,11 @@
 
 只记「行为变了」的改动；纯文档整理不进来。格式：`类型(卡号): 一句话`，后面跟一句「为什么」。
 
+## 2026-12-16
+
+- `feat(inbox-redact)`：`GET /api/agent/inbox` 不再对公网广播全文——不带令牌返回**脱敏视图**（`redacted:true`：留 `seq/tid/action/repo`，`agent` 只留前 3 字、时间只到 UTC 日、`note`/`evidence` 只给 `has_note/has_evidence` 布尔值、不返回 `event_id`）；带合法 `hv_` 令牌才返回原文，且按令牌 `repos/tids` scope 过滤；无效/过期令牌 401 `token_invalid`，带令牌但缺密钥 503 `secret_missing`（不带令牌仍可读脱敏视图）。对账器新增 `--token`（或 `$HIVE_TOKEN`），收到脱敏视图直接报错拒绝，不拿半截数据猜卡状态。
+  为什么：公网接口原先等于把「谁在什么时候动了哪张卡、备注和证据写了什么」全量广播；对手是参赛展示，没理由把 agent 名和自由文本也公开。
+
 ## 2026-12-15
 
 - `feat(T-0908)`：新增 `examples/agent-outbox/outbox.py`（标准库实现：先落盘再上报、5s/30s/120s 退避最多 5 次、`event_id` 本地去重、4xx 不重试、坏状态档备份后继续）+ `docs/Agent互通-中间层配方.md`（单机直连 / OPC / 小企业三档与「什么时候该升级到自建服务」）。

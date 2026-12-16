@@ -161,3 +161,48 @@ def test_missing_input_is_an_error():
         ar.run(inbox_path="", from_url="", hive_dir=".")
     with pytest.raises(ar.ReconcileError, match="hive.py"):
         ar.load_hive_module(Path("does-not-exist"))
+
+
+# -- 脱敏：公开面折不了卡，带令牌才给原文 ------------------------------------
+
+class _Resp:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def read(self):
+        return json.dumps(self.payload).encode("utf-8")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_from_url_refuses_redacted_view_without_token(monkeypatch):
+    seen = {}
+
+    def fake(req, timeout=20.0):
+        seen["auth"] = req.get_header("Authorization")
+        return _Resp({"ok": True, "redacted": True, "count": 1,
+                      "events": [{"seq": 1, "tid": "T-0907", "action": "claim",
+                                  "repo": "hiveteam", "agent": "dou***", "date": "2026-12-15",
+                                  "has_note": False, "has_evidence": False}]})
+
+    monkeypatch.setattr(ar.urllib.request, "urlopen", fake)
+    with pytest.raises(ar.ReconcileError, match="脱敏"):
+        ar.load_from_url("http://x/api/agent/inbox")
+    assert seen["auth"] is None
+
+
+def test_from_url_sends_token_and_returns_full_events(monkeypatch):
+    seen = {}
+
+    def fake(req, timeout=20.0):
+        seen["auth"] = req.get_header("Authorization")
+        return _Resp({"ok": True, "redacted": False, "count": 1, "events": [ev(1)]})
+
+    monkeypatch.setattr(ar.urllib.request, "urlopen", fake)
+    rows = ar.load_from_url("http://x/api/agent/inbox", token="hv_abc")
+    assert seen["auth"] == "Bearer hv_abc"
+    assert rows[0]["event_id"] == f"{1:016x}"

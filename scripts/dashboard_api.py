@@ -1851,7 +1851,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_error_json(503, "agent_write_off",
                                   "写入口未启用（也就没有收件箱可读）")
             return
-        inbox, _token = self._agent_modules()
+        inbox, token_mod = self._agent_modules()
         params = parse_qs(query or "")
         try:
             since = int((params.get("since") or ["0"])[0] or 0)
@@ -1860,7 +1860,28 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_error_json(400, "bad_query", "since/limit 必须是整数")
             return
         rows = inbox.read_since(state_dir, since, limit)
-        self._send_json({"ok": True, "since": since, "count": len(rows), "events": rows})
+        raw = self._agent_bearer()
+        if not raw:
+            # 公开面：脱敏视图。不带令牌读不到原文，见 agent_inbox.redact()
+            events = [inbox.redact(r) for r in rows]
+            self._send_json({"ok": True, "since": since, "count": len(events),
+                             "redacted": True, "events": events})
+            return
+        secret = getattr(self.server, "agent_secret", None)
+        if not secret:
+            self._send_error_json(503, "secret_missing",
+                                  "没有验签密钥，不能验令牌；不带令牌只能读脱敏视图")
+            return
+        try:
+            payload = token_mod.verify(raw, secret=secret)
+        except token_mod.AgentTokenError as exc:
+            self._send_error_json(401, "token_invalid", str(exc))
+            return
+        # 带令牌才是原文，而且只给它 scope 里的那些事件
+        scoped = [r for r in rows
+                  if token_mod.allows(payload, str(r.get("repo") or ""), str(r.get("tid") or ""))]
+        self._send_json({"ok": True, "since": since, "count": len(scoped),
+                         "redacted": False, "events": scoped})
 
     def do_POST(self):  # noqa: N802 - stdlib 约定
         parsed = urlparse(self.path)

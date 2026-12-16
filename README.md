@@ -86,14 +86,15 @@ curl -X POST http://127.0.0.1:8099/api/agent/report -H "Authorization: Bearer hv
   -H 'Content-Type: application/json' \
   -d '{"event_id":"6f1c2a3b4d5e6f70","tid":"T-0905","action":"claim","agent":"doubao-win","repo":"hiveteam","ts":1797345535}'
 # 9) 对账：把收件箱里的事件折成卡状态（默认 dry-run，只打计划；--apply 才改卡，退出码 3 = 有冲突）
-python scripts/agent_reconcile.py --from-url https://hiveteam.quye.com/api/agent/inbox --hive-dir /path/to/hive-merge
+#    不带 --token 拉到的是脱敏视图（agent 打码、无 note/evidence/event_id），对账器会拒绝对账
+python scripts/agent_reconcile.py --from-url https://hiveteam.quye.com/api/agent/inbox --token hv_... --hive-dir /path/to/hive-merge
 # 10) 接入侧发件箱（OPC 档：断网先落盘、退避重试、同一条只报一次；--self-test 自测）
 python examples/agent-outbox/outbox.py --self-test
 python examples/agent-outbox/outbox.py --endpoint https://hiveteam.quye.com --token hv_... \
   --outbox /var/lib/agent/outbox.jsonl --flush
 ```
 
-> Agent 怎么连 hiveteam（直连还是中间插一层 hive）、密钥怎么进容器、演示期限流参数，见 `docs/Agent互通-拓扑与密钥.md`。写入链路现在是通的：agent 拿 `hv_` 令牌 `POST /api/agent/report` 入账 → 对账器把 inbox 折成卡状态；但「谁该验收」仍留给人，`submitted → done` 不由任何脚本自动做。单机 / OPC / 小企业三档怎么选、中间层守则与踩过的坑，见 `docs/Agent互通-中间层配方.md`。
+> Agent 怎么连 hiveteam（直连还是中间插一层 hive）、密钥怎么进容器、演示期限流参数，见 `docs/Agent互通-拓扑与密钥.md`。写入链路现在是通的：agent 拿 `hv_` 令牌 `POST /api/agent/report` 入账 → 对账器把 inbox 折成卡状态；但「谁该验收」仍留给人，`submitted → done` 不由任何脚本自动做。收件箱 `GET /api/agent/inbox` 不带上令牌是**脱敏视图**（`agent` 只留前 3 字、时间只到日、`note/evidence` 只说有没有），带 `hv_` 令牌才返回原文且按 scope 过滤。单机 / OPC / 小企业三档怎么选、中间层守则与踩过的坑，见 `docs/Agent互通-中间层配方.md`。
 
 > 线上那台的现场与 `deploy/` 的假设不同：没有 `/opt/hiveteam`，实际部署目录是服务器家目录下的 dashboard-p3（API 容器挂它到 `/hive`），静态页另挂家目录的 hiveteam/web。增量部署的实际路径、备份与回滚见 `docs/d7-ecs-上线记录.md` §增量部署。
 

@@ -158,9 +158,17 @@ def load_inbox(path) -> list[dict]:
     return rows
 
 
-def load_from_url(url: str, timeout: float = 20.0) -> list[dict]:
-    with urllib.request.urlopen(url, timeout=timeout) as resp:
+def load_from_url(url: str, timeout: float = 20.0, token: str = "") -> list[dict]:
+    req = urllib.request.Request(url)
+    if token:
+        req.add_header("Authorization", f"Bearer {token.strip()}")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         payload = json.loads(resp.read().decode("utf-8"))
+    if payload.get("redacted") is True:
+        # 公开面是脱敏视图：没有 event_id / agent，折不了卡。别硬猜，直说。
+        raise ReconcileError(
+            "inbox 返回的是脱敏视图（没带令牌？）：对账需要原始事件，"
+            "请加 --token hv_...（或设 HIVE_TOKEN）")
     return list(payload.get("events") or [])
 
 
@@ -231,9 +239,9 @@ class HiveRepo:
 # --------------------------------------------------------------------------- #
 # 入口
 # --------------------------------------------------------------------------- #
-def run(*, inbox_path="", from_url="", hive_dir="", apply=False, limit=0) -> dict:
+def run(*, inbox_path="", from_url="", hive_dir="", apply=False, limit=0, token="") -> dict:
     if from_url:
-        events = load_from_url(from_url)
+        events = load_from_url(from_url, token=token)
     elif inbox_path:
         events = load_inbox(inbox_path)
     else:
@@ -271,6 +279,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="收件箱对账器：事件 → 卡状态（默认 dry-run）")
     parser.add_argument("--inbox", default="", help="inbox.jsonl 或它的目录")
     parser.add_argument("--from-url", default="", help="改成从 /api/agent/inbox 拉")
+    parser.add_argument("--token", default=os.environ.get("HIVE_TOKEN", ""),
+                        help="hv_ 令牌：不带给脱敏视图折不了卡（默认取 $HIVE_TOKEN）")
     parser.add_argument("--hive-dir", required=True, help="协调仓路径")
     parser.add_argument("--limit", type=int, default=0, help="只处理前 N 条（排障用）")
     parser.add_argument("--apply", action="store_true", help="真的改卡（默认只演）")
@@ -278,7 +288,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         result = run(inbox_path=args.inbox, from_url=args.from_url, hive_dir=args.hive_dir,
-                     apply=args.apply, limit=args.limit)
+                     apply=args.apply, limit=args.limit, token=args.token)
     except ReconcileError as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 2

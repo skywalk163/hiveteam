@@ -79,9 +79,12 @@ def post(srv, body, token=None, *, ctype="application/json"):
     return resp.status, dict(resp.getheaders()), data
 
 
-def get(srv, path):
+def get(srv, path, token=None):
     conn = http.client.HTTPConnection(*srv.server_address, timeout=10)
-    conn.request("GET", path)
+    headers = {}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    conn.request("GET", path, headers=headers)
     resp = conn.getresponse()
     text = resp.read().decode("utf-8")
     conn.close()
@@ -207,3 +210,62 @@ def test_rejected_body_does_not_poison_keepalive(server):
     conn.close()
     assert second.status == 202, text
     assert json.loads(text)["ok"] is True
+
+
+# -- 收件箱脱敏：公开面只给打码视图，带令牌才给原文（且按 scope 过滤） --------
+
+def test_public_inbox_is_redacted(server):
+    post(server, _event(action="submit", note="内部备注别外传", evidence="2da9a6b"), _token())
+    code, text = get(server, "/api/agent/inbox")
+    assert code == 200
+    data = json.loads(text)
+    assert data["redacted"] is True and data["count"] == 1
+    ev = data["events"][0]
+    # 留：看板本来就公开的
+    assert (ev["seq"], ev["tid"], ev["action"], ev["repo"]) == (1, "T-0905", "submit", "hiveteam")
+    # 抹：谁、何时（只到日）、说了什么、event_id
+    assert ev["agent"] == "dou***"
+    assert len(ev["date"]) == 10 and ev["date"].count("-") == 2
+    assert ev["has_note"] is True and ev["has_evidence"] is True
+    for leaked in ("note", "evidence", "event_id", "ts", "server_ts"):
+        assert leaked not in ev
+    assert "内部备注别外传" not in text and "2da9a6b" not in text
+
+
+def test_token_inbox_returns_full_events(server):
+    post(server, _event(action="submit", note="备注", evidence="2da9a6b"), _token())
+    code, text = get(server, "/api/agent/inbox", token=_token())
+    assert code == 200
+    data = json.loads(text)
+    assert data["redacted"] is False and data["count"] == 1
+    ev = data["events"][0]
+    assert ev["agent"] == "doubao-win" and ev["event_id"] == "6f1c2a3b4d5e6f70"
+    assert ev["note"] == "备注" and ev["evidence"] == "2da9a6b"
+
+
+def test_token_inbox_is_filtered_by_scope(server):
+    post(server, _event(), _token(tid="T-0905"))
+    post(server, _event(event_id="cccccccccccccccc", tid="T-0999"), _token(tid="T-0999"))
+    _code, text = get(server, "/api/agent/inbox?limit=50", token=_token(tid="T-0905"))
+    data = json.loads(text)
+    assert [e["tid"] for e in data["events"]] == ["T-0905"]
+
+
+def test_invalid_token_on_inbox_is_401(server):
+    status, text = get(server, "/api/agent/inbox", token="hv_not-a-real-token")
+    assert status == 401 and json.loads(text)["error"] == "token_invalid"
+
+
+def test_inbox_without_secret_serves_redacted_but_rejects_token(tmp_path):
+    srv = _server(tmp_path, secret=None)
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    try:
+        code, text = get(srv, "/api/agent/inbox")
+        assert code == 200 and json.loads(text)["redacted"] is True
+        code2, text2 = get(srv, "/api/agent/inbox", token=_token())
+        assert code2 == 503 and json.loads(text2)["error"] == "secret_missing"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=3)

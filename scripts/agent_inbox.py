@@ -177,6 +177,39 @@ def read_since(store, since: int = 0, limit: int = MAX_ROWS) -> list[dict]:
     return picked[:max(1, min(int(limit), MAX_ROWS))]
 
 
+def mask_agent(agent: str) -> str:
+    """agent 名打码：留前 3 个字符，其余一律 ***（短名只留 1 个）。"""
+    s = str(agent or "").strip()
+    if not s:
+        return ""
+    return (s[:3] if len(s) > 3 else s[:1]) + "***"
+
+
+def redact(row: dict) -> dict:
+    """公开视图（无令牌时 GET /api/agent/inbox 返回的那份）。
+
+    留：看板上本来就公开的东西——序号、卡号、动作、仓库。
+    抹：谁（agent 只留前缀）、什么时候（只到日，用服务端收件时间）、
+        说了什么（note / evidence 只给「有没有」，不给原文，也不给长度）。
+    event_id 不出现：它是 receipt 的另一半，公开了等于谁都能查回执。
+    """
+    stamp = row.get("server_ts") or row.get("ts") or 0
+    try:
+        day = _utc(int(stamp))[:10] if int(stamp) > 0 else ""
+    except (TypeError, ValueError):
+        day = ""
+    return {
+        "seq": int(row.get("seq") or 0),
+        "tid": str(row.get("tid") or ""),
+        "action": str(row.get("action") or ""),
+        "repo": str(row.get("repo") or ""),
+        "agent": mask_agent(row.get("agent") or ""),
+        "date": day,
+        "has_note": bool(str(row.get("note") or "").strip()),
+        "has_evidence": bool(str(row.get("evidence") or "").strip()),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="agent 写入收件箱（只追加、按 event_id 幂等）")
     parser.add_argument("--store", default=os.environ.get("HIVE_AGENT_STATE_DIR", ""),

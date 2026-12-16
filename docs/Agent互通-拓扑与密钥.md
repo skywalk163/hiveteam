@@ -108,7 +108,13 @@ curl -X POST https://hiveteam.quye.com/api/agent/report \
   `503` 写入口未启用（`agent_write_off`）或没有密钥（`secret_missing`）。
 - 幂等：同一个 `event_id` 再来一次回 `duplicate: true` 和首次的 receipt，**不新增行、也不占配额**。
 - 收件箱：`$HIVE_AGENT_STATE_DIR`（默认关闭；容器里 `/var/lib/hive-agent`），
-  `inbox.jsonl` 只追加、`index.json` 原子替换。`GET /api/agent/inbox?since=&limit=` 可读回（公开、最多 200 条）。
+  `inbox.jsonl` 只追加、`index.json` 原子替换。`GET /api/agent/inbox?since=&limit=` 可读回（最多 200 条）：
+  - **不带令牌 = 脱敏视图**（`redacted: true`）：留 `seq/tid/action/repo`（看板本来就公开的），
+    `agent` 只留前 3 字（`dou***`）、时间只到 UTC 日、`note`/`evidence` 只给 `has_note/has_evidence` 布尔值、
+    不返回 `event_id`。公网看不到「谁在什么时候说了什么」。
+  - **带 `Authorization: Bearer hv_...` = 原文**（`redacted: false`）：验签通过后按令牌 `repos/tids` scope 过滤后返回全字段；
+    令牌无效/过期 401 `token_invalid`；带令牌但服务端没密钥 503 `secret_missing`。
+  - 对账器 `--from-url` 必须带令牌（`--token` 或 `$HIVE_TOKEN`）；收到脱敏视图会直接报错拒绝对账。
 - **开关是有意的**：不传 `--agent-state-dir` / `HIVE_AGENT_STATE_DIR`，写入口就是 503；
   读接口在任何情况下都不受写口影响。
 
@@ -230,13 +236,16 @@ python scripts/agent_quota.py reset  --agent a1     # 演示前解除误锁
 ### 8.1 对账器怎么用（第 5 步的落地口径）
 
 ```bash
-# 先看计划，不改任何东西（默认就是 dry-run）
+# 先看计划，不改任何东西（默认就是 dry-run）；--token 也可走 $HIVE_TOKEN
 python scripts/agent_reconcile.py --from-url https://hiveteam.quye.com/api/agent/inbox \
-    --hive-dir G:/dswork/_hive-merge
+    --token hv_... --hive-dir G:/dswork/_hive-merge
 
 # 认可计划再落盘，同时把 event_id 记进 <hive-dir>/.hive/agent-applied.jsonl
-python scripts/agent_reconcile.py --from-url ... --hive-dir ... --apply
+python scripts/agent_reconcile.py --from-url ... --token hv_... --hive-dir ... --apply
 ```
+
+> 不带 `--token` 拉回来的是脱敏视图（没有 `event_id`、`agent` 是 `dou***`），对账器会直接报错拒绝，
+> 不会拿半截数据去猜卡状态。要全量读，用一张 `tids: ["*"]` 的 `hv_` 令牌（对账器按 scope 过滤后看到的就是全部）。
 
 三条硬口径，都是被线上事件逼出来的：
 
