@@ -4,6 +4,9 @@
 
 ## 2026-12-16
 
+- `feat(T-0911~T-0915)`：OPC-Agent 协作四件套落地——`governance/permissions.py`（L1/L2/L3 分级 + 人钥审批，未知操作 fail-closed 判 L3）、`comms/collab.py`（跨 OPC 派发/交付/变更签名链与审计）、`comms/onboarding.py`（只读模式外部派单人工审批后才派 Worker）、`governance/splits.py`（四角色绑定、Hamilton 精确分配、带证据版本化调权）、`scripts/opc_collab_demo.py` 离线端到端演示与 `docs/OPC-Agent协作总览.md`。判据：`python scripts/opc_collab_demo.py --json`；回归 `python -m pytest -q tests/test_opc_collab_e2e.py tests/test_permissions.py tests/test_collab_channel.py tests/test_splits.py tests/test_readonly_onboarding.py`。
+  为什么：AI 没有独立法律人格——权限可以下放，责任不能下放；日常可逆动作自动放行，对外与资金动作必须人钥签字，跨 OPC 协作与分润只留可复验的签名证据与门禁判定，不碰真实资金。
+
 - `fix(T-0909)`：`parse_keyring` 单行判定修正——只有形如 `hv1=`/`hv9=` 才按 `kid=secret` 解析，否则整行当 `hv1` 裸钥。线上现用密钥是 44 字节 base64、末尾恰好带一个 `=`，原判定误当 kid 格式 → `load_agent_secret` 返回 None → 写口 503 `secret_missing`（部署后实测签发报「密钥第 1 行格式不对」抓到）。补 44 字节 base64 回归用例（token 层 + 服务层各一）。
   为什么：密钥格式兼容不能靠「有没有 `=`」，要认「像不像 kid 标签」；线上已有密钥的文件读不出来是最高优先级的回归。
 

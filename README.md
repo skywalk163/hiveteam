@@ -34,6 +34,7 @@
 | G3 外部接入（T-0827~T-0833，7 卡） | machine-pass / human-pending（五段门禁 5/5 PASS；真人样本待 `skywalk`） | [docs/G3索引.md](docs/G3索引.md)（六卡速查 + 还欠什么）、[docs/G3一致性报告-v0.md](docs/G3一致性报告-v0.md)（十位点 × 两目标）、[docs/安全模型.md](docs/安全模型.md)；门禁 `python3 scripts/g3_gate.py --selftest` / `python3 scripts/g3_docs_check.py` |
 | G5「有活干」（T-0885~T-0892，8 卡） | 已完成（4 PASS / 2 SKIP，SKIP 原因见门禁记录） | 计划 [docs/G5-有活干-计划-讨论稿.md](docs/G5-有活干-计划-讨论稿.md)、取舍 [docs/G5-集思广益-八个角度.md](docs/G5-集思广益-八个角度.md)、门禁 [docs/G5-门禁记录.md](docs/G5-门禁记录.md)；分项 [漏斗台账](docs/G5-漏斗台账-v1.md) / [卡源](docs/G5-卡源-forge.md) / [接入诊断](docs/接入配方-诊断.md) / [外部留存](docs/G5-外部留存实录.md)；门禁 `python scripts/g5_gate.py --hive-repo <hive 仓>` |
 | G6 参赛（T-0894~T-0902，9 卡，AI+OPC 创意挑战赛） | 9/9 已合入并在线上（门禁 6/6 PASS；赛事云=现用 ECS，无需迁移） | 取舍 [docs/G6-参赛-集思广益-八个角度.md](docs/G6-参赛-集思广益-八个角度.md)、打法 [docs/G6-参赛-打法计划.md](docs/G6-参赛-打法计划.md)、赛制 [docs/G6-赛制落地单.md](docs/G6-赛制落地单.md)、部署与值守 [docs/G6-赛事云部署.md](docs/G6-赛事云部署.md)、提交材料 [docs/G6-提交材料.md](docs/G6-提交材料.md)；线上 `/try.html`、`/proof.html?tid=`、`/report.html`；门禁 `python scripts/g6_gate.py --base https://hiveteam.quye.com` |
+| OPC-Agent 协作四件套（T-0911~T-0915，5 卡） | 已实现并离线回归（权限分层 / 签名协作 / 只读起步 / 分润绑定 + 总览与端到端演示） | [docs/OPC-Agent协作总览.md](docs/OPC-Agent协作总览.md)（四件套索引、单页流程、最简清单与边界声明）；演示 `python scripts/opc_collab_demo.py --json`；回归 `python -m pytest -q tests/test_opc_collab_e2e.py` |
 
 规模口径：线上 `/api/summary` 快照 `counts.total=356 / done=346 / shelved=7 / blocked=1`（2026-12-15 19:20 实测，随任务推进变化），非固定规模声明。
 
