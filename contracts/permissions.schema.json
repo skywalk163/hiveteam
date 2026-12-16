@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hiveteam.local/contracts/permissions.schema.json",
+  "title": "hiveteam agent permissions & approval credentials v1",
+  "description": "配置（$defs.config）与审批凭证（$defs.approval）两段契约；两者均 additionalProperties:false。",
+  "oneOf": [
+    { "$ref": "#/$defs/config" },
+    { "$ref": "#/$defs/approval" }
+  ],
+  "$defs": {
+    "hex64": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "sig128": { "type": "string", "pattern": "^[0-9a-f]{128}$" },
+    "tier": {
+      "enum": ["L1_execute", "L2_draft_approval", "L3_human_dual"]
+    },
+    "config": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "human_pubkeys", "operations", "approval_ttl"],
+      "properties": {
+        "schema": { "const": "hiveteam.agent-permissions/v1" },
+        "human_pubkeys": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/hex64" }
+        },
+        "operations": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "$ref": "#/$defs/tier" }
+        },
+        "approval_ttl": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "approval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "op", "action_digest", "approver", "issued_at", "ttl", "nonce", "sig"],
+      "properties": {
+        "schema": { "const": "hiveteam.permission-approval/v1" },
+        "op": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
+        "action_digest": { "$ref": "#/$defs/hex64" },
+        "approver": { "$ref": "#/$defs/hex64" },
+        "issued_at": { "type": "integer", "minimum": 0 },
+        "ttl": { "type": "integer", "minimum": 1 },
+        "nonce": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+        "sig": { "$ref": "#/$defs/sig128" }
+      }
+    }
+  }
+}
