@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hiveteam.local/contracts/onboarding.schema.json",
+  "title": "hiveteam read-only onboarding records & approvals v1",
+  "description": "inbox 记录、签名审批、mode_history 三段 $defs，均 additionalProperties:false。",
+  "oneOf": [
+    { "$ref": "#/$defs/inbox_record" },
+    { "$ref": "#/$defs/approval" },
+    { "$ref": "#/$defs/mode_history_entry" }
+  ],
+  "$defs": {
+    "hex64": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "hex32": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+    "sig128": { "type": "string", "pattern": "^[0-9a-f]{128}$" },
+    "approval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "record_id", "event_id", "approver", "issued_at", "sig"],
+      "properties": {
+        "schema": { "const": "hiveteam.onboarding-approval/v1" },
+        "record_id": { "$ref": "#/$defs/hex64" },
+        "event_id": { "$ref": "#/$defs/hex64" },
+        "approver": { "$ref": "#/$defs/hex64" },
+        "issued_at": { "type": "integer", "minimum": 0 },
+        "sig": { "$ref": "#/$defs/sig128" }
+      }
+    },
+    "inbox_record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["record_id", "event_id", "sender", "type", "thread", "subject",
+                   "status", "received_at", "approvals"],
+      "properties": {
+        "record_id": { "$ref": "#/$defs/hex64" },
+        "event_id": { "$ref": "#/$defs/hex64" },
+        "sender": { "$ref": "#/$defs/hex64" },
+        "type": { "enum": ["request", "delegate", "reply", "result", "progress"] },
+        "thread": { "$ref": "#/$defs/hex32" },
+        "subject": { "type": "string", "maxLength": 120 },
+        "status": { "enum": ["pending_human", "approved", "dispatched", "observed"] },
+        "received_at": { "type": "integer", "minimum": 0 },
+        "approvals": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/approval" }
+        }
+      }
+    },
+    "mode_history_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from_mode", "to_mode", "approver", "at"],
+      "properties": {
+        "from_mode": { "enum": ["read_only", "bidirectional"] },
+        "to_mode": { "enum": ["read_only", "bidirectional"] },
+        "approver": { "type": "string", "pattern": "^$|^[0-9a-f]{64}$" },
+        "at": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}
