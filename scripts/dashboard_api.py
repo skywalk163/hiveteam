@@ -2854,7 +2854,7 @@ def main(argv=None) -> int:
         proposals_repo=args.proposals_repo or ROOT_DIR,
         results_dir=args.results_dir,
         agent_state_dir=args.agent_state_dir,
-        agent_secret=load_agent_secret() if args.agent_state_dir else None,
+        agent_secret=(load_agent_secret() if args.agent_state_dir else None),
     )
     refresher = Refresher(dashboard, interval=args.refresh, log=log)
     refresher.start()
