@@ -174,6 +174,13 @@ to rootfs at "/run/secrets/hive_agent_secret": no such file or directory
 
 ### 5.3 轮换
 
+> ⚠️ **2026-12-16 核对：以下三步是目标口径，按现状代码还跑不通**，演练前要先补两处：
+> 1. **双 kid 只是标签，还没真分钥**：`verify()` 只用一个 `secret` 比 HMAC，`kid ∈ ('hv1','hv2')` 只是白名单检查，
+>    不按 kid 选密钥，`mint` 默认也固定发 `hv1`。要并行验新旧两把钥匙，得先把 secret 改成 kid→key 的表（或两个文件）。
+> 2. **线上吊销没接线**：`REVOKED_PATH = Path.home()/".hive"/"agent_revoked.jsonl"`，容器里 `HOME=/root`
+>    → 读的是 `/root/.hive/agent_revoked.jsonl`（不存在）；宿主的 `~/.hive` 挂在只读的 `/run/secrets`。
+>    所以宿主机 `agent_token.py revoke <jti>` 写的行，容器里看不到，**线上按 jti 吊销目前不生效**（只有过期与换钥生效）。
+
 双 `kid` 并行，不做“一刀切”：
 
 1. 生成新密钥 `~/.hive/agent_secret.new`，容器同时认 `hv1`（旧）和 `hv2`（新）；
