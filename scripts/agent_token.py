@@ -65,23 +65,85 @@ def _b64d(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
 
-def load_secret(env: dict | None = None, path: Path | None = None) -> bytes:
+def parse_keyring(raw) -> dict[str, bytes]:
+    """把密钥内容解析成 kid→key 的表（T-0909）。
+
+    两种格式：
+      - 单行裸串（现状，向后兼容）：视作 hv1 的钥匙；
+      - 多行 `kid=secret`（如 `hv1=<hex>` 换行 `hv2=<hex>`）：按 kid 分钥，轮换时两把并存。
+    空行与 `#` 开头的注释行忽略；坏行 / 不认识的 kid / 短于 16 字节 → 抛错，不猜。
+    """
+    text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+    lines = [ln.strip() for ln in text.splitlines()
+             if ln.strip() and not ln.strip().startswith("#")]
+    if not lines:
+        raise AgentTokenError("密钥内容为空")
+    if len(lines) == 1 and "=" not in lines[0]:
+        key = lines[0].encode("utf-8")
+        if len(key) < 16:
+            raise AgentTokenError("密钥太短（至少 16 字节），拒绝弱密钥")
+        return {"hv1": key}
+    ring: dict[str, bytes] = {}
+    for idx, line in enumerate(lines, 1):
+        kid, sep, secret = line.partition("=")
+        kid, secret = kid.strip(), secret.strip()
+        if not sep or not kid or not secret:
+            raise AgentTokenError(f"密钥第 {idx} 行格式不对（应为 kid=secret，或整份只有一个裸串）")
+        if kid not in KNOWN_KIDS:
+            raise AgentTokenError(f"密钥第 {idx} 行的 kid 不认识：{kid!r}（只认 {'/'.join(KNOWN_KIDS)}）")
+        if kid in ring:
+            raise AgentTokenError(f"密钥里 kid={kid} 出现了不止一次")
+        key = secret.encode("utf-8")
+        if len(key) < 16:
+            raise AgentTokenError(f"密钥里 {kid} 的钥匙太短（至少 16 字节）")
+        ring[kid] = key
+    return ring
+
+
+def load_keyring(env: dict | None = None, path: Path | None = None) -> dict[str, bytes]:
+    """取密钥表：HIVE_AGENT_SECRET → 指定路径 → ~/.hive/agent_secret。取不到就报错，不兜底。"""
     env = os.environ if env is None else env
     raw = (env.get(SECRET_ENV) or "").strip()
     if raw:
-        if len(raw) < 16:
-            raise AgentTokenError(f"{SECRET_ENV} 太短（至少 16 字符），拒绝弱密钥")
-        return raw.encode("utf-8")
+        return parse_keyring(raw)
     file_path = Path(path or SECRET_PATH)
-    if file_path.exists():
-        data = file_path.read_bytes().strip()
-        if len(data) < 16:
-            raise AgentTokenError(f"{file_path} 内容太短（至少 16 字节）")
-        return data
-    raise AgentTokenError(
-        f"没有 agent 密钥：export {SECRET_ENV}=<随机串>，或运行 "
-        f"`python scripts/agent_token.py init-secret` 生成 {file_path}"
-    )
+    if not file_path.exists():
+        raise AgentTokenError(
+            f"没有 agent 密钥：export {SECRET_ENV}=<随机串>，或运行 "
+            f"`python scripts/agent_token.py init-secret` 生成 {file_path}"
+        )
+    try:
+        data = file_path.read_bytes()
+    except OSError as exc:
+        raise AgentTokenError(f"读不了密钥文件 {file_path}：{exc}") from exc
+    return parse_keyring(data)
+
+
+def load_secret(env: dict | None = None, path: Path | None = None) -> bytes:
+    """兼容旧调用方：返回主钥匙（hv1 优先）。新代码用 load_keyring。"""
+    ring = load_keyring(env=env, path=path)
+    return ring.get("hv1") or next(iter(ring.values()))
+
+
+def _pick_key(kid: str, *, secret=None, keyring=None) -> bytes:
+    """按 kid 选钥匙（T-0909）。
+
+    - keyring（dict）或 secret 传 dict：按 kid 严格取钥，缺 kid 就报错，绝不拿别的 kid 顶；
+    - secret 传 bytes：旧单钥语义（测试与旧调用兼容），不按 kid 区分；
+    - 都不传：从环境变量 / 密钥文件读密钥表，再按 kid 取。
+    """
+    if keyring is None and isinstance(secret, dict):
+        keyring, secret = secret, None
+    if keyring is not None:
+        if kid not in keyring:
+            raise AgentTokenError(f"密钥表里没有 kid={kid} 的钥匙（轮换期间 hv1/hv2 要并存）")
+        return keyring[kid]
+    if secret is not None:
+        return secret
+    ring = load_keyring()
+    if kid not in ring:
+        raise AgentTokenError(f"密钥表里没有 kid={kid} 的钥匙（轮换期间 hv1/hv2 要并存）")
+    return ring[kid]
 
 
 def init_secret(path: Path | None = None) -> Path:
@@ -134,7 +196,7 @@ def _norm_tids(tids) -> list[str]:
 
 
 def mint(agent: str, repos, tids=None, days: int = DEFAULT_DAYS, *,
-         secret: bytes | None = None, now: float | None = None,
+         secret=None, keyring: dict | None = None, now: float | None = None,
          kid: str = DEFAULT_KID) -> str:
     sub = str(agent or "").strip()
     if not AGENT_RE.match(sub):
@@ -143,7 +205,7 @@ def mint(agent: str, repos, tids=None, days: int = DEFAULT_DAYS, *,
         raise AgentTokenError(f"未知 kid：{kid!r}（只认 {'/'.join(KNOWN_KIDS)}）")
     if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= MAX_DAYS:
         raise AgentTokenError(f"days 必须在 1..{MAX_DAYS} 之间（收到 {days!r}）")
-    key = secret if secret is not None else load_secret()
+    key = _pick_key(kid, secret=secret, keyring=keyring)
     issued = int(now if now is not None else time.time())
     payload = {
         "kid": kid,
@@ -179,9 +241,13 @@ def load_revoked(path: Path | None = None) -> tuple[set[str], int]:
     return revoked, bad
 
 
-def verify(token: str, *, secret: bytes | None = None, now: float | None = None,
+def verify(token: str, *, secret=None, keyring: dict | None = None, now: float | None = None,
            revoked: set[str] | None = None, revoked_path: Path | None = None) -> dict:
-    """校验令牌；不通过抛 AgentTokenError，通过返回 payload。不产生任何副作用。"""
+    """校验令牌；不通过抛 AgentTokenError，通过返回 payload。不产生任何副作用。
+
+    T-0909：先解 payload 看 kid，再按 kid 选钥匙验签——轮换期间 hv1/hv2 两把钥匙并存，
+    各签各的；密钥表里缺对应 kid 直接拒绝，不拿另一把凑。
+    """
     if not isinstance(token, str) or not token.strip():
         raise AgentTokenError("令牌为空")
     token = token.strip()
@@ -193,10 +259,6 @@ def verify(token: str, *, secret: bytes | None = None, now: float | None = None,
     if "." in sig:                      # 兼容 `.<kid>` 尾巴
         sig = sig.split(".", 1)[0]
 
-    key = secret if secret is not None else load_secret()
-    if not hmac.compare_digest(sig, _sign(key, body_part)):
-        raise AgentTokenError("签名不匹配（令牌被改过，或不是这套密钥签的）")
-
     try:
         payload = json.loads(_b64d(body_part).decode("utf-8"))
     except Exception as exc:  # noqa: BLE001
@@ -204,8 +266,13 @@ def verify(token: str, *, secret: bytes | None = None, now: float | None = None,
     if not isinstance(payload, dict):
         raise AgentTokenError("载荷不是对象")
 
-    if payload.get("kid") not in KNOWN_KIDS:
-        raise AgentTokenError(f"未知 kid：{payload.get('kid')!r}")
+    kid = payload.get("kid")
+    if kid not in KNOWN_KIDS:
+        raise AgentTokenError(f"未知 kid：{kid!r}")
+    key = _pick_key(kid, secret=secret, keyring=keyring)
+    if not hmac.compare_digest(sig, _sign(key, body_part)):
+        raise AgentTokenError("签名不匹配（令牌被改过，或不是这套密钥签的）")
+
     if payload.get("role") != ROLE:
         raise AgentTokenError(f"角色只能是 {ROLE}，收到 {payload.get('role')!r}")
 

@@ -269,3 +269,46 @@ def test_inbox_without_secret_serves_redacted_but_rejects_token(tmp_path):
         srv.shutdown()
         srv.server_close()
         thread.join(timeout=3)
+
+
+# -- T-0909：服务端按 kid 选钥（密钥表两把并存） -------------------------------
+
+K1 = b"unit-test-keyring-hv1-0123456789"
+K2 = b"unit-test-keyring-hv2-0123456789"
+RING = {"hv1": K1, "hv2": K2}
+
+
+def test_keyring_server_accepts_hv2_and_rejects_wrong_key(tmp_path):
+    srv = api.make_server(
+        api.Dashboard(api.StaticStatus([]), ttl=60.0, cache_file=None),
+        host="127.0.0.1", port=0,
+        agent_state_dir=str(tmp_path / "state"), agent_secret=dict(RING),
+    )
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    now = int(time.time())
+    try:
+        good = at.mint("doubao-win", ["hiveteam"], ["T-0905"], 1, keyring=RING, now=now, kid="hv2")
+        status, _h, body = post(srv, _event(), good)
+        assert status == 202 and body["ok"] is True
+        # 载荷写 hv2、却拿 hv1 的钥匙签：验签必须失败
+        wrong = at.mint("doubao-win", ["hiveteam"], ["T-0905"], 1, secret=K1, now=now, kid="hv2")
+        status2, _h2, body2 = post(srv, _event(event_id="dddddddddddddddd"), wrong)
+        assert status2 == 401 and body2["error"] == "token_invalid"
+        assert "签名" in body2["detail"]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=3)
+
+
+def test_load_agent_secret_returns_keyring(tmp_path):
+    two = tmp_path / "agent_secret"
+    two.write_text(f"hv1={K1.decode()}\nhv2={K2.decode()}\n", encoding="utf-8")
+    assert api.load_agent_secret(env={"HIVE_AGENT_SECRET_FILE": str(two)}) == RING
+    single = tmp_path / "single"
+    single.write_bytes(b"s" * 32)
+    assert api.load_agent_secret(env={"HIVE_AGENT_SECRET_FILE": str(single)}) == {"hv1": b"s" * 32}
+    bad = tmp_path / "bad"
+    bad.write_text(f"hv9={K1.decode()}\n", encoding="utf-8")
+    assert api.load_agent_secret(env={"HIVE_AGENT_SECRET_FILE": str(bad)}) is None

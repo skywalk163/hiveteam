@@ -4,6 +4,9 @@
 
 ## 2026-12-16
 
+- `feat(T-0909)`：`agent_token.py` 引入密钥表（kid→key）并改为**按 kid 选钥验签**——密钥文件单行裸串仍视作 `hv1`（向后兼容，线上旧文件不改照用），多行 `hv1=<hex>` / `hv2=<hex>` 可两把并存；`verify()` 先解码载荷取 kid 再取对应钥匙，缺该 kid 直接拒（「没有 kid=… 的钥匙」），错钥签的被判签名不匹配；`mint --kid hv2` 只从表里取 hv2，表里没有就报错不错签。`dashboard_api.load_agent_secret()` 随之返回 kid→key 表（格式坏按无密钥处理，fail-closed 不变）。
+  为什么：之前 `kid` 只是白名单标签、`verify` 只用一把密钥——换钥只能一刀切，旧令牌全灭；有密钥表才能做「旧钥 hv1 / 新钥 hv2 并存 → 新令牌签 hv2 → 旧令牌自然过期」的轮换演练。
+
 - `feat(inbox-redact)`：`GET /api/agent/inbox` 不再对公网广播全文——不带令牌返回**脱敏视图**（`redacted:true`：留 `seq/tid/action/repo`，`agent` 只留前 3 字、时间只到 UTC 日、`note`/`evidence` 只给 `has_note/has_evidence` 布尔值、不返回 `event_id`）；带合法 `hv_` 令牌才返回原文，且按令牌 `repos/tids` scope 过滤；无效/过期令牌 401 `token_invalid`，带令牌但缺密钥 503 `secret_missing`（不带令牌仍可读脱敏视图）。对账器新增 `--token`（或 `$HIVE_TOKEN`），收到脱敏视图直接报错拒绝，不拿半截数据猜卡状态。
   为什么：公网接口原先等于把「谁在什么时候动了哪张卡、备注和证据写了什么」全量广播；对手是参赛展示，没理由把 agent 名和自由文本也公开。
 

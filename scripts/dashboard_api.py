@@ -119,17 +119,27 @@ AGENT_SECRET_PATHS = ("/run/secrets/hive_agent_secret", "/run/secrets/agent_secr
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def _parse_agent_keyring(data: bytes):
+    """密钥文件内容 → kid→key 表（T-0909）；格式坏返回 None，不猜也不退化。"""
+    try:
+        import agent_token
+        return agent_token.parse_keyring(data)
+    except Exception:  # noqa: BLE001 - 坏文件按「没有密钥」处理（fail-closed）
+        return None
+
+
 def load_agent_secret(env=None):
-    """取 agent 写入口的验签密钥；取不到返回 None（写口 503，读口照常）。
+    """取 agent 写入口的验签密钥表（kid→key）；取不到或格式坏返回 None（写口 503，读口照常）。
 
     顺序固定：`HIVE_AGENT_SECRET`（仅本地开发）→ `HIVE_AGENT_SECRET_FILE` →
     `/run/secrets/hive_agent_secret`（容器里的 compose secret）→ `~/.hive/agent_secret`。
-    文件必须存在且 ≥16 字节；短密钥一律不认，不退化。
+    文件支持单行裸串（视作 hv1，兼容现状）或多行 `kid=secret`（hv1/hv2 并存，轮换用）；
+    短密钥/坏行一律不认，不退化。找到的第一份文件就是它，坏了不往下找别的文件。
     """
     env = os.environ if env is None else env
     raw = (env.get(AGENT_SECRET_ENV) or "").strip()
-    if raw and len(raw) >= 16:
-        return raw.encode("utf-8")
+    if raw:
+        return _parse_agent_keyring(raw.encode("utf-8"))
     candidates = []
     if env.get(AGENT_SECRET_FILE_ENV):
         candidates.append(Path(env[AGENT_SECRET_FILE_ENV]))
@@ -142,8 +152,9 @@ def load_agent_secret(env=None):
             data = path.read_bytes().strip()
         except OSError:
             continue
-        if len(data) >= 16:
-            return data
+        if not data:
+            continue
+        return _parse_agent_keyring(data)
     return None
 
 # T-0751：open 卡市场化字段（声誉分，非货币）。这几个字段不在 `hive status --json`

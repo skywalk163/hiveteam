@@ -174,21 +174,31 @@ to rootfs at "/run/secrets/hive_agent_secret": no such file or directory
 
 ### 5.3 轮换
 
-> ⚠️ **2026-12-16 核对：以下三步是目标口径，按现状代码还跑不通**，演练前要先补两处：
-> 1. **双 kid 只是标签，还没真分钥**：`verify()` 只用一个 `secret` 比 HMAC，`kid ∈ ('hv1','hv2')` 只是白名单检查，
->    不按 kid 选密钥，`mint` 默认也固定发 `hv1`。要并行验新旧两把钥匙，得先把 secret 改成 kid→key 的表（或两个文件）。
-> 2. **线上吊销没接线**：`REVOKED_PATH = Path.home()/".hive"/"agent_revoked.jsonl"`，容器里 `HOME=/root`
->    → 读的是 `/root/.hive/agent_revoked.jsonl`（不存在）；宿主的 `~/.hive` 挂在只读的 `/run/secrets`。
->    所以宿主机 `agent_token.py revoke <jti>` 写的行，容器里看不到，**线上按 jti 吊销目前不生效**（只有过期与换钥生效）。
+**按 kid 选钥（T-0909 已实现）**：密钥文件支持两种格式——
+
+- 单行裸串（线上现状，不改也照用）：视为 `hv1` 的钥匙；
+- 多行 `kid=secret`（`#` 开头是注释）：两把钥匙并存，轮换用。
+
+  ```
+  hv1=<旧钥 hex>
+  hv2=<新钥 hex>
+  ```
+
+容器启动时读成 kid→key 表；`verify()` **先解载荷取 `kid`，再按 kid 取钥匙验签**——表里缺哪个 kid 就拒哪个，
+绝不拿另一把凑；`mint --kid hv2` 也只从表里取 hv2，表里没有就报错，不会悄默认用 hv1 签。`kid` 不认识（如 `hv9`）照旧拒。
 
 双 `kid` 并行，不做“一刀切”：
 
-1. 生成新密钥 `~/.hive/agent_secret.new`，容器同时认 `hv1`（旧）和 `hv2`（新）；
-2. 新签发的令牌一律 `hv2`，旧令牌继续验到过期（最长 7 天）；
-3. 7 天后删掉 `hv1` 的验签分支，`mv agent_secret.new agent_secret`，`docker compose up -d dashboard-api`。
+1. 备份 `~/.hive/agent_secret`（记下 `sha256sum | cut -c1-12` 指纹），把它改成两行：`hv1=<旧钥>` + `hv2=$(openssl rand -hex 32)`，重启 API 容器（`docker restart buzz-prod-dashboard-api-1`）；
+2. 新签发的令牌一律 `--kid hv2`，旧 `hv1` 令牌继续验到过期（最长 7 天）——期间两把都认；
+3. 旧令牌到期后删掉 `hv1=` 那行（旧钥另存归档），重启；此后 `hv1` 令牌一律被拒「密钥表里没有 kid=hv1 的钥匙」。
 
 演练一次要能回答：换密钥期间旧令牌还能不能用（能）、新令牌多久生效（重启后立刻）、
 密钥文件丢了怎么办（所有 `hv_` 令牌作废，重新签发；`hk_` 不受影响，因为它是另一套密钥）。
+
+> ⚠️ 吊销路径**还没接线**（T-0910 正在补）：`REVOKED_PATH = Path.home()/".hive"/"agent_revoked.jsonl"`，容器里 `HOME=/root`
+> → 读的是 `/root/.hive/agent_revoked.jsonl`（不存在），宿主的 `~/.hive` 挂在只读的 `/run/secrets`。
+> 宿主机 `agent_token.py revoke <jti>` 写的行，容器里目前看不到，**线上按 jti 吊销还不生效**（只有过期与换钥生效）。
 
 ## 6. 演示期限流
 

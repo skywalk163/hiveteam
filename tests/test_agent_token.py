@@ -151,3 +151,64 @@ def test_payload_is_canonical_json():
     body_a.pop("jti")
     body_b.pop("jti")
     assert body_a == body_b
+
+
+# -- T-0909：密钥表按 kid 选钥（hv1/hv2 并存，轮换用） ------------------------
+
+KEY1 = b"unit-test-keyring-hv1-0123456789"
+KEY2 = b"unit-test-keyring-hv2-0123456789"
+RING = {"hv1": KEY1, "hv2": KEY2}
+
+
+def test_keyring_selects_key_by_kid():
+    t1 = at.mint("doubao-win", ["hiveteam"], keyring=RING, now=T0, kid="hv1")
+    t2 = at.mint("doubao-win", ["hiveteam"], keyring=RING, now=T0, kid="hv2")
+    assert at.verify(t1, keyring=RING, now=T0, revoked=set())["kid"] == "hv1"
+    assert at.verify(t2, keyring=RING, now=T0, revoked=set())["kid"] == "hv2"
+    # dict 传在 secret 位置也认（同一张表）
+    assert at.verify(t2, secret=RING, now=T0, revoked=set())["kid"] == "hv2"
+
+
+def test_hv1_key_cannot_sign_an_hv2_labeled_token():
+    """载荷写 hv2、却拿 hv1 的钥匙签：按 kid 选钥之后必被拒。"""
+    forged = at.mint("doubao-win", ["hiveteam"], secret=KEY1, now=T0, kid="hv2")
+    with pytest.raises(at.AgentTokenError, match="签名"):
+        at.verify(forged, keyring=RING, now=T0, revoked=set())
+
+
+def test_keyring_missing_kid_rejects_both_ways():
+    t2 = at.mint("doubao-win", ["hiveteam"], keyring=RING, now=T0, kid="hv2")
+    with pytest.raises(at.AgentTokenError, match="没有 kid=hv2"):
+        at.verify(t2, keyring={"hv1": KEY1}, now=T0, revoked=set())
+    with pytest.raises(at.AgentTokenError, match="没有 kid=hv2"):
+        at.mint("doubao-win", ["hiveteam"], keyring={"hv1": KEY1}, now=T0, kid="hv2")
+
+
+def test_parse_keyring_formats():
+    assert at.parse_keyring(b"x" * 32) == {"hv1": b"x" * 32}
+    text = f"# 轮换中：两把并存\nhv1={KEY1.decode()}\n\nhv2={KEY2.decode()}\n"
+    assert at.parse_keyring(text) == {"hv1": KEY1, "hv2": KEY2}
+    with pytest.raises(at.AgentTokenError, match="kid"):
+        at.parse_keyring(f"hv9={KEY1.decode()}\n")
+    with pytest.raises(at.AgentTokenError, match="太短"):
+        at.parse_keyring("hv1=short\n")
+    with pytest.raises(at.AgentTokenError, match="格式"):
+        at.parse_keyring(f"hv1={KEY1.decode()}\nnot-a-kid-secret-line\n")
+    with pytest.raises(at.AgentTokenError, match="不止一次"):
+        at.parse_keyring(f"hv1={KEY1.decode()}\nhv1={KEY2.decode()}\n")
+
+
+def test_load_keyring_from_file_and_env(monkeypatch, tmp_path):
+    monkeypatch.delenv(at.SECRET_ENV, raising=False)
+    path = tmp_path / "agent_secret"
+    path.write_text(f"hv1={KEY1.decode()}\nhv2={KEY2.decode()}\n", encoding="utf-8")
+    assert at.load_keyring(path=path) == {"hv1": KEY1, "hv2": KEY2}
+    # 没传 keyring/secret 时 mint 也按 kid 从环境里的密钥表取钥
+    monkeypatch.setenv(at.SECRET_ENV, f"hv1={KEY1.decode()}\nhv2={KEY2.decode()}\n")
+    t = at.mint("doubao-win", ["hiveteam"], now=T0, kid="hv2")
+    assert at.verify(t, now=T0, revoked=set())["kid"] == "hv2"
+    # 旧的单行密钥：只认 hv1，要 hv2 就明说没有
+    monkeypatch.setenv(at.SECRET_ENV, KEY1.decode())
+    assert at.load_keyring() == {"hv1": KEY1}
+    with pytest.raises(at.AgentTokenError, match="没有 kid=hv2"):
+        at.mint("doubao-win", ["hiveteam"], now=T0, kid="hv2")
