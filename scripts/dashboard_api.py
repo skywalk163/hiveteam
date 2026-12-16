@@ -2664,6 +2664,21 @@ def _default_hive_dir() -> Path:
     return here.parents[1].parent / "hive"
 
 
+def _saved_time_hive_dir(hive_dir) -> Path:
+    """T-0922：定位带 tasks/ 的协调仓根。
+
+    线上容器把 dashboard-p3 挂在 /hive，协调仓实际在 /hive/hive（tasks/ 在下层），
+    而 HIVE_DIR=/hive 时 `_default_hive_dir()` 会直接返回上层，所以要兼容这两种布局。
+    """
+    base = Path(hive_dir)
+    if (base / "tasks").is_dir():
+        return base
+    nested = base / "hive"
+    if (nested / "tasks").is_dir():
+        return nested
+    return base
+
+
 def _default_leaderboard_file(hive_dir) -> Path:
     env = os.environ.get("REPUTATION_FILE")
     if env:
@@ -2785,10 +2800,12 @@ def main(argv=None) -> int:
     cache_file = "" if args.no_cache else (args.cache_file or "")
     # 市场字段只从协调仓卡面读；status-file / 测试快照直接把字段写在卡里。
     market = None
-    saved_time_index = None
     if not args.status_file:
         market = MarketIndex(args.hive_dir, log=log)
-        saved_time_index = SavedTimeIndex(args.hive_dir, log=log)
+    # T-0922：线上 API 用 --status-file 跑，但省时估算字段在协调仓卡面里，
+    # 所以即使 status-file 模式也建索引（找不到 tasks/ 则为 None，按无估算处理）。
+    saved_dir = _saved_time_hive_dir(args.hive_dir)
+    saved_time_index = SavedTimeIndex(saved_dir, log=log) if (saved_dir / "tasks").is_dir() else None
     dashboard = Dashboard(
         source,
         ttl=args.ttl,

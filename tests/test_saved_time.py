@@ -295,6 +295,16 @@ def test_backfill_cli_dry_run_outputs_json_and_keeps_files(tmp_path):
 
 
 # ---------------------------------------------------------------- 页面口径
+def test_saved_time_hive_dir_supports_direct_and_nested_layout(tmp_path):
+    """线上容器 HIVE_DIR=/hive 但协调仓在 /hive/hive：两种布局都要能定位 tasks/。"""
+    direct = tmp_path / "direct"
+    (direct / "tasks").mkdir(parents=True)
+    assert api._saved_time_hive_dir(direct) == direct
+    nested = tmp_path / "p3"
+    (nested / "hive" / "tasks").mkdir(parents=True)
+    assert api._saved_time_hive_dir(nested) == nested / "hive"
+
+
 def test_dashboard_page_has_saved_time_ledger_and_empty_state():
     html = (ROOT / "web" / "dashboard.html").read_text(encoding="utf-8")
     assert 'id="savedTime"' in html and 'id="savedTimeText"' in html
