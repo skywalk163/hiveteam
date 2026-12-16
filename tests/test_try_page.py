@@ -87,6 +87,14 @@ def check_try(text: str) -> list[str]:
     if "G6 · hiveteam" not in text:
         issues.append("页脚缺「G6 · hiveteam」署名")
 
+    # 10) T-0921：服务端签发 + 本地离线降级，两种状态必须如实标注
+    for token in ("/api/sandbox/claim", "服务端已签发", "本地演示（离线）", "issued_by",
+                  "verifyServerClaim"):
+        if token not in text:
+            issues.append(f"缺服务端签发或离线降级要素：{token}")
+    if "不得" in text and "冒充" not in text:
+        issues.append("离线降级没有写明不冒充服务端签发")
+
     return issues
 
 
@@ -152,3 +160,22 @@ def test_dropping_one_card_is_red(try_text):
     broken = try_text.replace('tid: "T-0943"', 'tid: "T-0941"')
     issues = check_try(broken)
     assert any("3 张" in i for i in issues)
+
+
+# ---------------- T-0921：服务端签发 + 离线降级 ----------------
+
+
+def test_try_page_has_server_issue_and_offline_fallback(try_text):
+    assert 'fetch("/api/sandbox/claim"' in try_text
+    assert "服务端已签发" in try_text and "本地演示（离线）" in try_text
+    assert "verifyServerClaim" in try_text and "服务端验签通过" in try_text
+    # 在线优先，失败才退回本地（函数会提升，所以比较的是调用点：本地回退只在 catch 里、且位于在线请求之后）
+    online = try_text.index('fetch("/api/sandbox/claim", {')
+    fallback = try_text.rindex("localPick(t, who)")
+    assert online < fallback
+    assert "catch(function(){" in try_text[online:fallback]
+
+
+def test_missing_offline_label_is_red(try_text):
+    issues = check_try(try_text.replace("本地演示（离线）", "本地演示"))
+    assert any("离线" in i for i in issues)

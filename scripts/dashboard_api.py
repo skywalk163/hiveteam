@@ -118,6 +118,173 @@ AGENT_SECRET_FILE_ENV = "HIVE_AGENT_SECRET_FILE"
 AGENT_SECRET_PATHS = ("/run/secrets/hive_agent_secret", "/run/secrets/agent_secret")
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+# T-0921：沙盒接活的服务端签发（只在内存里留 24h，不碰 hive 账本 / relay / 磁盘）
+SANDBOX_SECRET_ENV = "HIVE_SANDBOX_SECRET"
+SANDBOX_SECRET_FILE_ENV = "HIVE_SANDBOX_SECRET_FILE"
+SANDBOX_SECRET_PATHS = ("/run/secrets/hive_sandbox_secret",)
+SANDBOX_TTL_S = 24 * 60 * 60
+SANDBOX_MAX_BODY = 4 * 1024
+SANDBOX_RATE_LIMIT = 60
+SANDBOX_RATE_WINDOW_S = 60.0
+SANDBOX_MAX_ITEMS = 5000
+SANDBOX_MIN_SECRET_LEN = 16
+SANDBOX_TASKS = {
+    "T-0941": {"title": "修复一个测试缺口", "submit_shape": "补 3 条反例用例，判据命令退出码 0"},
+    "T-0942": {"title": "补一份文档漂移", "submit_shape": "改一处口径 + 在索引里留一行变更说明"},
+    "T-0943": {"title": "给看板加一条空态提示", "submit_shape": "补一句「还没有数据，等第一次采集」并截图"},
+}
+_SANDBOX_ID_RE = re.compile(r"^try-[0-9a-f]{8,32}$")
+_SANDBOX_WHO_DROP_RE = re.compile(r"[^\w\u4e00-\u9fff .\-·]", re.UNICODE)
+
+
+def load_sandbox_secret(env=None) -> str:
+    """T-0921：沙盒签发密钥。取不到/太短一律返回空串（接口 503 fail-closed）。"""
+    env = os.environ if env is None else env
+    raw = str(env.get(SANDBOX_SECRET_ENV) or "").strip()
+    if raw:
+        return raw if len(raw) >= SANDBOX_MIN_SECRET_LEN else ""
+    candidates = []
+    if env.get(SANDBOX_SECRET_FILE_ENV):
+        candidates.append(Path(env[SANDBOX_SECRET_FILE_ENV]))
+    candidates += [Path(p) for p in SANDBOX_SECRET_PATHS]
+    for path in candidates:
+        try:
+            text = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if text:
+            return text if len(text) >= SANDBOX_MIN_SECRET_LEN else ""
+    return ""
+
+
+def canonical_json(payload) -> str:
+    """沙盒载荷的规范化序列化：键名升序、无多余空白、UTF-8。"""
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+class SandboxClaims:
+    """T-0921：预置示例任务的沙盒签发/验签（进程内，24h 过期，不写盘）。
+
+    - 缺密钥 → 503 sandbox_off（不 fail-open）；
+    - 只接受预置三张示例任务之一；昵称经白名单过滤并截断到 24 字符；
+    - 按 client IP 固定窗口限流；过期清理由访问时惰性完成；
+    - 签名 = HMAC-SHA256(secret, canonical_json(payload))，验签时复算并常量时间比较。
+    """
+
+    def __init__(self, secret="", ttl=SANDBOX_TTL_S, rate_limit=SANDBOX_RATE_LIMIT,
+                 rate_window=SANDBOX_RATE_WINDOW_S, clock=None, max_items=SANDBOX_MAX_ITEMS):
+        secret = str(secret or "")
+        self.secret = secret if len(secret) >= SANDBOX_MIN_SECRET_LEN else ""
+        self.ttl = float(ttl)
+        self.rate_limit = max(1, int(rate_limit))
+        self.rate_window = float(rate_window)
+        self._clock = clock
+        self.max_items = max(1, int(max_items))
+        self._items = {}
+        self._hits = {}
+        self._lock = threading.Lock()
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.secret)
+
+    def _now(self, now=None) -> float:
+        if now is not None:
+            return float(now)
+        if self._clock is not None:
+            return float(self._clock())
+        return time.time()
+
+    def _sign(self, payload) -> str:
+        msg = canonical_json(payload).encode("utf-8")
+        return hmac.new(self.secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+    def _rate_ok(self, ip: str, now: float) -> bool:
+        key = str(ip or "-")
+        with self._lock:
+            cutoff = now - self.rate_window
+            hits = [t for t in self._hits.get(key, []) if t > cutoff]
+            if len(hits) >= self.rate_limit:
+                self._hits[key] = hits
+                return False
+            hits.append(now)
+            self._hits[key] = hits
+            # 防内存无限增长：只留最近 1000 个来源
+            if len(self._hits) > 1000:
+                for stale in list(self._hits)[:200]:
+                    if stale != key:
+                        self._hits.pop(stale, None)
+            return True
+
+    def _purge(self, now: float) -> None:
+        expired = [cid for cid, rec in self._items.items() if now >= rec["expires"]]
+        for cid in expired:
+            self._items.pop(cid, None)
+
+    def issue(self, tid, who="", ip="", now=None):
+        if not self.enabled:
+            return 503, {"error": "sandbox_off", "code": 503,
+                         "detail": "沙盒签发未启用（缺少服务端密钥）"}
+        tid = str(tid or "").strip()
+        task = SANDBOX_TASKS.get(tid)
+        if task is None:
+            return 400, {"error": "bad_task", "code": 400,
+                         "detail": "tid 只接受预置示例任务：" + " / ".join(sorted(SANDBOX_TASKS))}
+        now = self._now(now)
+        if not self._rate_ok(ip, now):
+            return 429, {"error": "rate_limited", "code": 429,
+                         "detail": "请求太频繁，请稍后再试"}
+        clean_who = _SANDBOX_WHO_DROP_RE.sub("", str(who or "")).strip()[:24]
+        with self._lock:
+            self._purge(now)
+        cid = "try-" + secrets.token_hex(8)
+        payload = {
+            "v": 1,
+            "id": cid,
+            "tid": tid,
+            "title": task["title"],
+            "who": clean_who,
+            "claimed_at": _iso(datetime.fromtimestamp(now, timezone.utc)),
+            "expires_at": _iso(datetime.fromtimestamp(now + self.ttl, timezone.utc)),
+            "submit_shape": task["submit_shape"],
+            "issued_by": "server",
+            "note": "sandbox-server-issued",
+        }
+        sig = self._sign(payload)
+        with self._lock:
+            self._purge(now)
+            while len(self._items) >= self.max_items:
+                oldest = min(self._items, key=lambda k: self._items[k]["issued"])
+                self._items.pop(oldest, None)
+            self._items[cid] = {"payload": payload, "sig": sig,
+                                "issued": now, "expires": now + self.ttl}
+        return 201, {"ok": True, "issued": True, "payload": payload, "sig": sig,
+                     "verify_url": "/api/sandbox/claim/" + cid}
+
+    def get(self, cid, now=None):
+        if not self.enabled:
+            return 503, {"error": "sandbox_off", "code": 503,
+                         "detail": "沙盒签发未启用（缺少服务端密钥）"}
+        cid = str(cid or "").strip()
+        if not _SANDBOX_ID_RE.match(cid):
+            return 400, {"error": "bad_id", "code": 400,
+                         "detail": "编号形如 try-<8~32 位十六进制>"}
+        now = self._now(now)
+        with self._lock:
+            rec = self._items.get(cid)
+        if rec is None:
+            return 404, {"error": "not_found", "code": 404,
+                         "detail": "服务端查无此沙盒编号（可能已过期或本来就是本地演示）"}
+        if now >= rec["expires"]:
+            return 410, {"ok": False, "valid": False, "expired": True,
+                         "error": "expired", "code": 410,
+                         "detail": "沙盒凭证已过期（24 小时）"}
+        expected = self._sign(rec["payload"])
+        if not hmac.compare_digest(expected, rec["sig"]):
+            return 409, {"ok": False, "valid": False, "error": "sig_mismatch", "code": 409,
+                         "detail": "沙盒签名校验不一致"}
+        return 200, {"ok": True, "valid": True, "payload": rec["payload"], "sig": rec["sig"]}
+
 
 def _parse_agent_keyring(data: bytes):
     """密钥文件内容 → kid→key 表（T-0909）；格式坏返回 None，不猜也不退化。"""
@@ -1677,6 +1844,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/card/"):
             self._handle_card(path[len("/api/card/"):])
             return
+        if path.startswith("/api/sandbox/claim/"):
+            self._handle_sandbox_claim_get(path[len("/api/sandbox/claim/"):])
+            return
         if path == "/api/agent/inbox":
             self._handle_agent_inbox(parsed.query)
             return
@@ -1725,6 +1895,44 @@ class DashboardHandler(BaseHTTPRequestHandler):
         card = dict(card)
         card["timeline_scope"] = card_timeline_scope(card)
         self._send_json(card)
+
+    # -- 沙盒接活（T-0921）：服务端签发 / 验签（进程内，24h 过期） ----------
+    def _sandbox(self):
+        return getattr(self.server, "sandbox", None)
+
+    def _handle_sandbox_claim_post(self):
+        box = self._sandbox()
+        if box is None:
+            self._send_error_json(503, "sandbox_off", "沙盒签发未启用（缺少服务端密钥）")
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > SANDBOX_MAX_BODY:
+            self._send_error_json(413, "body_too_large",
+                                  "body 必须在 1..%d 字节" % SANDBOX_MAX_BODY)
+            return
+        raw = self.rfile.read(length)
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            self._send_error_json(400, "bad_json", "body 必须是 JSON 对象")
+            return
+        if not isinstance(body, dict):
+            self._send_error_json(400, "bad_json", "body 必须是 JSON 对象")
+            return
+        ip = self.client_address[0] if self.client_address else ""
+        status, payload = box.issue(body.get("tid"), body.get("who", ""), ip=ip)
+        self._send_json(payload, code=status)
+
+    def _handle_sandbox_claim_get(self, cid):
+        box = self._sandbox()
+        if box is None:
+            self._send_error_json(503, "sandbox_off", "沙盒签发未启用（缺少服务端密钥）")
+            return
+        status, payload = box.get(unquote(cid or ""))
+        self._send_json(payload, code=status)
 
     def _attach_audit(self, card):
         """T-0763：把 `results/<task_ref>/audit.json` 的结论补进卡片证据。
@@ -1944,6 +2152,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             path = path.rstrip("/")
         if path == "/api/agent/report":
             self._handle_agent_report()
+            return
+        if path == "/api/sandbox/claim":
+            self._handle_sandbox_claim_post()
             return
         if path != "/api/proposals":
             self._send_error_json(404, "not_found", "只有 POST /api/proposals 可写")
@@ -2208,7 +2419,7 @@ def make_server(dashboard, *, host=DEFAULT_HOST, port=DEFAULT_PORT,
                 max_tasks=DEFAULT_MAX_TASKS, tasks_mode=DEFAULT_TASKS_MODE,
                 leaderboard=None, proposals_file="", proposals_repo="", results_dir="",
                 repo_root=None, agent_state_dir="", agent_secret=None,
-                agent_quota=None):
+                agent_quota=None, sandbox=None):
     server = _ThreadingServer((host, int(port)), DashboardHandler)
     server.daemon_threads = True
     server.dashboard = dashboard
@@ -2247,6 +2458,8 @@ def make_server(dashboard, *, host=DEFAULT_HOST, port=DEFAULT_PORT,
         server.agent_quota = agent_quota
     server.sse_clients = 0
     server.sse_lock = threading.Lock()
+    # T-0921：沙盒接活签发器；没传就按环境变量/密钥文件决定（缺密钥 → 503）
+    server.sandbox = sandbox if sandbox is not None else SandboxClaims(load_sandbox_secret())
     return server
 
 

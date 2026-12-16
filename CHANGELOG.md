@@ -4,6 +4,9 @@
 
 ## 2026-12-16
 
+- `feat(T-0921)`：沙盒接活服务端签发：`POST /api/sandbox/claim`（预置 T-0941~T-0943 + 昵称白名单 ≤24 字符；进程内 24h 过期；按 IP 限流 60/60s；HMAC-SHA256 签名；缺密钥 503 `sandbox_off` fail-closed）与 `GET /api/sandbox/claim/<id>` 验签（409 篡改 / 410 过期 / 404 查无）；`try.html` 在线优先服务端签发并标注「服务端已签发」，失败退回「本地演示（离线）」不冒充，回放时调服务端验签并顺带修复回放哈希把 `hash` 字段算进去的问题。判据：`python -m pytest -q tests/test_sandbox_claim.py tests/test_try_page.py tests/test_dashboard_api.py`。
+  为什么：原 `/try.html` 凭证只在浏览器 localStorage 生成，评委容易当成「本地假数据」；服务端认过的编号可被任何人验签。
+
 - `fix(T-0920)`：看板首屏运维条降级口径 + 战绩榜结构化空态：`bridge_state=missing` 写「本次未采集」（中性，注明不代表故障）、`contract_violations=null` 写「未上报」、`sse_clients=0` 写「0 个 · 空闲」（不再告警）；`LeaderboardFile` 缺文件返回 `reason:"not_initialized"`、损坏返回 `snapshot_unreadable`，不回文件系统路径或原始异常文本；页面角标显示「尚未初始化」。判据：`python -m pytest -q tests/test_dashboard_metrics.py tests/test_dashboard_html.py tests/test_dashboard_api.py`。
   为什么：线上首屏裸奔 `? bridge 未运行 / ? 契约违规 未知 / ▲ SSE 0 个`，战绩榜把 `[Errno 2] ... '/hive/.hive/reputation.json'` 直接回给公网，评委第一眼像系统坏了还泄路径。
 

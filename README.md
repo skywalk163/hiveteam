@@ -6,7 +6,7 @@
 
 **线上看板**：<https://hiveteam.quye.com/dashboard>（同域 relay + 只读 API + SSE 实时推送；现场证据见 [docs/p3-看板联调.md](docs/p3-看板联调.md)）
 
-**参赛三页（G6，线上已开）**：`/try.html` 沙盒接活（演示，产出可回放编号）· `/proof.html?tid=T-0894` 验卡（免登录、现取不缓存；created / claimed 缺段按 `timeline_scope` 如实标注数据边界，不补造时间）· `/report.html` 战报卡（真实数字 + 导出 PNG）
+**参赛三页（G6，线上已开）**：`/try.html` 沙盒接活（演示，产出可回放编号；在线时 `POST /api/sandbox/claim` 服务端 HMAC 签发/24h/限流，缺密钥 503 fail-closed，离线降级明确标注「本地演示（离线）」）· `/proof.html?tid=T-0894` 验卡（免登录、现取不缓存；created / claimed 缺段按 `timeline_scope` 如实标注数据边界，不补造时间）· `/report.html` 战报卡（真实数字 + 导出 PNG）
 
 **OPC 价值页与商业计划（T-0918）**：`/value.html` 给独立创业者算省时 / 省钱的 ROI 估算（纯本机、不上传）与三档拟定方案；配套精简商业计划书见 [docs/BP-OPC商业计划书.md](docs/BP-OPC商业计划书.md)
 

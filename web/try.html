@@ -87,8 +87,8 @@
 
   <p class="notice" id="notice">
     <b>这是演示，不会真的派活给我们的 agent。</b>
-    编号与回放链接只在你自己的浏览器里生成；用来让你确认「接活 → 交付 → 验收」这三步的字段长什么样。
-    真链上每一步都会写进事件库，可在验卡页逐条核对。
+    在线时编号由服务端签发并做 HMAC 签名（只存内存、24 小时自动过期，不写 hive 账本）；连不上服务端时退回「本地演示（离线）」，页面会明确标注，不冒充已签发。
+    用来让你确认「接活 → 交付 → 验收」这三步的字段长什么样。真链上每一步都会写进事件库，可在验卡页逐条核对。
   </p>
 
   <div class="expired" id="expiredBar" hidden>
@@ -103,7 +103,7 @@
       <label for="nick" class="sub">领取人昵称（可留空，只存在你本机）</label>
     </div>
     <input type="text" id="nick" maxlength="24" placeholder="比如：路过的评委" autocomplete="off">
-    <p class="hint">昵称只写进本次演示的载荷，不上传、不落库。</p>
+    <p class="hint">本地演示时昵称只存在本机；服务端签发时昵称随沙盒凭证临时保存 24 小时（不写 hive 账本、不采集联系方式）。</p>
   </section>
 
   <section id="result" hidden>
@@ -111,7 +111,9 @@
     <div class="panel">
       <dl class="kv">
         <dt>编号</dt><dd class="mono" id="rId"></dd>
+        <dt>签发状态</dt><dd id="rMode"></dd>
         <dt>领取时间</dt><dd class="mono" id="rAt"></dd>
+        <dt>过期时间</dt><dd class="mono" id="rExp"></dd>
         <dt>任务</dt><dd class="mono" id="rTask"></dd>
         <dt>领取人</dt><dd id="rWho"></dd>
         <dt>SHA-256</dt><dd class="mono" id="rHash"></dd>
@@ -151,6 +153,7 @@
     <div class="panel">
       <dl class="kv">
         <dt>编号</dt><dd class="mono" id="pId"></dd>
+        <dt>签发状态</dt><dd id="pMode"></dd>
         <dt>领取时间</dt><dd class="mono" id="pAt"></dd>
         <dt>任务</dt><dd class="mono" id="pTask"></dd>
         <dt>领取人</dt><dd id="pWho"></dd>
@@ -163,7 +166,7 @@
 
   <footer>
     <span>G6 · hiveteam</span>
-    <span>演示数据只在本机 · 24 小时过期</span>
+    <span>本地演示不上传 · 服务端签发 24 小时过期</span>
   </footer>
 </div>
 
@@ -275,13 +278,22 @@
 
   function show(el, on){ el.hidden = !on; }
 
+  function modeText(rec){
+    var isServer = rec && (rec.source === "server" || (rec.payload && rec.payload.issued_by === "server"));
+    return isServer
+      ? "服务端已签发（HMAC 签名，24 小时过期；可用回放链接验签）"
+      : "本地演示（离线）——未在服务端登记";
+  }
+
   function fillResult(rec){
     show($("pick"), false);
     show($("replay"), false);
     show($("result"), true);
     var p = rec.payload;
     $("rId").textContent = p.id;
+    $("rMode").textContent = modeText(rec);
     $("rAt").textContent = p.claimed_at;
+    $("rExp").textContent = p.expires_at || "本机记录时间 + 24 小时";
     $("rTask").textContent = p.tid + " · " + p.title;
     $("rWho").textContent = p.who || "（未填，匿名）";
     $("rHash").textContent = rec.hash || "哈希不可用（当前上下文没有 WebCrypto）";
@@ -298,9 +310,7 @@
     }
   }
 
-  function pick(i){
-    var t = TASKS[i];
-    var who = ($("nick").value || "").trim().slice(0, 24);
+  function localPick(t, who){
     var payload = {
       v: 1,
       id: "try-" + randHex(4),
@@ -309,13 +319,62 @@
       who: who,
       claimed_at: nowIso(),
       submit_shape: t.submit,
+      issued_by: "local",
       note: "demo-only"
     };
     var text = canonical(payload);
     sha256(text).then(function(h){
-      var rec = { payload: payload, hash: h, created_ms: Date.now() };
+      var rec = { payload: payload, hash: h, source: "local", sig: "", created_ms: Date.now() };
       save(rec);
       fillResult(rec);
+    });
+  }
+
+  function pick(i){
+    var t = TASKS[i];
+    var who = ($("nick").value || "").trim().slice(0, 24);
+    // 先请服务端签发；失败/未启用时退回本地演示，并在结果里如实标注「本地演示（离线）」。
+    fetch("/api/sandbox/claim", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept": "application/json" },
+      body: JSON.stringify({ tid: t.tid, who: who })
+    }).then(function(res){
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return res.json();
+    }).then(function(data){
+      if (!data || data.issued !== true || !data.payload || !data.payload.id) {
+        throw new Error("服务端返回格式不对");
+      }
+      var payload = data.payload;
+      return sha256(canonical(payload)).then(function(h){
+        var rec = { payload: payload, hash: h, source: "server", sig: data.sig || "", created_ms: Date.now() };
+        save(rec);
+        fillResult(rec);
+      });
+    }).catch(function(){
+      localPick(t, who);
+    });
+  }
+
+  function verifyServerClaim(cid){
+    return fetch("/api/sandbox/claim/" + encodeURIComponent(cid), {
+      cache: "no-store", headers: { "Accept": "application/json" }
+    }).then(function(res){
+      if (res.status === 410) {
+        return { ok: false, html: '<span class="bad">服务端记录已过期</span>：超过 24 小时。' };
+      }
+      if (res.status === 404) {
+        return { ok: false, html: '<span class="bad">服务端查无此编号</span>：可能是本地演示，或记录已清理。' };
+      }
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return res.json().then(function(data){
+        if (data && data.valid === true) {
+          return { ok: true, html: '<span class="ok">服务端验签通过</span>：编号在服务端沙盒存在（24 小时内）且签名一致。' };
+        }
+        return { ok: false, html: '<span class="bad">服务端验签未通过</span>。' };
+      });
+    }).catch(function(){
+      return { ok: false, html: '<span class="bad">服务端验签不可用</span>：当前无法确认这条凭证在服务端登记过。' };
     });
   }
 
@@ -326,33 +385,52 @@
     try {
       var p = JSON.parse(unb64url(m[1]));
       if (!p || !p.id || !p.tid) return false;
-      rec = { payload: p, hash: p.hash || null, created_ms: null };
+      rec = { payload: p, hash: p.hash || null, created_ms: null,
+              source: p.issued_by === "server" ? "server" : "local" };
     } catch (e) { return false; }
     show($("pick"), false);
     show($("result"), false);
     show($("replay"), true);
     show($("expiredBar"), false);
     $("pId").textContent = rec.payload.id;
+    $("pMode").textContent = (rec.payload.issued_by === "server")
+      ? "服务端已签发（以下方验签结果为准）"
+      : "本地演示（离线）——未在服务端登记";
     $("pAt").textContent = rec.payload.claimed_at;
     $("pTask").textContent = rec.payload.tid + " · " + rec.payload.title;
     $("pWho").textContent = rec.payload.who || "（未填，匿名）";
+    var parts = [];
+    function flush(){
+      $("pVerify").innerHTML = parts.filter(Boolean).join("<br>");
+    }
     // 回放时重算一次：能对上才说「一致」，对不上就直说，不猜。
+    // 注意：回放链接把 hash 也塞进了 payload 里，重算前必须摘掉，否则永远不一致。
     var claimed = rec.payload.hash || "";
-    sha256(canonical(rec.payload)).then(function(h){
+    var payloadForHash = JSON.parse(JSON.stringify(rec.payload));
+    delete payloadForHash.hash;
+    sha256(canonical(payloadForHash)).then(function(h){
       if (!h) {
         $("pHash").textContent = claimed || "哈希不可用";
-        $("pVerify").textContent = "本机没有 WebCrypto，无法复核载荷；下面的字段是链接里原样带过来的。";
+        parts.push("本机没有 WebCrypto，无法复核载荷；下面的字段是链接里原样带过来的。");
       } else if (!claimed) {
         $("pHash").textContent = h;
-        $("pVerify").textContent = "链接里没有带哈希，这里显示的是本机重算值，不能证明它没被改过。";
+        parts.push("链接里没有带哈希，这里显示的是本机重算值，不能证明它没被改过。");
       } else if (claimed === h) {
         $("pHash").textContent = h;
-        $("pVerify").innerHTML = '<span class="ok">哈希一致</span>：这份载荷从生成到现在没有被改过。';
+        parts.push('<span class="ok">哈希一致</span>：这份载荷从生成到现在没有被改过。');
       } else {
         $("pHash").textContent = h;
-        $("pVerify").innerHTML = '<span class="bad">哈希不一致</span>：链接被改过，或生成时用的不是同一套规范化规则。';
+        parts.push('<span class="bad">哈希不一致</span>：链接被改过，或生成时用的不是同一套规范化规则。');
       }
+      flush();
     });
+    if (rec.payload.issued_by === "server" && rec.payload.id) {
+      verifyServerClaim(rec.payload.id).then(function(msg){
+        parts.push(msg.html);
+        flush();
+        if (!msg.ok) $("pMode").textContent = "服务端验签未通过或不可用（不影响本地哈希校验）";
+      });
+    }
     return true;
   }
 
