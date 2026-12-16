@@ -794,6 +794,35 @@ def _card_detail(card: dict) -> dict:
     return public_projection.project_card(enriched, detail=True, mask=mask_agent)
 
 
+TIMELINE_SCOPE_NOTE = (
+    "本页数据源是 /api/card 的公开快照（状态 + 结果记录）：历史 created / claimed "
+    "若未入库，就如实写「该卡无此段记录」，不补零、不估时、不拿验收开始时间冒充认领时间。"
+)
+
+
+def card_timeline_scope(card: dict) -> dict:
+    """T-0919：告诉验卡页每个时间线段在数据源里的真实覆盖情况。
+
+    只描述「给了 / 没给 / 有 agent 没时刻」，不推导、不补造时间。
+    """
+    card = card if isinstance(card, dict) else {}
+    created = str(card.get("created") or "").strip()
+    claimed_at = str(card.get("claimed_at") or "").strip()
+    claim_agent = str(card.get("claim_agent") or "").strip()
+    if claimed_at:
+        claimed = "included"
+    elif claim_agent:
+        claimed = "agent_without_time"
+    else:
+        claimed = "not_in_snapshot"
+    return {
+        "created": "included" if created else "not_in_snapshot",
+        "claimed": claimed,
+        "source": "hive-status+result",
+        "note": TIMELINE_SCOPE_NOTE,
+    }
+
+
 def _repo_key(sync: dict) -> str:
     path = str(sync.get("repo_path") or "").rstrip("/\\")
     if path:
@@ -1681,6 +1710,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_error_json(404, "card_not_found", f"没有这张卡：{tid}")
             return
         self._attach_audit(card)
+        # T-0919：时间线数据边界随响应一起给，页面不用猜哪些段是「快照没含」
+        card = dict(card)
+        card["timeline_scope"] = card_timeline_scope(card)
         self._send_json(card)
 
     def _attach_audit(self, card):

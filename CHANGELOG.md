@@ -4,6 +4,9 @@
 
 ## 2026-12-16
 
+- `fix(T-0919)`：验卡页新增「数据边界」面板与 `timeline_scope` 读取：`/api/card/<tid>` 随卡返回 `timeline_scope`（created / claimed 的 included / not_in_snapshot / agent_without_time），缺段时写明「公开快照未含创建时间 / 认领段」并收紧副标题，不再宣称已有完整证据链；不补零、不估时、不拿验收开始时间冒充认领时间。判据：`python -m pytest -q tests/test_proof_page.py tests/test_try_page.py tests/test_report_page.py`。
+  为什么：线上验卡页对 T-0915 的 created / claimed 都写「该卡无此段记录」，和「一张卡=一条证据链」的宣传口径冲突；数据源确实没给就如实说清边界。
+
 - `feat(T-0918)`：新增 OPC 价值落地页 `web/value.html`（纯本机 ROI 省时计算器 + 三档拟定方案 + 真实底数，自包含无追踪）与精简商业计划书 `docs/BP-OPC商业计划书.md`（市场分析 / 产品介绍 / 盈利模式 / 实施计划 / 个人独立可行性），看板顶栏加唯一入口 `#valueEntry`。判据：`python -m pytest -q tests/test_value_page.py tests/test_try_page.py`。
   为什么：hiveteam 能证明「技术很酷、闭环很真」，但还缺一页直接回答独立创业者那句「这怎么让我赚到钱或省出时间」；价格与收益全部标估算/拟定、不上传不承诺。
 

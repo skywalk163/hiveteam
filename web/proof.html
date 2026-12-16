@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="hiveteam-build" content="unknown/unknown">
-<title>验卡 · 一张卡的证据链</title>
+<title>验卡 · 一张卡的公开快照</title>
 <style>
   :root{
     --bg:#070d19;--panel:#0f1a2b;--panel2:#122136;--line:#1e2f47;
@@ -75,7 +75,7 @@
 <div class="wrap">
   <header>
     <h1>验卡</h1>
-    <span class="sub">一张卡的证据链：谁领的、交了什么、判据怎么过</span>
+    <span class="sub">一张卡的公开快照：谁经手、交了什么、判据怎么过（查得到的才写）</span>
   </header>
 
   <div id="stateEmpty" class="empty" hidden>
@@ -96,6 +96,11 @@
       </header>
       <h2 id="title" style="margin:10px 0 0"></h2>
       <div class="row"><span class="hint" id="repoLine"></span></div>
+    </section>
+
+    <section class="panel" id="scopePanel">
+      <h2>数据边界</h2>
+      <p class="hint" id="scopeNote">本页只读 /api/card/&lt;tid&gt; 的公开快照（状态 + 结果记录）。创建（created）与认领（claimed）属于历史事件：快照没给就写「该卡无此段记录」，不补零、不估时、不拿验收开始时间冒充认领时间；快照给了就按原值显示。</p>
     </section>
 
     <section class="panel">
@@ -187,15 +192,25 @@
 
   function renderTimeline(c){
     var rows = [];
-    rows.push(tl("created", c.created ? '<span class="mono">' + esc(c.created) + '</span>' : "该卡无此段记录", !c.created));
+    var scope = (c.timeline_scope && typeof c.timeline_scope === "object") ? c.timeline_scope : {};
+    var note = $("scopeNote");
+    if (note && scope.note) note.textContent = scope.note;
+
+    var createdMissing = scope.created === "not_in_snapshot"
+      ? '该卡无此段记录 <span class="hint">（公开快照未含创建时间）</span>'
+      : "该卡无此段记录";
+    rows.push(tl("created", c.created ? '<span class="mono">' + esc(c.created) + '</span>' : createdMissing, !c.created));
 
     var agent = c.claim_agent || "";
     if (!agent) {
-      rows.push(tl("claimed", "该卡无此段记录", true));
+      var claimMissing = scope.claimed === "not_in_snapshot"
+        ? '该卡无此段记录 <span class="hint">（公开快照未含认领段）</span>'
+        : "该卡无此段记录";
+      rows.push(tl("claimed", claimMissing, true));
     } else if (c.claimed_at) {
       rows.push(tl("claimed", esc(agent) + ' · <span class="mono">' + esc(c.claimed_at) + '</span>', false));
     } else {
-      // 接口没给领取时刻，就说没给；不拿 updated_at 冒充。
+      // 接口没给领取时刻，就说没给；不拿 updated_at / 验收开始时间冒充。
       rows.push(tl("claimed", esc(agent) + ' · <span class="hint">接口未给领取时刻</span>', false));
     }
 
