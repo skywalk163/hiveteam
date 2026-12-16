@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hiveteam.local/contracts/collab-event.schema.json",
+  "title": "hiveteam cross-OPC signed collaboration event v1",
+  "description": "完整 Nostr 事件外壳（根）+ content 结构（$defs.content，对 event.content 解析后的 JSON 校验）。kind 恒为 30078，唯一 d 槽 collab-<thread>-<seq>。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "pubkey", "created_at", "kind", "tags", "content", "sig"],
+  "properties": {
+    "id": { "$ref": "#/$defs/hex64" },
+    "pubkey": { "$ref": "#/$defs/hex64" },
+    "created_at": { "type": "integer", "minimum": 1 },
+    "kind": { "const": 30078 },
+    "tags": {
+      "type": "array",
+      "minItems": 5,
+      "maxItems": 12,
+      "items": { "$ref": "#/$defs/tag" }
+    },
+    "content": { "type": "string", "minLength": 2, "maxLength": 8192 },
+    "sig": { "type": "string", "pattern": "^[0-9a-f]{128}$" }
+  },
+  "$defs": {
+    "hex64": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "tag": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 3,
+      "items": { "type": "string" }
+    },
+    "content": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema", "type", "thread", "seq", "from_party", "to_party",
+        "agent", "role", "task_ref", "prev", "artifact_digest", "note"
+      ],
+      "properties": {
+        "schema": { "const": "hiveteam.collab-event/v1" },
+        "type": { "enum": ["dispatch", "delivery", "change_request", "change_accept", "change_reject"] },
+        "thread": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+        "seq": { "type": "integer", "minimum": 1 },
+        "from_party": { "$ref": "#/$defs/hex64" },
+        "to_party": { "$ref": "#/$defs/hex64" },
+        "agent": { "$ref": "#/$defs/hex64" },
+        "role": { "enum": ["acquisition", "delivery", "review", "reserve"] },
+        "task_ref": { "type": "string", "maxLength": 64, "pattern": "^$|^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$" },
+        "prev": { "$ref": "#/$defs/hex64" },
+        "artifact_digest": { "type": "string", "pattern": "^$|^[0-9a-f]{64}$" },
+        "note": { "type": "string", "maxLength": 1000 }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "delivery" } }, "required": ["type"] },
+          "then": { "properties": { "artifact_digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } }
+        }
+      ]
+    }
+  }
+}
