@@ -36,10 +36,10 @@ DOMAIN="${DOMAIN:-hiveteam.quye.com}"
 BACKUP_ROOT="${BACKUP_ROOT:-$API_DIR/.deploy-backups}"
 
 # 只部署看板层这几个文件；加文件先想清楚「谁在挂它」，别让脚本变成万能 rsync。
-# G6 三页（try/proof/report）与 dashboard.html 一样有两处副本：Caddy 的 /srv/dashboard
+# G6 三页 + OPC 价值页（try/proof/report/value）与 dashboard.html 一样有两处副本：Caddy 的 /srv/dashboard
 # 与 API 容器的 --web-dir，漏一处就会出现「Caddy 新、API 旧」的观感分裂。
 FILES=(scripts/dashboard_api.py scripts/agent_inbox.py scripts/agent_token.py scripts/agent_quota.py
-       web/dashboard.html web/try.html web/proof.html web/report.html)
+       web/dashboard.html web/try.html web/proof.html web/report.html web/value.html)
 
 SRC=""
 DRY_RUN=1          # 默认只演不练；真部署必须显式 --apply
@@ -152,6 +152,7 @@ targets_for() {
     web/try.html)             printf '%s\n' "$WEB_DIR/try.html" "$API_WEB_DIR/try.html" ;;
     web/proof.html)           printf '%s\n' "$WEB_DIR/proof.html" "$API_WEB_DIR/proof.html" ;;
     web/report.html)          printf '%s\n' "$WEB_DIR/report.html" "$API_WEB_DIR/report.html" ;;
+    web/value.html)           printf '%s\n' "$WEB_DIR/value.html" "$API_WEB_DIR/value.html" ;;
     *) die 4 "没有为 $1 定义落点（先改本脚本的 targets_for，别猜）" ;;
   esac
 }
@@ -273,9 +274,9 @@ verify() {
   fi
   log "页面字节一致：${want:0:12}（逐字节比对）"
 
-  # 5) G6 三页：既要 200，也要和磁盘逐字节一致（防止 Caddy 挂错目录）
+  # 5) G6 三页 + OPC 价值页：既要 200，也要和磁盘逐字节一致（防止 Caddy 挂错目录）
   local page
-  for page in try proof report; do
+  for page in try proof report value; do
     want="$(sha256sum "$WEB_DIR/$page.html" | cut -d' ' -f1)"
     served="$(curl -fsS -m 30 "https://$DOMAIN/$page.html" | sha256sum | cut -d' ' -f1)"
     if [ "$served" != "$want" ]; then
