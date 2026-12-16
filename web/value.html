@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="hiveteam-build" content="unknown/unknown">
+<title>值多少 · 蜂巢小队 OPC 价值页</title>
+<style>
+  :root{
+    --bg:#070d19;--panel:#0f1a2b;--panel2:#122136;--line:#1e2f47;
+    --text:#e9f2ff;--muted:#8fa6c4;--dim:#5f7590;
+    --cyan:#38e1ff;--green:#37e0a0;--amber:#ffc247;--red:#ff6b7a;--violet:#a78bfa;
+    --radius:14px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:
+      radial-gradient(1000px 520px at 10% -10%, #10233d 0%, transparent 60%),
+      radial-gradient(800px 420px at 92% 0%, #0d2a3a 0%, transparent 55%),
+      var(--bg);
+    color:var(--text);
+    font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+    font-size:16px;line-height:1.6;min-height:100vh;
+  }
+  .wrap{max-width:960px;margin:0 auto;padding:22px 18px 48px}
+  a{color:var(--cyan)}
+  header{display:flex;flex-wrap:wrap;gap:10px;align-items:baseline;margin-bottom:6px}
+  h1{font-size:28px;margin:0;letter-spacing:.4px}
+  .sub{color:var(--muted);font-size:14px}
+  h2{font-size:19px;margin:30px 0 12px}
+  h3{margin:0;font-size:16px}
+  .hero{
+    margin:16px 0 8px;padding:18px 18px;border:1px solid var(--line);border-radius:var(--radius);
+    background:linear-gradient(135deg, rgba(22,72,96,.45), rgba(15,26,43,.9));
+  }
+  .hero .big{font-size:22px;font-weight:700;line-height:1.45;margin:0 0 8px}
+  .hero p{margin:0;color:var(--muted);font-size:15px}
+  .values{display:grid;grid-template-columns:1fr;gap:12px}
+  .card{
+    border:1px solid var(--line);border-radius:var(--radius);background:var(--panel);
+    padding:16px;display:flex;flex-direction:column;gap:8px;
+  }
+  .card p{margin:0;color:var(--muted);font-size:14px}
+  .card .tagline{color:var(--cyan);font-weight:600;font-size:15px}
+  .card a{font-size:14px;text-decoration:none}
+  .card a:hover{text-decoration:underline}
+  .panel{
+    border:1px solid var(--line);border-radius:var(--radius);background:var(--panel);padding:16px;
+  }
+  .calc{display:grid;grid-template-columns:1fr;gap:12px}
+  .field{display:flex;flex-direction:column;gap:6px}
+  .field label{color:var(--muted);font-size:14px}
+  .field input{
+    min-height:44px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);
+    background:#0b1626;color:var(--text);font-size:16px;width:100%;
+  }
+  .field input:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+  .result{
+    margin-top:14px;border:1px solid rgba(56,225,255,.35);border-radius:12px;
+    background:rgba(22,72,96,.32);padding:14px 16px;
+  }
+  .result .nums{display:grid;grid-template-columns:1fr;gap:8px;margin-top:8px}
+  .num{font-size:14px;color:var(--muted)}
+  .num b{display:block;font-size:22px;color:var(--text)}
+  .num .unit{font-size:13px;color:var(--dim);font-weight:400}
+  .note{color:var(--dim);font-size:13px;margin-top:10px}
+  .plans{display:grid;grid-template-columns:1fr;gap:12px}
+  .plan{
+    border:1px solid var(--line);border-radius:var(--radius);background:var(--panel);
+    padding:16px;display:flex;flex-direction:column;gap:8px;
+  }
+  .plan.featured{border-color:rgba(56,225,255,.55);background:var(--panel2)}
+  .price{font-size:20px;font-weight:700}
+  .price small{font-size:13px;color:var(--dim);font-weight:400}
+  .plan ul{margin:4px 0 0;padding-left:18px;color:var(--muted);font-size:14px}
+  .plan li{margin:3px 0}
+  .badge{display:inline-block;font-size:12px;color:var(--amber);border:1px solid #4a3a1a;background:#241a09;border-radius:999px;padding:2px 10px;width:max-content}
+  .evidence{
+    display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin-top:12px;
+  }
+  .ev{border:1px solid var(--line);border-radius:12px;background:var(--panel2);padding:12px}
+  .ev b{display:block;font-size:22px}
+  .ev span{color:var(--dim);font-size:13px}
+  .cta{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+  .btn{
+    display:inline-flex;align-items:center;justify-content:center;gap:8px;
+    min-height:44px;padding:10px 16px;border-radius:10px;cursor:pointer;
+    border:1px solid var(--line);background:#111f33;color:#d7e6fa;font-size:15px;
+    text-decoration:none;
+  }
+  .btn:hover{border-color:#31547a;background:#16283f}
+  .primary{border-color:rgba(56,225,255,.55);background:rgba(22,72,96,.55);color:#d6f7ff;font-weight:600}
+  code{font-family:ui-monospace,Consolas,monospace;font-size:13px;color:#bfe6ff}
+  footer{margin-top:32px;color:var(--dim);font-size:13px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+  @media (min-width:720px){
+    .values{grid-template-columns:repeat(3,1fr)}
+    .plans{grid-template-columns:repeat(3,1fr)}
+    .calc{grid-template-columns:repeat(4,1fr)}
+    .result .nums{grid-template-columns:repeat(3,1fr)}
+    .evidence{grid-template-columns:repeat(4,1fr)}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>蜂巢小队 · 给独立创业者的省时账本</h1>
+    <span class="sub">OPC（一人公司）的 Agent 协作工作台</span>
+  </header>
+
+  <section class="hero" aria-label="一句话价值">
+    <p class="big">一个人的公司，一支 AI 队伍，一本可查验的账。</p>
+    <p>把「派活—接活—交付—验收」做成一条有编号、有门禁、能点开复核的流水线：省时间、少返工、协作能对账。下面这张计算器只做一件事——算算你每周能省回多少小时。</p>
+  </section>
+
+  <section aria-label="三个价值">
+    <h2>它帮你省在哪</h2>
+    <div class="values">
+      <div class="card">
+        <h3>省时间</h3>
+        <span class="tagline">不用逐个追进度</span>
+        <p>一张卡就是一个任务：谁领的、做到哪、交了什么，全在一页只读看板上。省掉在聊天记录和表格之间来回翻的时间。</p>
+        <a href="/dashboard">看真实看板 →</a>
+      </div>
+      <div class="card">
+        <h3>少返工</h3>
+        <span class="tagline">交付先过机器门禁</span>
+        <p>验收看判据命令的退出码，不看 AI 说没说「做完了」；改到范围外会被拦下，每张卡都能点开复核。</p>
+        <a href="/proof.html?tid=T-0915">验一张真卡 →</a>
+      </div>
+      <div class="card">
+        <h3>能对账分钱</h3>
+        <span class="tagline">协作者之间留证据</span>
+        <p>跨 OPC 派发、交付、变更全程签名留痕；分润按角色绑定并带证据调权，只出对账单与门禁判定，不碰真实资金。</p>
+        <a href="/try.html">5 分钟试一次 →</a>
+      </div>
+    </div>
+  </section>
+
+  <section aria-label="ROI 省时计算器">
+    <h2>算一算：每月能省多少时间 / 多少钱</h2>
+    <div class="panel">
+      <div class="calc">
+        <div class="field">
+          <label for="cardsPerWeek">每周任务卡数</label>
+          <input id="cardsPerWeek" type="number" min="0" max="5000" step="1" value="8" inputmode="numeric">
+        </div>
+        <div class="field">
+          <label for="minutesPerCard">每张卡对账 / 催进度（分钟）</label>
+          <input id="minutesPerCard" type="number" min="0" max="1440" step="1" value="25" inputmode="numeric">
+        </div>
+        <div class="field">
+          <label for="hourlyRate">你的时薪（元 / 小时）</label>
+          <input id="hourlyRate" type="number" min="0" max="100000" step="1" value="100" inputmode="numeric">
+        </div>
+        <div class="field">
+          <label for="savePct">预计节省比例（%）</label>
+          <input id="savePct" type="number" min="0" max="100" step="1" value="60" inputmode="numeric">
+        </div>
+      </div>
+      <div class="result" role="status" aria-live="polite">
+        <div style="font-size:14px;color:var(--muted)">按每月 4.33 周估算：</div>
+        <div class="nums">
+          <div class="num"><b id="outHours">--</b><span class="unit">每月省下小时数</span></div>
+          <div class="num"><b id="outMoney">--</b><span class="unit">每月省下金额（估算）</span></div>
+          <div class="num"><b id="outYear">--</b><span class="unit">年化省下金额（估算）</span></div>
+        </div>
+      </div>
+      <p class="note">口径：每月省下小时数 = 每周卡数 × 4.33 × 每卡分钟数 ÷ 60 × 节省比例；金额 = 小时数 × 时薪。
+        <b>这是估算，不是承诺</b>；输入只在你本机浏览器里计算，<b>不上传任何数据</b>，也不写入存储。</p>
+    </div>
+  </section>
+
+  <section aria-label="三档方案">
+    <h2>三档方案</h2>
+    <div class="plans">
+      <div class="plan">
+        <h3>免费开源版</h3>
+        <div class="price">¥0 <small>MIT 开源</small></div>
+        <p class="card" style="border:0;background:none;padding:0;color:var(--muted);font-size:14px;margin:0">适合开发者与想先试的个人。</p>
+        <ul>
+          <li>开源自托管 hive 任务总线</li>
+          <li>公开看板只读投影</li>
+          <li>沙盒接活与验卡页</li>
+          <li>自备服务器，按文档部署</li>
+        </ul>
+      </div>
+      <div class="plan featured">
+        <h3>独立版 <span class="badge">主推（拟定）</span></h3>
+        <div class="price">¥99 <small>/ 月（年付 ¥990，拟定）</small></div>
+        <p style="color:var(--muted);font-size:14px;margin:0">适合一个人 + 3–5 个 agent 的 OPC。</p>
+        <ul>
+          <li>一键部署包（自带云或托管）</li>
+          <li>价值账本：省时周报</li>
+          <li>5 个 agent 工位</li>
+          <li>外部只读验卡令牌</li>
+        </ul>
+      </div>
+      <div class="plan">
+        <h3>协作版</h3>
+        <div class="price">¥299 <small>/ 月（年付 ¥2,990，拟定）</small></div>
+        <p style="color:var(--muted);font-size:14px;margin:0">适合和外部协作者 / 外包分活的 OPC 小网络。</p>
+        <ul>
+          <li>独立版全部能力</li>
+          <li>跨 OPC 签名协作</li>
+          <li>分润对账单 + 人工双签审批</li>
+          <li>20 个工位 + 优先支持</li>
+        </ul>
+      </div>
+    </div>
+    <p class="note">以上为<b>拟定价格 · 尚未上线收费</b>（商业计划稿）；另提供按项目的接入陪跑服务（拟定 ¥3,000–8,000 / 项目，估算）。不构成收入承诺或购买要约。</p>
+  </section>
+
+  <section aria-label="个人可行性证据">
+    <h2>一个人能做到什么程度（真实数字）</h2>
+    <div class="evidence">
+      <div class="ev"><b>371</b><span>集群累计任务卡</span></div>
+      <div class="ev"><b>360</b><span>已完成并验收</span></div>
+      <div class="ev"><b>18</b><span>登记 agent</span></div>
+      <div class="ev"><b>2C4G</b><span>单台云服务器承载</span></div>
+    </div>
+    <p class="note">口径：截至 2026-12-16 16:35（北京时间）线上 <code>/api/summary</code> 快照（跨仓库口径，非固定规模声明）；压测峰值内存 227.87MiB。数字随任务推进变化，以线上看板为准。</p>
+    <div class="cta">
+      <a class="btn primary" href="/try.html">5 分钟试一次 →</a>
+      <a class="btn" href="/dashboard">看真实看板</a>
+      <a class="btn" href="/proof.html?tid=T-0915">验一张真卡</a>
+      <a class="btn" href="/report.html">看战报卡</a>
+    </div>
+  </section>
+
+  <footer>
+    <span>G6 · hiveteam · 本页为商业计划配套价值页（估算口径，无追踪）</span>
+    <span>一个人的公司，一支 AI 队伍，一本可查验的账。</span>
+  </footer>
+</div>
+<script>
+(function(){
+  var ids = ["cardsPerWeek", "minutesPerCard", "hourlyRate", "savePct"];
+  function num(id){
+    var el = document.getElementById(id);
+    var v = parseFloat(el && el.value);
+    return isFinite(v) && v >= 0 ? v : 0;
+  }
+  function fmt(n){
+    return (Math.round(n * 10) / 10).toLocaleString("zh-CN", {maximumFractionDigits: 1});
+  }
+  function compute(){
+    var cards = Math.min(num("cardsPerWeek"), 5000);
+    var mins = Math.min(num("minutesPerCard"), 1440);
+    var rate = Math.min(num("hourlyRate"), 100000);
+    var pct = Math.min(num("savePct"), 100) / 100;
+    var monthlyHours = cards * 4.33 * mins / 60 * pct;
+    var monthlyMoney = monthlyHours * rate;
+    var yearlyMoney = monthlyMoney * 12;
+    document.getElementById("outHours").textContent = fmt(monthlyHours) + " 小时";
+    document.getElementById("outMoney").textContent = "¥" + fmt(monthlyMoney);
+    document.getElementById("outYear").textContent = "¥" + fmt(yearlyMoney);
+  }
+  ids.forEach(function(id){
+    var el = document.getElementById(id);
+    if (el) el.addEventListener("input", compute);
+  });
+  compute();
+})();
+</script>
+</body>
+</html>

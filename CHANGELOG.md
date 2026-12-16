@@ -4,6 +4,9 @@
 
 ## 2026-12-16
 
+- `feat(T-0918)`：新增 OPC 价值落地页 `web/value.html`（纯本机 ROI 省时计算器 + 三档拟定方案 + 真实底数，自包含无追踪）与精简商业计划书 `docs/BP-OPC商业计划书.md`（市场分析 / 产品介绍 / 盈利模式 / 实施计划 / 个人独立可行性），看板顶栏加唯一入口 `#valueEntry`。判据：`python -m pytest -q tests/test_value_page.py tests/test_try_page.py`。
+  为什么：hiveteam 能证明「技术很酷、闭环很真」，但还缺一页直接回答独立创业者那句「这怎么让我赚到钱或省出时间」；价格与收益全部标估算/拟定、不上传不承诺。
+
 - `feat(T-0911~T-0915)`：OPC-Agent 协作四件套落地——`governance/permissions.py`（L1/L2/L3 分级 + 人钥审批，未知操作 fail-closed 判 L3）、`comms/collab.py`（跨 OPC 派发/交付/变更签名链与审计）、`comms/onboarding.py`（只读模式外部派单人工审批后才派 Worker）、`governance/splits.py`（四角色绑定、Hamilton 精确分配、带证据版本化调权）、`scripts/opc_collab_demo.py` 离线端到端演示与 `docs/OPC-Agent协作总览.md`。判据：`python scripts/opc_collab_demo.py --json`；回归 `python -m pytest -q tests/test_opc_collab_e2e.py tests/test_permissions.py tests/test_collab_channel.py tests/test_splits.py tests/test_readonly_onboarding.py`。
   为什么：AI 没有独立法律人格——权限可以下放，责任不能下放；日常可逆动作自动放行，对外与资金动作必须人钥签字，跨 OPC 协作与分润只留可复验的签名证据与门禁判定，不碰真实资金。
 
