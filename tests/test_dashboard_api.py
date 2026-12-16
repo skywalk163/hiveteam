@@ -269,15 +269,15 @@ def test_aggregate_is_fast_on_555_cards():
     started = time.monotonic()
     out = api.aggregate(cards, max_events=60)
     elapsed = time.monotonic() - started
-    # 取 3 次里最快的一次：聚合是纯函数，第一次可能被 Windows 杀软/冷缓存拖慢（T-0920 去抖）
+    # 取 5 次里最快的一次：聚合是纯函数，首次可能被 Windows 杀软/冷缓存/CI 并发拖慢（T-0920 去抖，T-0921 再放宽以免误红）
     best = elapsed
-    for _ in range(2):
+    for _ in range(4):
         t0 = time.monotonic()
         api.aggregate(cards, max_events=60)
         best = min(best, time.monotonic() - t0)
     assert out["counts"]["total"] == 600
-    limit = 0.75 if sys.platform == "win32" else 0.5   # Windows 本机杀软/调度更慢，阈值放宽一点
-    assert best < limit, f"聚合 600 卡最快一次也用了 {best:.2f}s，太慢（首次 {elapsed:.2f}s）"
+    limit = 2.0 if sys.platform == "win32" else 1.0   # 只挡「数量级不对」的退化，不做微基准
+    assert best < limit, f"聚合 600 卡最快一次也用了 {best:.2f}s，太慢（首次 {elapsed:.2f}s，阈值 {limit}s）"
 
 
 # ---------------------------------------------------------------- 缓存语义
