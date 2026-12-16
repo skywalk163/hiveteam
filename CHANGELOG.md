@@ -4,6 +4,9 @@
 
 ## 2026-12-16
 
+- `fix(T-0909)`：`parse_keyring` 单行判定修正——只有形如 `hv1=`/`hv9=` 才按 `kid=secret` 解析，否则整行当 `hv1` 裸钥。线上现用密钥是 44 字节 base64、末尾恰好带一个 `=`，原判定误当 kid 格式 → `load_agent_secret` 返回 None → 写口 503 `secret_missing`（部署后实测签发报「密钥第 1 行格式不对」抓到）。补 44 字节 base64 回归用例（token 层 + 服务层各一）。
+  为什么：密钥格式兼容不能靠「有没有 `=`」，要认「像不像 kid 标签」；线上已有密钥的文件读不出来是最高优先级的回归。
+
 - `feat(T-0910)`：吊销表接线到容器挂载——`agent_token.resolve_revoked_path()` 按 `HIVE_AGENT_REVOKED_FILE` → `/run/secrets/agent_revoked.jsonl`（存在才用）→ `~/.hive/agent_revoked.jsonl` 解析；`load_revoked` / `verify` 默认吊销表与 `revoke` 默认写入都走它，CLI `list` 显示真实路径；`deploy/compose.dashboard.yml` 给 `dashboard-api` 显式加 `HIVE_AGENT_REVOKED_FILE: /run/secrets/agent_revoked.jsonl`。
   为什么：容器里 `HOME=/root`，`~/.hive/agent_revoked.jsonl` 指向不存在的 `/root/.hive/...`，宿主机 `revoke` 写的行容器读不到，线上按 jti 吊销一直不生效；宿主机 `~/.hive` 本就只读挂在 `/run/secrets`，指过去即可（每次验签现读，不用重启容器）。
 

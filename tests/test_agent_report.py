@@ -309,6 +309,11 @@ def test_load_agent_secret_returns_keyring(tmp_path):
     single = tmp_path / "single"
     single.write_bytes(b"s" * 32)
     assert api.load_agent_secret(env={"HIVE_AGENT_SECRET_FILE": str(single)}) == {"hv1": b"s" * 32}
+    # 线上真实形态：44 字节 base64 末尾带 `=`（曾被误判为 kid=secret → 写口 503）
+    b64 = ("A" * 42 + "B=").encode()
+    b64file = tmp_path / "b64"
+    b64file.write_bytes(b64)
+    assert api.load_agent_secret(env={"HIVE_AGENT_SECRET_FILE": str(b64file)}) == {"hv1": b64}
     bad = tmp_path / "bad"
     bad.write_text(f"hv9={K1.decode()}\n", encoding="utf-8")
     assert api.load_agent_secret(env={"HIVE_AGENT_SECRET_FILE": str(bad)}) is None

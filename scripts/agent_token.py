@@ -93,11 +93,17 @@ def parse_keyring(raw) -> dict[str, bytes]:
              if ln.strip() and not ln.strip().startswith("#")]
     if not lines:
         raise AgentTokenError("密钥内容为空")
-    if len(lines) == 1 and "=" not in lines[0]:
-        key = lines[0].encode("utf-8")
-        if len(key) < 16:
-            raise AgentTokenError("密钥太短（至少 16 字节），拒绝弱密钥")
-        return {"hv1": key}
+    if len(lines) == 1:
+        only = lines[0]
+        kid, sep, _rest = only.partition("=")
+        # 只有形如 `hv1=` / `hv9=` 才按 kid=secret 解析；裸密钥要原样当 hv1 的钥匙——
+        # 线上现用密钥是 44 字符 base64，末尾恰好带一个 `=`，误判成 kid 格式会让写口 503。
+        looks_like_kid = bool(sep) and (kid in KNOWN_KIDS or bool(re.fullmatch(r"hv\d+", kid)))
+        if not looks_like_kid:
+            key = only.encode("utf-8")
+            if len(key) < 16:
+                raise AgentTokenError("密钥太短（至少 16 字节），拒绝弱密钥")
+            return {"hv1": key}
     ring: dict[str, bytes] = {}
     for idx, line in enumerate(lines, 1):
         kid, sep, secret = line.partition("=")

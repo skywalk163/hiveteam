@@ -186,6 +186,9 @@ def test_keyring_missing_kid_rejects_both_ways():
 
 def test_parse_keyring_formats():
     assert at.parse_keyring(b"x" * 32) == {"hv1": b"x" * 32}
+    # 线上现用密钥：44 字符 base64，末尾带一个 `=`，不能被误判成 kid=secret
+    b64ish = ("A" * 42 + "B=").encode()
+    assert at.parse_keyring(b64ish) == {"hv1": b64ish}
     text = f"# 轮换中：两把并存\nhv1={KEY1.decode()}\n\nhv2={KEY2.decode()}\n"
     assert at.parse_keyring(text) == {"hv1": KEY1, "hv2": KEY2}
     with pytest.raises(at.AgentTokenError, match="kid"):
