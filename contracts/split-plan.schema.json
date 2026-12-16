@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hiveteam.local/contracts/split-plan.schema.json",
+  "title": "hiveteam role-based split plan v1",
+  "description": "角色—agent—OPC—比例四元组的分润计划；顶层、角色项、history 项均 additionalProperties:false。只做分账规则与计算凭证，不执行转账。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "deal_id", "version", "created_at", "roles", "history"],
+  "properties": {
+    "schema": { "const": "hiveteam.split-plan/v1" },
+    "deal_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "version": { "type": "integer", "minimum": 1 },
+    "created_at": { "type": "integer", "minimum": 1 },
+    "roles": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": { "$ref": "#/$defs/role_binding" }
+    },
+    "history": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/history_entry" }
+    }
+  },
+  "$defs": {
+    "hex64": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "role_binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role", "agent_pubkey", "opc_pubkey", "share_bp"],
+      "properties": {
+        "role": { "enum": ["acquisition", "delivery", "review", "reserve"] },
+        "agent_pubkey": { "$ref": "#/$defs/hex64" },
+        "opc_pubkey": { "$ref": "#/$defs/hex64" },
+        "share_bp": { "type": "integer", "minimum": 0, "maximum": 10000 }
+      }
+    },
+    "history_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "changes", "reason", "evidence_refs", "approver", "adjusted_at"],
+      "properties": {
+        "version": { "type": "integer", "minimum": 1 },
+        "changes": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "type": "integer", "minimum": 0, "maximum": 10000 }
+        },
+        "reason": { "type": "string", "minLength": 1 },
+        "evidence_refs": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "approver": { "$ref": "#/$defs/hex64" },
+        "adjusted_at": { "type": "integer", "minimum": 1 }
+      }
+    }
+  }
+}
