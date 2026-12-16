@@ -330,6 +330,16 @@ def load_agent_secret(env=None):
 MARKET_FIELDS = ("open", "difficulty", "domain", "est_hours", "reward_rep")
 MARKET_TTL = 60.0          # 卡面索引的保鲜秒数（卡面变动不频繁，抓一次用一分钟）
 MARKET_MAX_FILES = 5000    # 索引上限：只扫一层 tasks/*.md 与 tasks/<project>/*.md
+# T-0922 省时账本：卡片可选字段 est_saved_minutes（正整数）+ 必填 est_basis（一句话口径）
+SAVED_TIME_FIELDS = ("est_saved_minutes", "est_basis")
+SAVED_TIME_BASIS_MAX = 200
+SAVED_TIME_MAX_MINUTES = 7 * 24 * 60   # 单卡上限 7 天，超出视为填错、不计入
+SAVED_TIME_BASIS_ESTIMATES = "card_est_saved_minutes"
+SAVED_TIME_BASIS_NONE = "no_estimates"
+SAVED_TIME_NOTE = (
+    "仅统计状态为 done 且同时填写正整数 est_saved_minutes 与一句话 est_basis 的卡；"
+    "缺字段/口径不全的卡不参与汇总，不猜、不补零。估算不是实测。"
+)
 # 公开目录的准入模式（T-0751）：
 #   auto —— 卡库里**没有任何卡**声明 `open` 时按 T-0749 的旧口径（全部 ready）；
 #           一旦有卡声明 `open`，就只回 open 卡。这是给未迁移卡库的兼容档。
@@ -797,6 +807,160 @@ def parse_card_market(text: str) -> dict:
     return out
 
 
+def valid_saved_estimate(minutes, basis):
+    """T-0922：校验一条省时估算；不合法返回 None（宁缺勿错）。
+
+    规则：est_saved_minutes 必须是正整数（1..10080，拒绝 bool/小数/负数/0），
+    est_basis 必须是非空一句话口径（超长截断到 200 字符）。
+    """
+    if minutes is None or isinstance(minutes, bool):
+        return None
+    if isinstance(minutes, float):
+        if not minutes.is_integer():
+            return None
+        number = int(minutes)
+    else:
+        text = str(minutes).strip()
+        if not text or not text.isdigit():
+            return None
+        number = int(text)
+    if number <= 0 or number > SAVED_TIME_MAX_MINUTES:
+        return None
+    label = str(basis or "").strip()
+    if not label:
+        return None
+    return {
+        "est_saved_minutes": number,
+        "est_basis": label[:SAVED_TIME_BASIS_MAX],
+    }
+
+
+def parse_card_saved_time(text: str) -> dict:
+    """从卡面 frontmatter 取 id + 省时估算字段（只认标量 `key: value`）。"""
+    if not isinstance(text, str) or not text.startswith("---\n"):
+        return {}
+    end = text.find("\n---\n", 4)
+    if end < 0:
+        return {}
+    raw = {}
+    for line in text[4:end].splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        key, value = key.strip(), value.strip().strip("'\"")
+        if key in ("id",) + SAVED_TIME_FIELDS:
+            raw[key] = value
+    tid = str(raw.get("id") or "").strip()
+    if not tid:
+        return {}
+    est = valid_saved_estimate(raw.get("est_saved_minutes"), raw.get("est_basis"))
+    if not est:
+        return {}
+    est["id"] = tid
+    return est
+
+
+def _scan_task_card_files(tasks_dir: Path) -> list:
+    """只扫一层 tasks/*.md 与 tasks/<project>/*.md（与 MarketIndex 同范围）。"""
+    if not tasks_dir.is_dir():
+        return []
+    files = []
+    try:
+        files.extend(sorted(tasks_dir.glob("*.md")))
+        for sub in sorted(tasks_dir.iterdir()):
+            if sub.is_dir():
+                files.extend(sorted(sub.glob("*.md")))
+    except OSError:
+        return []
+    return files[:MARKET_MAX_FILES]
+
+
+class SavedTimeIndex:
+    """任务卡 `est_saved_minutes` / `est_basis` 索引（只读、带 TTL）。"""
+
+    def __init__(self, hive_dir, ttl=MARKET_TTL, log=None):
+        self.dir = Path(hive_dir)
+        self.ttl = float(ttl)
+        self._log = log or (lambda *a, **k: None)
+        self._lock = threading.Lock()
+        self._loaded_at = 0.0
+        self._rows: dict[str, dict] = {}
+        self._error = ""
+
+    def _reload(self):
+        rows, error = {}, ""
+        for path in _scan_task_card_files(self.dir / "tasks"):
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                error = str(exc)
+                continue
+            row = parse_card_saved_time(text)
+            tid = row.pop("id", "")
+            if tid and row:
+                rows[tid] = row
+        with self._lock:
+            self._rows = rows
+            self._loaded_at = time.time()
+            self._error = error
+
+    def rows(self) -> dict:
+        with self._lock:
+            fresh = bool(self._loaded_at) and (time.time() - self._loaded_at) <= self.ttl
+        if not fresh:
+            self._reload()
+        with self._lock:
+            return {k: dict(v) for k, v in self._rows.items()}
+
+    def lookup(self, tid) -> dict:
+        key = str(tid or "")
+        return dict(self.rows().get(key) or {})
+
+    def error(self) -> str:
+        with self._lock:
+            return self._error
+
+
+def card_saved_estimate(card, estimates=None):
+    """取一张卡的有效估算：卡内字段优先，其次查 index 字典。"""
+    if not isinstance(card, dict):
+        return None
+    est = valid_saved_estimate(card.get("est_saved_minutes"), card.get("est_basis"))
+    if est:
+        return est
+    if isinstance(estimates, dict):
+        tid = str(card.get("id") or "").strip()
+        row = estimates.get(tid)
+        if isinstance(row, dict):
+            return valid_saved_estimate(row.get("est_saved_minutes"), row.get("est_basis"))
+    return None
+
+
+def saved_time_summary(rows, estimates=None) -> dict:
+    """T-0922：汇总完成卡里显式标注的估算节省工时（缺字段不计、不估）。"""
+    total = 0
+    with_est = 0
+    done = 0
+    for card, state, _when in rows:
+        if state != "done":
+            continue
+        done += 1
+        est = card_saved_estimate(card, estimates)
+        if est:
+            total += est["est_saved_minutes"]
+            with_est += 1
+    return {
+        "saved_minutes_total": total,
+        "saved_hours_total": round(total / 60.0, 1),
+        "cards_with_estimate": with_est,
+        "cards_done": done,
+        "coverage": round(with_est / done, 4) if done else 0.0,
+        "basis": SAVED_TIME_BASIS_ESTIMATES if with_est else SAVED_TIME_BASIS_NONE,
+        "note": SAVED_TIME_NOTE,
+    }
+
+
 class MarketIndex:
     """`tasks/*.md` + `tasks/<project>/*.md` 的市场字段索引（只读、带 TTL）。"""
 
@@ -1059,7 +1223,7 @@ def _transitions(rows) -> list:
 def aggregate(cards, *, generated_at=None, data_generated_at=None,
               data_time_source="", tz_offset=8, max_events=DEFAULT_MAX_EVENTS,
               max_done_cards=DEFAULT_MAX_DONE_CARDS, source="hive-status",
-              meta=None) -> dict:
+              meta=None, estimates=None) -> dict:
     """把卡片列表聚合成看板一次快照。
 
     纯函数：不读文件、不起进程，便于单测。
@@ -1217,12 +1381,15 @@ def aggregate(cards, *, generated_at=None, data_generated_at=None,
         [row for row in rows if str(row[0].get("id") or "") not in skip_ids])
     events = transitions[: max(0, int(max_events))]
 
+    saved_time = saved_time_summary(rows, estimates)
+
     summary = {
         "generated_at": stamp,
         "source": source,
         "counts": counts,
         "today": {"date": today_key, "done": today_done},
         "today_done": today_done,
+        "saved_time": saved_time,
         "cards": shipping,
         "cards_truncated": len(kept_done) < len(done),
         "agents": agent_list,
@@ -1322,7 +1489,7 @@ class Dashboard:
                  cache_file=None, source_label="hive-status", log=None,
                  data_warn_s=DEFAULT_DATA_WARN_S,
                  data_critical_s=DEFAULT_DATA_CRITICAL_S,
-                 market=None):
+                 market=None, saved_time=None):
         self._source = source
         self._ttl = float(ttl)
         self._tz_offset = int(tz_offset)
@@ -1337,6 +1504,8 @@ class Dashboard:
         # 可以是 MarketIndex（读协调仓卡面），也可以是带 lookup(tid) 的任意对象；
         # 为 None 时目录按旧口径（全部 ready、无市场字段）。
         self._market = market
+        # T-0922：省时估算索引（读协调仓卡面的 est_saved_minutes / est_basis）。
+        self._saved_time = saved_time
 
         self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
@@ -1557,6 +1726,13 @@ class Dashboard:
         fetch_ms = int(round((time.monotonic() - started) * 1000))
         data_time = str(getattr(self._source, "data_generated_at", "") or "")
         data_source = str(getattr(self._source, "data_time_source", "") or "")
+        estimates = None
+        if self._saved_time is not None:
+            try:
+                estimates = self._saved_time.rows()
+            except Exception as exc:  # 估算索引失败不能把整份快照带死：按无估算处理
+                self._log(f"省时估算索引读取失败（按无估算处理）：{exc}")
+                estimates = None
         summary = aggregate(
             cards,
             data_generated_at=data_time or None,
@@ -1566,6 +1742,7 @@ class Dashboard:
             max_done_cards=self._max_done_cards,
             source=self._source_label,
             meta={"fetch_ms": fetch_ms, "fetched_at": _iso(datetime.now(timezone.utc))},
+            estimates=estimates,
         )
         # 详情同样逐卡收口：某张卡的 verify 日志尾巴里带了开发机路径时，
         # 只丢这张卡的详情（给等价桩 + detail_truncated），不能把整份快照带死。
@@ -2608,8 +2785,10 @@ def main(argv=None) -> int:
     cache_file = "" if args.no_cache else (args.cache_file or "")
     # 市场字段只从协调仓卡面读；status-file / 测试快照直接把字段写在卡里。
     market = None
+    saved_time_index = None
     if not args.status_file:
         market = MarketIndex(args.hive_dir, log=log)
+        saved_time_index = SavedTimeIndex(args.hive_dir, log=log)
     dashboard = Dashboard(
         source,
         ttl=args.ttl,
@@ -2622,6 +2801,7 @@ def main(argv=None) -> int:
         data_warn_s=args.data_warn_seconds,
         data_critical_s=args.data_critical_seconds,
         market=market,
+        saved_time=saved_time_index,
     )
 
     if args.once or not args.serve:

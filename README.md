@@ -10,6 +10,8 @@
 
 **OPC 价值页与商业计划（T-0918）**：`/value.html` 给独立创业者算省时 / 省钱的 ROI 估算（纯本机、不上传）与三档拟定方案；配套精简商业计划书见 [docs/BP-OPC商业计划书.md](docs/BP-OPC商业计划书.md)
 
+**省时账本（T-0922）**：任务卡可选字段 `est_saved_minutes`（正整数，分钟）与必填 `est_basis`（一句话口径）；`/api/summary` 的 `saved_time` 只汇总状态为 done 且字段齐全的卡：`saved_minutes_total` / `saved_hours_total` / `cards_with_estimate` / `cards_done` / `coverage` / `basis`（无估算时为 `no_estimates`，零值不编数）/ `note`。看板与战报卡展示「已记录节省 N 小时（覆盖 X/Y 张完成卡）」，N=0 显示空态；`/value.html` 的静态数字明确标注为估算示例，不参与真实账本。历史卡补录：`python scripts/backfill_saved_estimates.py --hive-dir ../hive`（默认 dry-run，加 `--apply` 才写；统一示例口径、非实测）。
+
 ## 最小架构
 
 ```

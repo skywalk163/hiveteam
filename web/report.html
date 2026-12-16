@@ -44,6 +44,9 @@
   .stat .k{color:var(--muted);font-size:12px;margin-top:8px;line-height:1.35}
   .sentence{margin-top:16px;font-size:clamp(14px,4.2vw,17px);line-height:1.6;color:#d9e7f7}
   .sentence b{color:#fff}
+  .saved-line{margin-top:10px;font-size:13px;line-height:1.5;color:#9df7cf}
+  .saved-line b{color:#fff}
+  .saved-line .saved-note{color:#7c93b2}
   .promo{margin-top:18px;border-top:1px solid var(--line);padding-top:14px}
   .promo-lead{font-size:clamp(15px,4.4vw,19px);font-weight:700;color:#eef5ff;line-height:1.5}
   .promo-cta{margin-top:8px;font-size:13.5px;color:#8fe9ff;font-family:ui-monospace,Consolas,monospace;word-break:break-all}
@@ -94,6 +97,7 @@
     </div>
 
     <p class="sentence" id="sentence">数据还没取到，这一句先空着——<b>不拿假数字顶</b>。</p>
+    <p class="saved-line" id="savedTime">已记录节省 -- 小时（覆盖 -- 张完成卡）<span class="saved-note"> · 估算口径：完成卡显式填写的 est_saved_minutes + est_basis，缺字段不计、不估算。</span></p>
 
     <div class="promo">
       <div class="promo-lead">一个人的公司，一支 AI 队伍，一本可查验的账。</div>
@@ -167,6 +171,17 @@
       ? ("其中 <b>" + s.today + "</b> 件是今天收的；剩下 <b>" + pendingOf(s) + "</b> 件未完成" + tailOf(s) + "，卡号都在看板上，点开就能验。")
       : "数据还没取到，这一句先空着——<b>不拿假数字顶</b>。";
     $("cardId").textContent = s ? ("snap-" + s.fetched_ms) : "tpl-1";
+    var savedEl = $("savedTime");
+    if (savedEl) {
+      if (!s) {
+        savedEl.innerHTML = "已记录节省 -- 小时（覆盖 -- 张完成卡）<span class=\"saved-note\"> · 估算口径：完成卡显式填写的 est_saved_minutes + est_basis，缺字段不计、不估算。</span>";
+      } else if (s.saved_minutes_total > 0) {
+        var hrs = (s.saved_minutes_total / 60).toFixed(1).replace(/\.0$/, "");
+        savedEl.innerHTML = "已记录节省 <b>" + hrs + "</b> 小时（覆盖 " + s.cards_with_estimate + "/" + s.cards_done + " 张完成卡）<span class=\"saved-note\"> · 估算口径，非实测；缺字段不计。</span>";
+      } else {
+        savedEl.innerHTML = "已记录节省 0 小时（覆盖 0/" + s.cards_done + " 张完成卡）<span class=\"saved-note\"> · 还没有完成卡填写 est_saved_minutes；缺字段不参与汇总、不估算。</span>";
+      }
+    }
   }
 
   function load(){
@@ -187,9 +202,13 @@
         else if (data.today_done != null && !isNaN(Number(data.today_done)) && data.today_done !== "") today = Number(data.today_done);
         else if (data.today && typeof data.today === "object" && typeof data.today.done === "number") today = data.today.done;
         else if (typeof data.today === "number") today = data.today;
+        var saved = data.saved_time || {};
         stats = {
           done: c.done, total: c.total, today: today,
           shelved: Number(c.shelved || 0), blocked: Number(c.blocked || 0),
+          saved_minutes_total: Number(saved.saved_minutes_total || 0),
+          cards_with_estimate: Number(saved.cards_with_estimate || 0),
+          cards_done: Number(saved.cards_done != null ? saved.cards_done : c.done),
           fetched_ms: Date.now() - started
         };
         setNumbers(stats);
@@ -320,6 +339,12 @@
     ctx.fillStyle = "#5f7590";
     ctx.font = "24px ui-monospace,Consolas,monospace";
     ctx.fillText("数据：/api/summary · 取回 " + clockStr() + (s ? " · snap-" + s.fetched_ms : " · 无快照"), P, H - 84);
+    ctx.fillStyle = "#5f7590";
+    ctx.font = "22px " + font;
+    var savedLine = (s && s.saved_minutes_total > 0)
+      ? ("省时账本（估算）：已记录节省 " + (s.saved_minutes_total / 60).toFixed(1).replace(/\.0$/, "") + " 小时，覆盖 " + s.cards_with_estimate + "/" + s.cards_done + " 张完成卡")
+      : ("省时账本（估算）：已记录节省 0 小时，覆盖 0/" + (s ? s.cards_done : "--") + " 张完成卡（缺字段不计）");
+    ctx.fillText(savedLine, P, H - 46);
     ctx.textAlign = "right";
     ctx.fillText("每一张卡都可点开验", W - P, H - 84);
     ctx.textAlign = "left";

@@ -4,6 +4,9 @@
 
 ## 2026-12-16
 
+- `feat(T-0922)`：省时账本：任务卡可选 `est_saved_minutes`（正整数，1..10080）+ 必填 `est_basis`（≤200 字符口径）；`dashboard_api` 新增 `SavedTimeIndex`（只读 tasks 卡面，TTL 60s）与 `/api/summary.saved_time`（`saved_minutes_total` / `saved_hours_total` / `cards_with_estimate` / `cards_done` / `coverage` / `basis` / `note`），仅统计 done 且字段齐全的卡，无估算时零值 + `basis:"no_estimates"`；`dashboard.html` 新增「已记录节省 N 小时（覆盖 X/Y 张完成卡）」账本条与 N=0 空态，`report.html` 同步展示/导出；`value.html` 注明计算器为估算示例、与真实账本分开；新增 `scripts/backfill_saved_estimates.py`（默认 dry-run，`--apply` 才写，统一示例口径「非实测」）。判据：`python -m pytest -q tests/test_saved_time.py tests/test_dashboard_api.py tests/test_dashboard_html.py`。
+  为什么：商业计划需要可验证的北极星级指标，同时避免把估算当实测、缺字段乱猜。
+
 - `feat(T-0921)`：沙盒接活服务端签发：`POST /api/sandbox/claim`（预置 T-0941~T-0943 + 昵称白名单 ≤24 字符；进程内 24h 过期；按 IP 限流 60/60s；HMAC-SHA256 签名；缺密钥 503 `sandbox_off` fail-closed）与 `GET /api/sandbox/claim/<id>` 验签（409 篡改 / 410 过期 / 404 查无）；`try.html` 在线优先服务端签发并标注「服务端已签发」，失败退回「本地演示（离线）」不冒充，回放时调服务端验签并顺带修复回放哈希把 `hash` 字段算进去的问题。判据：`python -m pytest -q tests/test_sandbox_claim.py tests/test_try_page.py tests/test_dashboard_api.py`。
   为什么：原 `/try.html` 凭证只在浏览器 localStorage 生成，评委容易当成「本地假数据」；服务端认过的编号可被任何人验签。
 

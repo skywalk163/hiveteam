@@ -261,7 +261,15 @@
   .ser.warn .bar > i{background:linear-gradient(90deg,#ffb340,#ffd98a)}
   .ser.full .bar > i{background:linear-gradient(90deg,#2fd39a,#8ef7ce)}
 
-  /* ---------- 战绩榜（T-0753，非货币声誉） ---------- */
+  .saved-ledger{
+  display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;
+  margin:-4px 0 18px;padding:10px 14px;border-radius:12px;
+  border:1px solid var(--line);background:rgba(15,26,43,.6);
+  color:var(--muted);font-size:13px;line-height:1.5;
+}
+.saved-ledger b{color:#9df7cf;font-size:16px}
+.saved-ledger .saved-note{color:var(--dim)}
+/* ---------- 战绩榜（T-0753，非货币声誉） ---------- */
   .board{padding:6px 18px 16px}
   .board-row{
     display:grid;grid-template-columns:26px minmax(120px,1.4fr) 56px 1.6fr .9fr;
@@ -671,6 +679,12 @@
         <div class="foot" id="kpiSyncFoot">正在检查…</div>
       </div>
     </section>
+
+    <!-- 省时账本（T-0922）：只统计显式填了 est_saved_minutes + est_basis 的完成卡 -->
+    <div class="saved-ledger" id="savedTime" role="status" aria-live="polite">
+      <span id="savedTimeText">已记录节省 – 小时（覆盖 – 张完成卡）</span>
+      <span class="saved-note">口径：完成卡显式填写的 est_saved_minutes + est_basis，缺字段不计、不估算。</span>
+    </div>
 
     <!-- 五列流水线 -->
     <section class="panel pipeline" aria-label="卡片流水线">
@@ -1494,6 +1508,7 @@
   function render() {
     if (!data) return;
     renderKpis(data);
+    renderSavedTime(data);
     renderPipeline(data);
     renderAgents(data);
     renderSeries(data);
@@ -1530,6 +1545,22 @@
         (bad ? "，其中 " + bad + " 个需关注" : "");
     } else {
       $("kpiSyncFoot").textContent = bad ? bad + " 个远端需要关注" : "三个远端都在同一版本";
+    }
+  }
+
+  function renderSavedTime(d) {
+    var box = $("savedTime");
+    var text = $("savedTimeText");
+    if (!box || !text) return;
+    var s = d && d.saved_time;
+    var minutes = s && typeof s.saved_minutes_total === "number" ? s.saved_minutes_total : 0;
+    var withEst = s && typeof s.cards_with_estimate === "number" ? s.cards_with_estimate : 0;
+    var done = s && typeof s.cards_done === "number" ? s.cards_done : num(d && d.counts && d.counts.done);
+    if (minutes > 0 && withEst > 0) {
+      var hours = (minutes / 60).toFixed(1).replace(/\.0$/, "");
+      text.innerHTML = "已记录节省 <b>" + esc(hours) + "</b> 小时（覆盖 " + withEst + "/" + done + " 张完成卡）";
+    } else {
+      text.textContent = "已记录节省 0 小时（覆盖 0/" + done + " 张完成卡）—— 还没有卡填写 est_saved_minutes；缺字段不参与汇总，不估算。";
     }
   }
 

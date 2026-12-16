@@ -469,3 +469,14 @@ def test_footer_text_separates_file_mtime_from_api_down(script: str):
     assert "上游状态文件" in fn
     assert "数据不可信" in fn, "对 unknown / 非 file-mtime 仍应保留这句"
 
+
+def test_saved_time_ledger_present_and_zero_state_safe(html: str, script: str):
+    """T-0922：省时账本一行 + N=0 空态说明；sample 缺 saved_time 也不能崩。"""
+    assert 'id="savedTime"' in html and 'id="savedTimeText"' in html
+    fn = _js_function(script, "renderSavedTime")
+    assert "saved_time" in fn
+    assert "已记录节省" in fn
+    assert "还没有卡填写 est_saved_minutes" in fn, "缺少 N=0 的空态说明"
+    assert "缺字段不参与汇总" in fn
+    assert "cards_done" in fn and "cards_with_estimate" in fn
+

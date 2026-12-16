@@ -925,3 +925,21 @@ def test_leaderboard_unconfigured_is_structured():
     assert payload["available"] is False
     assert payload["reason"] == "not_configured"
     assert payload["items"] == []
+
+
+def test_aggregate_includes_saved_time_block_without_breaking_summary(cards):
+    out = api.aggregate(cards, generated_at=_iso(TODAY, "01:00:00"))
+    # 既有 summary 结构仍在
+    for key in ("counts", "cards", "agents", "series", "sync", "events", "today"):
+        assert key in out
+    saved = out["saved_time"]
+    assert set(saved) == {
+        "saved_minutes_total", "saved_hours_total", "cards_with_estimate",
+        "cards_done", "coverage", "basis", "note",
+    }
+    # 测试夹具里的卡都没填估算字段：零值 + 明确口径，不编数
+    assert saved["saved_minutes_total"] == 0
+    assert saved["cards_with_estimate"] == 0
+    assert saved["cards_done"] == out["counts"]["done"]
+    assert saved["coverage"] == 0.0
+    assert saved["basis"] == "no_estimates"
