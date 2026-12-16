@@ -210,6 +210,9 @@ python scripts/agent_token.py revoke <jti> --reason "泄露"
 `verify()` 每次验签都现读吊销表（逐行追加的文本，坏行跳过并计数）；吊销只针对该 `jti`，别的令牌不受影响。
 容器里 `HOME=/root`，默认路径 `~/.hive/agent_revoked.jsonl` 在容器里不存在——这正是之前线上吊销不生效的原因，靠 env 指到挂载目录解决。
 
+2026-12-16 线上实测：宿主 mint 一枚 `probe-agent` 令牌 → 带它读 `/api/agent/inbox` 得 200 `redacted:false`（全字段）→
+宿主 `agent_token.py revoke <jti>` → **未重启容器**，同一令牌再读得 401 `token_invalid`「令牌已吊销（jti=…）」。
+
 ## 6. 演示期限流
 
 参数（`scripts/agent_quota.py` 默认值，已实现并有测试）：
