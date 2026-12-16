@@ -309,3 +309,25 @@ def test_api_log_event_masks_keylike_text(capsys):
     assert payload["tid"] == "T-0002"
     assert "a" * 64 not in line
     assert "<redacted>" in line
+
+
+# --------------------------------------------------------------------------
+# T-0920：首屏运维条降级口径（不裸奔 ? / 未运行 / 0 个告警）
+# --------------------------------------------------------------------------
+def test_ops_bar_downgrade_copy_is_explicit():
+    html = (ROOT / "web" / "dashboard.html").read_text(encoding="utf-8")
+    assert 'bridgeText = "未运行"' not in html
+    assert "本次未采集" in html and "不代表故障" in html
+    assert "未上报" in html
+    assert "0 个 · 空闲" in html
+    # SSE 为 0 不再按告警渲染
+    assert 'paintOps("opsSse", "warn"' not in html
+    # 缺指标时不再用带问号的「未知」裸奔：接口在但字段缺失时写明「未上报 / 本次未采集」
+    assert 'paintOps("opsContract", "unknown", "未上报"' in html
+    assert 'bridgeText = "本次未采集"' in html
+
+
+def test_leaderboard_empty_state_has_no_raw_path():
+    html = (ROOT / "web" / "dashboard.html").read_text(encoding="utf-8")
+    assert 'reason === "not_initialized"' in html
+    assert "尚未初始化" in html

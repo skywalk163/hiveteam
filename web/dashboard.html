@@ -913,9 +913,10 @@
       + Math.round(m.data_critical_s || 0) + " 秒转红");
 
     var bridgeLevel = "unknown";
-    var bridgeText = "未知";
+    var bridgeText = "未上报";
     if (m.bridge_state === "missing") {
-      bridgeText = "未运行";
+      bridgeLevel = "unknown";
+      bridgeText = "本次未采集";
     } else if (m.bridge_state === "corrupt") {
       bridgeLevel = "bad"; bridgeText = "指标损坏";
     } else if (m.bridge_lag_seconds !== null && m.bridge_lag_seconds !== undefined) {
@@ -924,7 +925,9 @@
       bridgeText = fmtAgeText(m.bridge_lag_seconds);
     }
     paintOps("opsBridge", bridgeLevel, bridgeText,
-      "上一轮：" + fmtClock(m.bridge_last_cycle_at)
+      (m.bridge_state === "missing"
+        ? "本次快照未采集 bridge 心跳指标（不影响看板读取，不代表故障）"
+        : "上一轮：" + fmtClock(m.bridge_last_cycle_at))
       + "；阈值：滞后超过 " + Math.round(m.bridge_lag_warn_s || 120) + " 秒转黄，超过 "
       + Math.round(m.bridge_lag_critical_s || 300) + " 秒转红"
       + (m.bridge_clock_skew ? "；检测到时钟回拨（滞后按 0 计）" : "")
@@ -932,7 +935,7 @@
 
     var cv = m.contract_violations;
     if (cv === null || cv === undefined) {
-      paintOps("opsContract", "unknown", "未知", "bridge 没跑或指标文件缺失");
+      paintOps("opsContract", "unknown", "未上报", "本轮指标未包含契约违规计数（bridge 未上报，不代表违规）");
     } else if (cv === 0) {
       paintOps("opsContract", "ok", "0 次", "累计契约违规 0 次");
     } else if (cv < 3) {
@@ -943,11 +946,11 @@
 
     var sse = m.sse_clients;
     if (sse === null || sse === undefined) {
-      paintOps("opsSse", "unknown", "未知", "接口没给连接数");
+      paintOps("opsSse", "unknown", "未上报", "接口没给连接数");
     } else if (sse > 0) {
       paintOps("opsSse", "ok", sse + " 个", "当前 SSE 连接 " + sse + " 个（含本页）");
     } else {
-      paintOps("opsSse", "warn", "0 个", "没有 SSE 连接：实时推送可能断了，页面在轮询");
+      paintOps("opsSse", "ok", "0 个 · 空闲", "当前没有 SSE 连接（空闲属正常；页面每秒轮询 /api/metrics 兜底）");
     }
   }
 
@@ -2993,7 +2996,8 @@
     var items = (payload && payload.items) || [];
     var tag = $("boardTag");
     if (tag) tag.textContent = payload && payload.available === false
-      ? "暂无数据" : "近 30 天 · " + items.length + " 位";
+      ? ((payload && payload.reason === "not_initialized") ? "尚未初始化" : "暂无数据")
+      : "近 30 天 · " + items.length + " 位";
     if (!items.length) {
       box.innerHTML = '<p class="board-empty">' +
         esc((payload && payload.detail) || BOARD_EMPTY) + "</p>";

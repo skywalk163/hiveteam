@@ -4,6 +4,9 @@
 
 ## 2026-12-16
 
+- `fix(T-0920)`：看板首屏运维条降级口径 + 战绩榜结构化空态：`bridge_state=missing` 写「本次未采集」（中性，注明不代表故障）、`contract_violations=null` 写「未上报」、`sse_clients=0` 写「0 个 · 空闲」（不再告警）；`LeaderboardFile` 缺文件返回 `reason:"not_initialized"`、损坏返回 `snapshot_unreadable`，不回文件系统路径或原始异常文本；页面角标显示「尚未初始化」。判据：`python -m pytest -q tests/test_dashboard_metrics.py tests/test_dashboard_html.py tests/test_dashboard_api.py`。
+  为什么：线上首屏裸奔 `? bridge 未运行 / ? 契约违规 未知 / ▲ SSE 0 个`，战绩榜把 `[Errno 2] ... '/hive/.hive/reputation.json'` 直接回给公网，评委第一眼像系统坏了还泄路径。
+
 - `fix(T-0919)`：验卡页新增「数据边界」面板与 `timeline_scope` 读取：`/api/card/<tid>` 随卡返回 `timeline_scope`（created / claimed 的 included / not_in_snapshot / agent_without_time），缺段时写明「公开快照未含创建时间 / 认领段」并收紧副标题，不再宣称已有完整证据链；不补零、不估时、不拿验收开始时间冒充认领时间。判据：`python -m pytest -q tests/test_proof_page.py tests/test_try_page.py tests/test_report_page.py`。
   为什么：线上验卡页对 T-0915 的 created / claimed 都写「该卡无此段记录」，和「一张卡=一条证据链」的宣传口径冲突；数据源确实没给就如实说清边界。
 

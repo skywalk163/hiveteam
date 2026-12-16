@@ -712,22 +712,32 @@ class LeaderboardFile:
         self._loaded_at = 0.0
         self._data: dict | None = None
         self._error = ""
+        self._reason = ""
 
     def _reload(self) -> None:
-        data, error = None, ""
+        data = None
+        reason, detail = "", ""
         if self.path is None:
-            error = "未配置声誉快照"
+            reason, detail = "not_configured", "未配置声誉快照"
         else:
             try:
                 data = json.loads(self.path.read_text(encoding="utf-8"))
                 if not isinstance(data, dict):
                     raise ValueError("快照顶层不是对象")
+            except FileNotFoundError:
+                # T-0920：文件缺失是正常的「尚未初始化」，不外泄路径/原始异常文本
+                data = None
+                reason, detail = "not_initialized", "声誉榜尚未初始化：还没有过护栏的真实合入"
             except (OSError, ValueError) as exc:
-                data, error = None, str(exc)
+                data = None
+                reason, detail = "snapshot_unreadable", "声誉快照暂不可读（不影响看板其他数据）"
+                self._log("leaderboard.reload_failed", reason=reason,
+                          error_type=type(exc).__name__)
         with self._lock:
             self._data = data
             self._loaded_at = time.time()
-            self._error = error
+            self._error = detail
+            self._reason = reason
 
     def payload(self, window="all", limit=10) -> dict:
         win = str(window or "all").strip().lower()
@@ -739,11 +749,12 @@ class LeaderboardFile:
         if not fresh:
             self._reload()
         with self._lock:
-            data, error = self._data, self._error
+            data, error, reason = self._data, self._error, self._reason
         if not data:
             return {"available": False, "currency": "none", "window": win,
                     "count": 0, "items": [], "generated_at": None,
-                    "detail": error or "还没有声誉快照"}
+                    "reason": reason or "not_initialized",
+                    "detail": error or "声誉榜尚未初始化：还没有过护栏的真实合入"}
         boards = data.get("leaderboard") if isinstance(data.get("leaderboard"), dict) else {}
         rows = boards.get(win) or boards.get("all") or []
         items = []
@@ -2131,7 +2142,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if board is None:
             self._send_json({"available": False, "currency": "none",
                              "window": window, "count": 0, "items": [],
-                             "detail": "没有配置声誉快照（REPUTATION_FILE）"})
+                             "reason": "not_configured",
+                             "detail": "未配置声誉快照"})
             return
         self._send_json(board.payload(window, limit=limit))
 

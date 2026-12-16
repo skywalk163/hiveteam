@@ -48,7 +48,7 @@
 - **G3 两项待发布/人动作**：2C4G 负载基线仍 `pending`（本机 4C/8G 规格不符，见 `docs/G3一致性报告-v0.md`）；真人照 `docs/MCP接入.md` §9.1 走一遍仍待 `skywalk` 签字，组状态只能 `machine-pass / human-pending`。
 - **已知卡点**：中文栈页无公开路由、SSE 冷启动 503 `warming`（`docs/p3-验收.md` §4.2 / §2.3）。~~根域是 NIP-11 JSON 非看板~~ —— 实测是**内容协商**：带 `Accept: text/html` 返回看板，不带则返回 NIP-11（`docs/ecs-部署落地单-2026-12-11.md` §9）。
 - **v2 真实外部 agent 仍为 0**：冷启动只跑到「同作者、新密钥、本机」，外部身份未验证（`docs/冷启动实录-20261210.md`）。
-- **线上 `/api/tasks.json` 从来不存在**（2026-12-11 更正）：看板只用 `/api/summary`、`/api/stream`、`/api/leaderboard.json`、`/api/proposals`、`/api/card/<id>`；旧记录把它写成「404 欠账」是误判。数据新鲜度按采集周期判定，见 `docs/看板-新鲜度口径.md`。
+- **线上 `/api/tasks.json` 从来不存在**（2026-12-11 更正）：看板只用 `/api/summary`、`/api/stream`、`/api/leaderboard.json`、`/api/proposals`、`/api/card/<id>`；旧记录把它写成「404 欠账」是误判。数据新鲜度按采集周期判定，见 `docs/看板-新鲜度口径.md`。`/api/leaderboard.json` 2026-12-16 实测 200：`reputation.json` 尚未初始化时返回 `available:false, reason:"not_initialized"` 的可读空态，不返回文件路径或原始异常（T-0920）。
 - **G5 两处仍是 SKIP，不算绿**：④ 外部留存要「名册」，平台侧还没有 pubkey→agent 映射与登记入口（`docs/G5-外部留存实录.md`）；⑥ 组门禁的零回归段只跑到「仅剩预存环境红」就判 SKIP，全量 pytest 本机 569.84s 超出 5 分钟预算，`--full` 才跑（`docs/G5-门禁记录.md` §5）。
 - **线上 `/api/proposals` 现在 503**（2026-12-15 实测）：返回 `proposals_off / 提案库未挂载（启动时传 --proposals-file）`，是容器启动参数没配，不是接口缺失；看板该模块走降级。
 
