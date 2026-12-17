@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 看板层增量部署：拉源码 → 快照备份（留 5 份）→ 原子换文件 → 重启 API → 三项健康检查 → 失败自动回滚。
+# 看板层增量部署：拉源码 → 构建戳盖章 → 快照备份（留 5 份）→ 原子换文件 → 重启 API
+#   → 健康检查（5 项）→ 发布后核验（版本戳 + 数据新鲜度，T-1022）→ 失败自动回滚。
 #
 # 默认只演不练：不加 --apply 时只比哈希、不写盘、不重启。
 # 为什么不是 deploy/golive.sh 或 bootstrap-ecs.sh：
@@ -14,6 +15,7 @@
 #   bash deploy/incremental.sh --apply --force   # 文件没变也重启一次（排障用）
 #   bash deploy/incremental.sh --apply --rollback        # 回到最近一次部署前的备份
 #   bash deploy/incremental.sh --apply --rollback 20261215-134010
+#   bash deploy/incremental.sh --dry-run --commit-sha <sha12>   # --src 无 .git 时显式指定发布 commit
 #
 # 退出码：0 成功；2 前置检查；3 取源码；4 回滚也失败（人工接管）；
 #         5 健康检查失败已回滚；6 验收失败（未触发回滚的只读校验）。
@@ -40,8 +42,12 @@ BACKUP_ROOT="${BACKUP_ROOT:-$API_DIR/.deploy-backups}"
 # 与 API 容器的 --web-dir，漏一处就会出现「Caddy 新、API 旧」的观感分裂。
 FILES=(scripts/dashboard_api.py scripts/agent_inbox.py scripts/agent_token.py scripts/agent_quota.py
        web/dashboard.html web/try.html web/proof.html web/report.html web/value.html)
+# web/build-info.json 不入库（.gitignore 忽略），由 stage_release() 现生成；"/api/version" 读它。
 
 SRC=""
+STAGE=""
+COMMIT_SHA=""
+COMMIT_SHA_OVERRIDE=""
 DRY_RUN=1          # 默认只演不练；真部署必须显式 --apply
 FORCE=0
 ROLLBACK=""
@@ -54,16 +60,17 @@ docker_() { sudo -n docker "$@"; }
 
 usage() {
   cat <<'TXT'
-用法: bash deploy/incremental.sh [--dry-run|--apply] [--src DIR] [--force] [--rollback [TS]] [--skip-verify]
+用法: bash deploy/incremental.sh [--dry-run|--apply] [--src DIR] [--commit-sha SHA] [--force] [--rollback [TS]] [--skip-verify]
 
   --dry-run      只比哈希，不写盘、不重启（默认）
   --apply        真部署
   --src DIR      用本地检出，不拉远端
+  --commit-sha SHA  --src 不是 git 检出时显式指定发布 commit（默认取 git HEAD）
   --force        文件没变也重启一次
   --rollback [TS] 回滚到 TS（缺省为最近一次备份）
-  --skip-verify  跳过健康检查（排障用，不推荐）
+  --skip-verify  跳过健康检查与发布后核验（排障用，不推荐）
 
-退出码: 0 成功 / 2 前置 / 3 取源码 / 4 回滚失败 / 5 健康失败已回滚 / 6 验收失败
+退出码: 0 成功 / 2 前置 / 3 取源码 / 4 回滚失败 / 5 健康检查或发布后核验失败已回滚 / 6 验收失败
 TXT
   exit 0
 }
@@ -72,6 +79,7 @@ parse_args() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --src) SRC="${2:?--src 需要目录}"; shift 2 ;;
+      --commit-sha) COMMIT_SHA_OVERRIDE="${2:?--commit-sha 需要 commit}"; shift 2 ;;
       --repo-url) REPO_URL="${2:?}"; shift 2 ;;
       --ref) REF="${2:?}"; shift 2 ;;
       --api-dir) API_DIR="${2:?}"; shift 2 ;;
@@ -91,7 +99,7 @@ parse_args() {
 
 # ---------------------------------------------------------------- 前置检查
 preflight() {
-  local need=(git curl sha256sum docker)
+  local need=(git curl sha256sum docker python3)
   for c in "${need[@]}"; do
     command -v "$c" >/dev/null 2>&1 || die 2 "缺命令：$c"
   done
@@ -137,7 +145,36 @@ sync_src() {
 }
 
 commit_sha() {
-  if [ -d "$SRC/.git" ]; then git -C "$SRC" rev-parse --short HEAD; else echo "unknown"; fi
+  if [ -n "$COMMIT_SHA_OVERRIDE" ]; then printf '%s\n' "$COMMIT_SHA_OVERRIDE"; return; fi
+  if [ -d "$SRC/.git" ]; then git -C "$SRC" rev-parse --short=12 HEAD; else echo "unknown"; fi
+}
+
+# 构建戳盖章（T-1022）：在临时暂存目录跑 stamp_build.py，不改 --src 指向的检出。
+# 为什么必须盖：页面 meta 与 /api/version 读的 build-info.json 都在部署时生成；
+# 不盖就是 unknown，release_verify / post_release_verify 会按惯例判红。
+stage_release() {
+  COMMIT_SHA="$(commit_sha)"
+  STAGE="$(mktemp -d "${TMPDIR:-/tmp}/hiveteam-stage.XXXXXX")"
+  mkdir -p "$STAGE/scripts" "$STAGE/bridge" "$STAGE/web"
+  [ -f "$SRC/scripts/stamp_build.py" ] || die 3 "源码缺 scripts/stamp_build.py：$SRC"
+  [ -f "$SRC/bridge/hive_buzz_bridge.py" ] || die 3 "源码缺 bridge/hive_buzz_bridge.py：$SRC"
+  cp "$SRC/scripts/stamp_build.py" "$STAGE/scripts/stamp_build.py"
+  cp "$SRC/bridge/hive_buzz_bridge.py" "$STAGE/bridge/hive_buzz_bridge.py"
+  cp "$SRC/web/dashboard.html" "$STAGE/web/dashboard.html"
+  if ! python3 "$STAGE/scripts/stamp_build.py" --commit "$COMMIT_SHA" >/dev/null; then
+    die 3 "构建戳盖章失败（stamp_build.py --commit $COMMIT_SHA）"
+  fi
+  [ -f "$STAGE/web/build-info.json" ] || die 3 "盖章后缺 build-info.json"
+  grep -q "\"commit\": *\"$COMMIT_SHA\"" "$STAGE/web/build-info.json" \
+    || die 3 "build-info.json 的 commit 与 $COMMIT_SHA 不一致（盖章没有生效）"
+  log "构建戳：commit=$COMMIT_SHA（暂存 $STAGE）"
+}
+
+src_path() {
+  case "$1" in
+    web/dashboard.html|web/build-info.json) printf '%s\n' "$STAGE/$1" ;;
+    *) printf '%s\n' "$SRC/$1" ;;
+  esac
 }
 
 # 一个源文件对应哪些落点：看板 HTML 有两个副本，必须同时换，否则页面和 API 各说各话。
@@ -153,6 +190,7 @@ targets_for() {
     web/proof.html)           printf '%s\n' "$WEB_DIR/proof.html" "$API_WEB_DIR/proof.html" ;;
     web/report.html)          printf '%s\n' "$WEB_DIR/report.html" "$API_WEB_DIR/report.html" ;;
     web/value.html)           printf '%s\n' "$WEB_DIR/value.html" "$API_WEB_DIR/value.html" ;;
+    web/build-info.json)      printf '%s\n' "$API_WEB_DIR/build-info.json" ;;
     *) die 4 "没有为 $1 定义落点（先改本脚本的 targets_for，别猜）" ;;
   esac
 }
@@ -161,7 +199,7 @@ targets_for() {
 changed_files() {
   local rel src dst out=()
   for rel in "${FILES[@]}"; do
-    src="$SRC/$rel"
+    src="$(src_path "$rel")"
     [ -f "$src" ] || die 4 "源文件缺失：$src"
     while read -r dst; do
       [ -f "$dst" ] || { out+=("$rel"); continue; }
@@ -211,7 +249,7 @@ install_files() {
     while read -r dst; do
       mkdir -p "$(dirname "$dst")"
       # 原子落盘：同目录写 .tmp 再 mv，避免 Caddy/容器读到半个文件。
-      install -m 644 "$SRC/$rel" "$dst.tmp.$$"
+      install -m 644 "$(src_path "$rel")" "$dst.tmp.$$"
       mv -f "$dst.tmp.$$" "$dst"
       log "写入 $dst  $(sha256sum "$dst" | cut -c1-12)"
     done < <(targets_for "$rel")
@@ -290,6 +328,19 @@ verify() {
   return 0
 }
 
+# 发布后核验（T-1022）：版本戳一致 + 数据新鲜度（内部复用 release_verify.sh 的 7 项）。
+# 与 verify() 分开：回滚后只跑 verify()（旧版本的 commit 不该拿新 commit 去比）。
+post_verify() {
+  [ "$SKIP_VERIFY" -eq 1 ] && { warn "跳过发布后核验（--skip-verify）"; return 0; }
+  if ! python3 "$SRC/scripts/post_release_verify.py" --base "https://$DOMAIN" \
+        --expect-commit "$COMMIT_SHA" --tid "$HEALTH_TID"; then
+    warn "发布后核验失败：版本戳或数据新鲜度不达标（期望 commit=$COMMIT_SHA）"
+    return 1
+  fi
+  log "发布后核验 PASS：版本戳=$COMMIT_SHA + 数据新鲜度在阈值内"
+  return 0
+}
+
 # ---------------------------------------------------------------- 回滚
 do_rollback() {
   local ts="$ROLLBACK" dir
@@ -335,7 +386,7 @@ main() {
   fi
 
   sync_src
-  log "源码 commit：$(commit_sha)"
+  stage_release
 
   local changed; changed="$(changed_files || true)"
   if [ -z "$changed" ]; then
@@ -343,6 +394,7 @@ main() {
     if [ "$DRY_RUN" -eq 0 ] && [ "$FORCE" -eq 1 ]; then
       restart_api
       verify || die 6 "验收失败（文件未变，本次没有可回滚的新备份）"
+      post_verify || die 6 "发布后核验失败（文件未变，本次没有可回滚的新备份）"
     fi
     if [ "$DRY_RUN" -eq 1 ]; then log "（dry-run）文件无变化，真跑会直接收工"; fi
     return
@@ -359,17 +411,22 @@ main() {
   install_files
   restart_api
 
-  # 健康检查不过就地回滚：先还原再退出，绝不留一个半坏不坏的线上。
-  if ! verify; then
-    warn "健康检查失败，开始回滚到 $ts"
+  # 健康检查/发布后核验不过就地回滚：先还原再退出，绝不留一个半坏不坏的线上。
+  local ok=0
+  if verify && post_verify; then ok=1; fi
+  if [ "$ok" -ne 1 ]; then
+    warn "健康检查/发布后核验失败，开始回滚到 $ts"
     if do_rollback; then
-      die 5 "健康检查失败，已回滚到 $ts"
+      die 5 "验收失败，已回滚到 $ts"
     fi
-    die 4 "健康检查失败，且回滚失败——人工接管（备份在 $BACKUP_ROOT/$ts）"
+    die 4 "验收失败，且回滚失败——人工接管（备份在 $BACKUP_ROOT/$ts）"
   fi
 
   log "完成：commit=$(commit_sha) backup=$BACKUP_ROOT/$ts"
   log "回滚：bash $0 --apply --rollback $ts"
 }
+
+cleanup() { [ -n "${STAGE:-}" ] && rm -rf "$STAGE" || true; }
+trap cleanup EXIT
 
 main "$@"

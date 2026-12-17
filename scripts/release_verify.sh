@@ -123,10 +123,10 @@ print(str(data.get("commit") or ""))' 2>/dev/null
 page_stamp() {
     # 从 /dashboard 的 HTML 里取 meta content（commit/contract）；
     # 纯静态站没有 /dashboard 路由时退回 /dashboard.html（selftest 就是这种站）。
-    html=$(get "$1/dashboard" "Accept: text/html")
+    html=$(get "$1/dashboard" -H "Accept: text/html")
     stamp=$(printf '%s' "${html}" | sed -n 's/.*<meta[^>]*name="hiveteam-build"[^>]*content="\([^"]*\)".*/\1/p' | head -n 1)
     if [ -z "${stamp}" ]; then
-        html=$(get "$1/dashboard.html" "Accept: text/html")
+        html=$(get "$1/dashboard.html" -H "Accept: text/html")
         stamp=$(printf '%s' "${html}" | sed -n 's/.*<meta[^>]*name="hiveteam-build"[^>]*content="\([^"]*\)".*/\1/p' | head -n 1)
     fi
     printf '%s' "${stamp}"
@@ -142,7 +142,7 @@ check_stamp() {
     page_contract=${stamp#*/}
     printf '        页面构建戳：%s（契约 %s）\n' "${page_commit}" "${page_contract}"
 
-    version=$(get "${BASE}/api/version" "Accept: application/json")
+    version=$(get "${BASE}/api/version" -H "Accept: application/json")
     api_commit=$(printf '%s' "${version}" | json_commit)
     api_contract=$(printf '%s' "${version}" | "${PYTHON}" -c 'import json,sys
 try:
@@ -174,15 +174,15 @@ check_live_extras() {
     c=$(code_of "${BASE}/api/healthz")
     [ "${c}" = "200" ] && ok "/api/healthz = 200" || bad "/api/healthz = ${c}（期望 200）"
 
-    c=$(code_of "${BASE}/" "Accept: text/html")
+    c=$(code_of "${BASE}/" -H "Accept: text/html")
     case "${c}" in
         301|302|307|308) ok "根域 http→https 跳转（${c}）" ;;
         200) bad "根域返回 200 —— 302 跳转被页面抢走了" ;;
         *) bad "根域返回 ${c}（期望 301/302/307/308）" ;;
     esac
 
-    body=$(get "${BASE}/" "Accept: application/nostr+json")
-    c=$(code_of "${BASE}/" "Accept: application/nostr+json")
+    body=$(get "${BASE}/" -H "Accept: application/nostr+json")
+    c=$(code_of "${BASE}/" -H "Accept: application/nostr+json")
     if [ "${c}" != "200" ]; then
         bad "NIP-11 请求返回 ${c}（期望 200，不能被 302 抢走）"
     elif printf '%s' "${body}" | "${PYTHON}" -c 'import json,sys
