@@ -121,3 +121,14 @@ def test_usage_error_exit_code():
     proc = subprocess.run([sys.executable, str(SCRIPT)],
                           capture_output=True, text=True, timeout=60)
     assert proc.returncode == 2
+
+def test_incremental_files_includes_build_info():
+    """T-1024 回归：FILES 漏 web/build-info.json 会让 /api/version 恒 unknown。"""
+    import re
+    script = (ROOT / "deploy" / "incremental.sh").read_text(encoding="utf-8")
+    m = re.search(r"^FILES=\((.*?)\)", script, re.S | re.M)
+    assert m, "deploy/incremental.sh 缺 FILES 定义"
+    files = m.group(1).split()
+    assert "web/build-info.json" in files, "FILES 漏了 web/build-info.json"
+    # src_path / targets_for 也要有对应分支，两头缺一不可
+    assert re.search(r"web/build-info\.json\)", script), "缺 src_path/targets_for 分支"

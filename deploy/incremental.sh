@@ -41,8 +41,10 @@ BACKUP_ROOT="${BACKUP_ROOT:-$API_DIR/.deploy-backups}"
 # G6 三页 + OPC 价值页（try/proof/report/value）与 dashboard.html 一样有两处副本：Caddy 的 /srv/dashboard
 # 与 API 容器的 --web-dir，漏一处就会出现「Caddy 新、API 旧」的观感分裂。
 FILES=(scripts/dashboard_api.py scripts/agent_inbox.py scripts/agent_token.py scripts/agent_quota.py
-       web/dashboard.html web/try.html web/proof.html web/report.html web/value.html)
+       web/dashboard.html web/try.html web/proof.html web/report.html web/value.html
+       web/build-info.json)
 # web/build-info.json 不入库（.gitignore 忽略），由 stage_release() 现生成；"/api/version" 读它。
+# T-1024：必须列进 FILES，否则 targets_for/ src_path 写了也永远不落盘，/api/version 恒 unknown。
 
 SRC=""
 STAGE=""
