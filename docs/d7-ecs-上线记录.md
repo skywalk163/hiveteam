@@ -311,7 +311,7 @@ WARN  proposals    HTTP 503
 
 线上 `meta` 已出现同源三字段：`poll_interval_s=60.0 / data_warn_s=600.0 / data_critical_s=1800.0`，`data_level=ok`；页面 `GET /dashboard` 200 且含 `freshnessWarned`、`source: "meta"`，即前端已改走「后端给阈值」。
 
-`WARN proposals 503` 的原因不是本次改动：接口返回 `{"error":"proposals_off","detail":"提案库未挂载（启动时传 --proposals-file）"}`，属容器启动参数未配提案库，留待单独处理。
+`WARN proposals 503` 的原因不是本次改动：接口返回 `{"error":"proposals_off","detail":"提案库未挂载（启动时传 --proposals-file）"}`，属容器启动参数未配提案库。**T-1157（2026-12-21）仓库侧已收口**：空库种子 `deploy/proposals.seed.json`、两份 env 模板的 `DASHBOARD_API_CMD` 增加 `--proposals-file /var/lib/hive-proposals/proposals.json`、`compose.dashboard.yml` 挂 `dashboard-proposals-state` 卷并在首次启动时复制种子（重启不清零），本地对照实测带参数 200（空态）/不带 503。线上截至 2026-12-21 22:50 仍 503：需要按既有发布流程用新启动命令重建 `dashboard-api` 容器（`docker compose up -d --force-recreate dashboard-api`），本 worker 无 ECS 权限未代执行；重建后用 `GET /api/proposals` 200 复核并更新本段。
 
 回滚：把 `.bak-20261215-134010` 三个文件换回并重启 API 容器即可；无数据卷改动。
 

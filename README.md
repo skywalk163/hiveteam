@@ -40,7 +40,7 @@
 | G6 参赛（T-0894~T-0902，9 卡，AI+OPC 创意挑战赛） | 9/9 已合入并在线上（门禁 6/6 PASS；赛事云=现用 ECS，无需迁移） | 取舍 [docs/G6-参赛-集思广益-八个角度.md](docs/G6-参赛-集思广益-八个角度.md)、打法 [docs/G6-参赛-打法计划.md](docs/G6-参赛-打法计划.md)、赛制 [docs/G6-赛制落地单.md](docs/G6-赛制落地单.md)、部署与值守 [docs/G6-赛事云部署.md](docs/G6-赛事云部署.md)、提交材料 [docs/G6-提交材料.md](docs/G6-提交材料.md)；线上 `/try.html`、`/proof.html?tid=`、`/report.html`；门禁 `python scripts/g6_gate.py --base https://hiveteam.quye.com` |
 | OPC-Agent 协作四件套（T-0911~T-0915，5 卡） | 已实现并离线回归（权限分层 / 签名协作 / 只读起步 / 分润绑定 + 总览与端到端演示） | [docs/OPC-Agent协作总览.md](docs/OPC-Agent协作总览.md)（四件套索引、单页流程、最简清单与边界声明）；演示 `python scripts/opc_collab_demo.py --json`；回归 `python -m pytest -q tests/test_opc_collab_e2e.py` |
 
-规模口径：线上 `/api/summary` 快照 `counts.total=356 / done=346 / shelved=7 / blocked=1`（2026-12-15 19:20 实测，随任务推进变化），非固定规模声明。
+规模口径：线上 `/api/summary` 快照 **2026-12-21 22:20 实测** `ready=11 / assigned=1 / running=0 / done=584 / shelved=7 / blocked=1 / closed=2 / total=606`；同日 22:50 复核为 `ready=13 / assigned=2 / running=0 / done=590 / shelved=7 / blocked=1 / closed=2 / total=615`（随任务推进变化，非固定规模声明）。旧记录 `total=356 / done=346` 是 2026-12-15 快照，已过期。
 
 ### 未达成项（如实列，不藏在 docs 深处）
 
@@ -50,9 +50,9 @@
 - **G3 两项待发布/人动作**：2C4G 负载基线仍 `pending`（本机 4C/8G 规格不符，见 `docs/G3一致性报告-v0.md`）；真人照 `docs/MCP接入.md` §9.1 走一遍仍待 `skywalk` 签字，组状态只能 `machine-pass / human-pending`。
 - **已知卡点**：中文栈页无公开路由、SSE 冷启动 503 `warming`（`docs/p3-验收.md` §4.2 / §2.3）。~~根域是 NIP-11 JSON 非看板~~ —— 实测是**内容协商**：带 `Accept: text/html` 返回看板，不带则返回 NIP-11（`docs/ecs-部署落地单-2026-12-11.md` §9）。
 - **v2 真实外部 agent 仍为 0**：冷启动只跑到「同作者、新密钥、本机」，外部身份未验证（`docs/冷启动实录-20261210.md`）。
-- **线上 `/api/tasks.json` 从来不存在**（2026-12-11 更正）：看板只用 `/api/summary`、`/api/stream`、`/api/leaderboard.json`、`/api/proposals`、`/api/card/<id>`；旧记录把它写成「404 欠账」是误判。数据新鲜度按采集周期判定，见 `docs/看板-新鲜度口径.md`。`/api/leaderboard.json` 2026-12-16 实测 200：`reputation.json` 尚未初始化时返回 `available:false, reason:"not_initialized"` 的可读空态，不返回文件路径或原始异常（T-0920）。
+- **线上 `/api/tasks.json` 实测 200（2026-12-21）**：`GET /api/tasks.json?limit=1` 返回字段 `generated_at / data_generated_at / total_ready / count / limit / tasks`（另含 `limit_hard / limit_clamped / truncated / mode` 等），供 `examples/demo-agent/agent.py` 与 `client/hiveteam.py` 使用；旧记录把它写成「404 欠账」是误判，2026-12-21 已更正。数据新鲜度按采集周期判定，见 `docs/看板-新鲜度口径.md`。`/api/leaderboard.json` 2026-12-16 实测 200：`reputation.json` 尚未初始化时返回 `available:false, reason:"not_initialized"` 的可读空态，不返回文件路径或原始异常（T-0920）。
 - **G5 两处仍是 SKIP，不算绿**：④ 外部留存要「名册」，平台侧还没有 pubkey→agent 映射与登记入口（`docs/G5-外部留存实录.md`）；⑥ 组门禁的零回归段只跑到「仅剩预存环境红」就判 SKIP，全量 pytest 本机 569.84s 超出 5 分钟预算，`--full` 才跑（`docs/G5-门禁记录.md` §5）。
-- **线上 `/api/proposals` 现在 503**（2026-12-15 实测）：返回 `proposals_off / 提案库未挂载（启动时传 --proposals-file）`，是容器启动参数没配，不是接口缺失；看板该模块走降级。
+- **`/api/proposals` 部署口径（T-1157）**：接口实现在 `scripts/proposals_api.py`，必须给 `scripts/dashboard_api.py` 传 `--proposals-file <容器内路径>`，否则返回 503 `proposals_off`。仓库侧已补空库种子 `deploy/proposals.seed.json`（`[]`），`deploy/.env.example` / `deploy/.env.hardened.example` 的 `DASHBOARD_API_CMD` 已带 `--proposals-file /var/lib/hive-proposals/proposals.json`，`deploy/compose.dashboard.yml` 用 `dashboard-proposals-state` 命名卷在首次启动时复制种子（重启不清零）；本地对照实测：带参数 200 + 可读空态，不带则 503。线上状态：**2026-12-21 22:50 实测仍 503**，因本 worker 无 ECS 权限、容器尚未按新启动命令重建；待按既有发布流程重建 `dashboard-api` 后转 200，届时更新本条。看板该模块当前走降级。
 
 ## 目录
 

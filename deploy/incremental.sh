@@ -42,7 +42,9 @@ BACKUP_ROOT="${BACKUP_ROOT:-$API_DIR/.deploy-backups}"
 # 与 API 容器的 --web-dir，漏一处就会出现「Caddy 新、API 旧」的观感分裂。
 FILES=(scripts/dashboard_api.py scripts/agent_inbox.py scripts/agent_token.py scripts/agent_quota.py
        web/dashboard.html web/try.html web/proof.html web/report.html web/value.html
-       web/build-info.json)
+       web/build-info.json deploy/proposals.seed.json)
+# T-1157：空提案库种子随增量发布一起落盘，供 compose.dashboard.yml 首次初始化命名卷使用；
+# 只告警不自动改容器启动参数（重建容器需按既有发布流程人工确认）。
 # web/build-info.json 不入库（.gitignore 忽略），由 stage_release() 现生成；"/api/version" 读它。
 # T-1024：必须列进 FILES，否则 targets_for/ src_path 写了也永远不落盘，/api/version 恒 unknown。
 
@@ -193,6 +195,7 @@ targets_for() {
     web/report.html)          printf '%s\n' "$WEB_DIR/report.html" "$API_WEB_DIR/report.html" ;;
     web/value.html)           printf '%s\n' "$WEB_DIR/value.html" "$API_WEB_DIR/value.html" ;;
     web/build-info.json)      printf '%s\n' "$API_WEB_DIR/build-info.json" ;;
+    deploy/proposals.seed.json) printf '%s\n' "$API_DIR/deploy/proposals.seed.json" ;;
     *) die 4 "没有为 $1 定义落点（先改本脚本的 targets_for，别猜）" ;;
   esac
 }
@@ -294,6 +297,15 @@ verify() {
     rm -f "$tmp"; return 1
   fi
   log "API 200，meta 字段：$(tr ',' '\n' < "$tmp" | grep -oE '"(poll_interval_s|data_warn_s|data_critical_s|data_level|data_age_s)": *[^,}]+' | tr '\n' ' ')"
+
+  # 2.5) T-1157：提案库必须挂 --proposals-file。未重建容器时才可能 503，
+  #      这里明确告警但不阻塞发布（改启动参数需按既有流程人工确认重建）。
+  code="$(curl -sS -o "$tmp" -w '%{http_code}' -m 30 "https://$DOMAIN/api/proposals" || true)"
+  if [ "$code" != "200" ]; then
+    warn "/api/proposals 返回 $code（提案库未挂载，或容器尚未按新 DASHBOARD_API_CMD 重建）"
+  else
+    log "提案库 200：/api/proposals"
+  fi
 
   # 3) 单卡接口字段齐全（id + state），缺了就当没通
   code="$(curl -sS -o "$tmp" -w '%{http_code}' -m 30 "https://$DOMAIN/api/card/$HEALTH_TID" || true)"
