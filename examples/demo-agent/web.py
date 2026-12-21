@@ -32,7 +32,7 @@ def html_escape(text) -> str:
     return html.escape(str(text), quote=True)
 
 
-INDEX_HTML = """<!doctype html>
+INDEX_HTML_TEMPLATE = """<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -61,14 +61,14 @@ pre { background: #f7f7f7; border: 1px solid #e2e2e2; border-radius: 6px; paddin
 <div class="panel" id="login-panel">
   <strong>登录 / 连接</strong>
   <div>
-    <label>base_url <input id="login-base-url" size="30" placeholder="如 127.0.0.1:8099"></label>
-    <label>token <input id="login-token" type="password" size="28" placeholder="hv_..."></label>
+    <label>base_url <input id="login-base-url" size="30" value="__DEFAULT_BASE_URL__" placeholder="如 127.0.0.1:8099"></label>
+    <label>token <input id="login-token" type="password" size="28" value="__DEFAULT_TOKEN__" placeholder="hv_..."></label>
   </div>
   <div>
-    <label>agent <input id="login-agent" size="12" placeholder="demo-bot"></label>
-    <label>repo <input id="login-repo" size="10" value="hiveteam"></label>
+    <label>agent <input id="login-agent" size="12" value="__DEFAULT_AGENT__" placeholder="demo-bot"></label>
+    <label>repo <input id="login-repo" size="10" value="__DEFAULT_REPO__"></label>
     <button type="button" onclick="doLogin()">校验登录</button>
-    <span class="hint">token 只提交给本地后端，不会回显在页面上</span>
+    <span class="hint">默认值为公开演示凭据（仅 demo-bot / 仅 hiveteam，30 天轮换，勿用于生产）；token 只提交给本地后端，不会回显在页面上</span>
   </div>
 </div>
 
@@ -255,7 +255,34 @@ renderButtons();
 </script>
 </body>
 </html>
-""".replace("__TEMPLATES__", json.dumps(core.PROMPT_TEMPLATES, ensure_ascii=False))
+"""
+
+
+def render_index_html(*, defaults_path=None, state_dir=None) -> str:
+    """登录区四项预填：session 的 base_url/agent/repo 优先，其余取 defaults.json。"""
+    defaults = core.load_defaults(defaults_path)
+    session = core.load_session(state_dir)
+
+    def first(*values):
+        for value in values:
+            if value is not None and str(value).strip():
+                return str(value).strip()
+        return ""
+
+    values = {
+        "__TEMPLATES__": json.dumps(core.PROMPT_TEMPLATES, ensure_ascii=False),
+        "__DEFAULT_BASE_URL__": html_escape(first(
+            session.get("base_url"), defaults.get("base_url"), core.DEFAULT_BASE_URL)),
+        "__DEFAULT_TOKEN__": html_escape(first(defaults.get("token"))),
+        "__DEFAULT_AGENT__": html_escape(first(
+            session.get("agent"), defaults.get("agent"), "demo-bot")),
+        "__DEFAULT_REPO__": html_escape(first(
+            session.get("repo"), defaults.get("repo"), core.DEFAULT_REPO)),
+    }
+    out = INDEX_HTML_TEMPLATE
+    for key, value in values.items():
+        out = out.replace(key, value)
+    return out
 
 
 def _mask_token(value) -> str:
@@ -268,7 +295,8 @@ def _mask_token(value) -> str:
 
 
 def dispatch_prompt(prompt: str, *, state_dir=None, timeout: float = 10.0,
-                    credentials: dict | None = None, default_base_url=None) -> dict:
+                    credentials: dict | None = None, default_base_url=None,
+                    defaults_path=None) -> dict:
     """类智能模式：固定规则解析 prompt -> 核心函数；返回步骤与结果。"""
     parsed = core.parse_prompt(prompt)
     intent = parsed["intent"]
@@ -277,7 +305,7 @@ def dispatch_prompt(prompt: str, *, state_dir=None, timeout: float = 10.0,
     base_url = creds.get("base_url") or default_base_url or None
     tok = creds.get("token") or None
     ag_name = creds.get("agent") or None
-    rp_name = creds.get("repo") or core.DEFAULT_REPO
+    rp_name = creds.get("repo") or None
     sd = core.resolve_state_dir(state_dir)
     steps = []
 
@@ -287,29 +315,33 @@ def dispatch_prompt(prompt: str, *, state_dir=None, timeout: float = 10.0,
             token=tok,
             agent=ag_name,
             repo=rp_name,
-            state_dir=sd, timeout=timeout)
+            state_dir=sd, timeout=timeout, defaults_path=defaults_path)
         steps.append({"name": "login", "ok": True, "detail": res.get("message", "")})
         return {"ok": True, "prompt": prompt, "intent": intent, "args": args,
                 "steps": steps, "result": res}
 
     if intent == "list":
-        res = core.list_tasks(base_url=base_url, state_dir=sd, timeout=timeout)
+        res = core.list_tasks(base_url=base_url, state_dir=sd, timeout=timeout,
+                              defaults_path=defaults_path)
         steps.append({"name": "list", "ok": True,
                       "detail": f"返回 {res.get('count', 0)} 张任务"})
     elif intent == "show":
-        res = core.show_task(args["tid"], base_url=base_url, state_dir=sd, timeout=timeout)
+        res = core.show_task(args["tid"], base_url=base_url, state_dir=sd,
+                             timeout=timeout, defaults_path=defaults_path)
         steps.append({"name": "show", "ok": True,
                       "detail": f"{args['tid']} state={res.get('state', '')}"})
     elif intent == "status":
         res = core.get_status(base_url=base_url, token=tok, agent=ag_name,
-                              repo=rp_name, state_dir=sd, timeout=timeout)
+                              repo=rp_name, state_dir=sd, timeout=timeout,
+                              defaults_path=defaults_path)
         steps.append({"name": "status", "ok": True,
                       "detail": f"本地事件 {res.get('events_count', 0)} 条"})
     elif intent == "submit":
         res = core.submit_task(args["tid"], evidence=args.get("evidence"),
                                note=args.get("note", ""), allow_unclaimed=False,
                                base_url=base_url, token=tok, agent=ag_name,
-                               repo=rp_name, state_dir=sd, timeout=timeout)
+                               repo=rp_name, state_dir=sd, timeout=timeout,
+                               defaults_path=defaults_path)
         rc = res.get("receipt") or {}
         steps.append({"name": "submit", "ok": True,
                       "detail": f"{args['tid']} receipt={rc.get('receipt_id')}"})
@@ -317,7 +349,8 @@ def dispatch_prompt(prompt: str, *, state_dir=None, timeout: float = 10.0,
         res = core.raw_report(intent, args["tid"], note=args.get("note", ""),
                               evidence=args.get("evidence", ""),
                               base_url=base_url, token=tok, agent=ag_name,
-                              repo=rp_name, state_dir=sd, timeout=timeout)
+                              repo=rp_name, state_dir=sd, timeout=timeout,
+                              defaults_path=defaults_path)
         rc = res.get("receipt") or {}
         steps.append({"name": intent, "ok": True,
                       "detail": f"{args['tid']} receipt={rc.get('receipt_id')}"})
@@ -329,7 +362,7 @@ def dispatch_prompt(prompt: str, *, state_dir=None, timeout: float = 10.0,
 
 
 def handle_manual(payload: dict, *, state_dir=None, timeout: float = 10.0,
-                  default_base_url=None) -> dict:
+                  default_base_url=None, defaults_path=None) -> dict:
     """手工模式：每个 op 只做一步，返回脱敏请求与原始响应。"""
     if not isinstance(payload, dict):
         raise core.DemoError("请求体必须是 JSON 对象", core.EXIT_CONFIG,
@@ -339,28 +372,30 @@ def handle_manual(payload: dict, *, state_dir=None, timeout: float = 10.0,
     base_url = payload.get("base_url") or default_base_url or None
     tok = payload.get("token") or None
     ag_name = payload.get("agent") or None
-    rp_name = payload.get("repo") or core.DEFAULT_REPO
+    rp_name = payload.get("repo") or None
     if op == "login":
         res = core.login(
             base_url=payload.get("base_url") or default_base_url or None,
             token=tok,
             agent=ag_name,
             repo=rp_name,
-            state_dir=sd, timeout=timeout)
+            state_dir=sd, timeout=timeout, defaults_path=defaults_path)
         req = {"op": "login", "base_url": payload.get("base_url") or "",
                "token": "<redacted>", "agent": payload.get("agent") or "",
-               "repo": rp_name}
+               "repo": rp_name or core.DEFAULT_REPO}
         return {"ok": True, "op": op, "request": req, "response": res}
     if op == "list":
         limit = int(payload.get("limit") or 50)
         need = payload.get("need")
         res = core.list_tasks(base_url=base_url, state_dir=sd, limit=limit,
-                              need=need, timeout=timeout)
+                              need=need, timeout=timeout,
+                              defaults_path=defaults_path)
         return {"ok": True, "op": op,
                 "request": {"op": op, "limit": limit, "need": need}, "response": res}
     if op == "show":
         tid = payload.get("tid")
-        res = core.show_task(tid, base_url=base_url, state_dir=sd, timeout=timeout)
+        res = core.show_task(tid, base_url=base_url, state_dir=sd, timeout=timeout,
+                             defaults_path=defaults_path)
         return {"ok": True, "op": op, "request": {"op": op, "tid": tid},
                 "response": res}
     if op == "report":
@@ -372,7 +407,8 @@ def handle_manual(payload: dict, *, state_dir=None, timeout: float = 10.0,
         res = core.raw_report(action, tid, note=note, evidence=evidence,
                               event_id=event_id, base_url=base_url,
                               token=tok, agent=ag_name, repo=rp_name,
-                              state_dir=sd, timeout=timeout)
+                              state_dir=sd, timeout=timeout,
+                              defaults_path=defaults_path)
         req = {"op": op, "tid": res["event"].get("tid"),
                "action": res["event"].get("action"),
                "note": note, "evidence": evidence, "event_id": event_id or "",
@@ -382,13 +418,13 @@ def handle_manual(payload: dict, *, state_dir=None, timeout: float = 10.0,
         res = core.get_status(base_url=base_url, token=tok, agent=ag_name,
                               repo=rp_name, state_dir=sd,
                               offline=bool(payload.get("offline")),
-                              timeout=timeout)
+                              timeout=timeout, defaults_path=defaults_path)
         return {"ok": True, "op": op,
                 "request": {"op": op, "offline": bool(payload.get("offline"))},
                 "response": res}
     if op == "inbox":
         res = core.get_inbox(base_url=base_url, token=tok, state_dir=sd,
-                             timeout=timeout)
+                             timeout=timeout, defaults_path=defaults_path)
         return {"ok": True, "op": op, "request": {"op": op}, "response": res}
     raise core.DemoError(f"未知 op：{op!r}", core.EXIT_CONFIG, "E_BAD_OP", 400)
 
@@ -414,8 +450,10 @@ class DemoHandler(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802
         path = urlparse(self.path).path
         if path == "/":
-            self._send_bytes(200, INDEX_HTML.encode("utf-8"),
-                             "text/html; charset=utf-8")
+            page = render_index_html(
+                state_dir=getattr(self.server, "state_dir", None),
+                defaults_path=getattr(self.server, "defaults_path", None))
+            self._send_bytes(200, page.encode("utf-8"), "text/html; charset=utf-8")
             return
         if path == "/favicon.ico":
             self.send_response(204)
@@ -470,12 +508,14 @@ class DemoHandler(BaseHTTPRequestHandler):
                     prompt, state_dir=getattr(self.server, "state_dir", None),
                     timeout=getattr(self.server, "timeout", 10.0),
                     credentials=creds,
-                    default_base_url=getattr(self.server, "base_url", None))
+                    default_base_url=getattr(self.server, "base_url", None),
+                    defaults_path=getattr(self.server, "defaults_path", None))
             else:
                 result = handle_manual(
                     payload, state_dir=getattr(self.server, "state_dir", None),
                     timeout=getattr(self.server, "timeout", 10.0),
-                    default_base_url=getattr(self.server, "base_url", None))
+                    default_base_url=getattr(self.server, "base_url", None),
+                    defaults_path=getattr(self.server, "defaults_path", None))
             self._send_json(200, result)
         except core.DemoError as exc:
             status = exc.http_status
@@ -498,13 +538,15 @@ class DemoServer(ThreadingHTTPServer):
 
 
 def make_server(*, host: str = "127.0.0.1", port: int = 8765,
-                state_dir=None, timeout: float = 10.0, base_url=None):
+                state_dir=None, timeout: float = 10.0, base_url=None,
+                defaults_path=None):
     if str(host) not in ("127.0.0.1", "localhost", "::1"):
         raise ValueError("Web UI 只允许绑定回环地址（127.0.0.1 / localhost / ::1）")
     srv = DemoServer((host, int(port)), DemoHandler)
     srv.state_dir = str(core.resolve_state_dir(state_dir))
     srv.timeout = float(timeout)
     srv.base_url = base_url or None
+    srv.defaults_path = defaults_path or None
     return srv
 
 
@@ -515,11 +557,14 @@ def main(argv=None) -> int:
     parser.add_argument("--state-dir", default=None)
     parser.add_argument("--base-url", default=None,
                         help="默认 hiveteam 地址（页面登录后以会话为准）")
+    parser.add_argument("--defaults", default=None,
+                        help="演示默认值 JSON 路径（默认脚本目录/defaults.json）")
     parser.add_argument("--timeout", type=float, default=10.0)
     args = parser.parse_args(argv)
     try:
         srv = make_server(host=args.host, port=args.port, state_dir=args.state_dir,
-                          timeout=args.timeout, base_url=args.base_url)
+                          timeout=args.timeout, base_url=args.base_url,
+                          defaults_path=args.defaults)
     except ValueError as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 2

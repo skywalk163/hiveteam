@@ -34,6 +34,12 @@ from pathlib import Path
 VERSION = "1.0.0"
 DEFAULT_BASE_URL = "https://hiveteam.quye.com"
 DEFAULT_REPO = "hiveteam"
+DEFAULT_DEFAULTS_PATH = Path(__file__).resolve().parent / "defaults.json"
+DEFAULTS_ENV = "HIVETEAM_DEMO_DEFAULTS"
+TOKEN_HINT = (
+    "零配置演示请更新 examples/demo-agent/defaults.json 的公开演示令牌"
+    "（用 scripts/agent_token.py mint --agent demo-bot --repo hiveteam --days 30 重新签发），"
+    "或使用 --token / HIVE_AGENT_TOKEN / 重新 login；详见 examples/demo-agent/README.md")
 USER_AGENT = "hiveteam-demo-agent/1.0"
 MAX_BODY = 64 * 1024
 
@@ -102,6 +108,9 @@ class HttpStatusError(DemoError):
             if extra:
                 msg += " " + " ".join(extra)
         msg += f"：{detail}"
+        if status == 401 and code in ("token_invalid", "token_expired", "invalid_token",
+                                      "token_missing", "token_unauthorized"):
+            msg += "；" + TOKEN_HINT
         super().__init__(msg, ec, code, http_status, detail)
 
 
@@ -212,6 +221,28 @@ def load_session(state_dir=None) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def resolve_defaults_path(path=None) -> Path:
+    """默认值文件：显式路径（CLI） > 环境变量 > 脚本目录/defaults.json。"""
+    raw = str(path or os.environ.get(DEFAULTS_ENV) or "").strip()
+    return Path(raw).expanduser() if raw else DEFAULT_DEFAULTS_PATH
+
+
+def load_defaults(path=None) -> dict:
+    """读公开演示默认值；文件不存在时回退到旧行为（不抛错）。"""
+    target = resolve_defaults_path(path)
+    if not target.exists():
+        return {}
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise DemoError(f"defaults.json 读不了或损坏：{exc}", EXIT_CONFIG,
+                        "E_BAD_DEFAULTS", 400)
+    if not isinstance(data, dict):
+        raise DemoError("defaults.json 必须是 JSON 对象", EXIT_CONFIG,
+                        "E_BAD_DEFAULTS", 400)
+    return data
+
+
 def read_events(state_dir=None) -> list[dict]:
     path = resolve_state_dir(state_dir) / "events.jsonl"
     if not path.exists():
@@ -299,25 +330,38 @@ def _request_json(base_url: str, method: str, path: str, *, token: str | None = 
 
 
 def _resolve_identity(state_dir=None, *, base_url=None, token=None, agent=None,
-                      repo=DEFAULT_REPO) -> dict:
+                      repo=None, defaults_path=None) -> dict:
+    """优先级：CLI > 环境变量 > session > defaults.json > 代码内置默认。"""
     sd = resolve_state_dir(state_dir)
     session = load_session(sd)
-    base = (base_url or os.environ.get("HIVETEAM_BASE_URL")
-            or os.environ.get("HIVETEAM_HTTP") or session.get("base_url")
-            or DEFAULT_BASE_URL).strip().rstrip("/")
-    tok = str(token or os.environ.get("HIVE_AGENT_TOKEN")
-              or os.environ.get("HIVETEAM_TOKEN") or session.get("token") or "").strip()
-    ag = str(agent or session.get("agent") or os.environ.get("HIVE_AGENT") or "").strip()
-    rp = str(repo or session.get("repo") or DEFAULT_REPO).strip()
+    dp = resolve_defaults_path(defaults_path)
+    defaults = load_defaults(dp)
+
+    def first(*values):
+        for value in values:
+            if value is not None and str(value).strip():
+                return str(value).strip()
+        return ""
+
+    base = (first(base_url, os.environ.get("HIVETEAM_BASE_URL"),
+                  os.environ.get("HIVETEAM_HTTP"), session.get("base_url"),
+                  defaults.get("base_url")) or DEFAULT_BASE_URL).rstrip("/")
+    tok = first(token, os.environ.get("HIVE_AGENT_TOKEN"),
+                os.environ.get("HIVETEAM_TOKEN"), session.get("token"),
+                defaults.get("token"))
+    ag = first(agent, os.environ.get("HIVE_AGENT"), session.get("agent"),
+               defaults.get("agent"))
+    rp = (first(repo, os.environ.get("HIVETEAM_REPO"), os.environ.get("HIVE_AGENT_REPO"),
+                session.get("repo"), defaults.get("repo")) or DEFAULT_REPO)
     return {"state_dir": sd, "session": session, "base_url": base,
-            "token": tok, "agent": ag, "repo": rp}
+            "token": tok, "agent": ag, "repo": rp, "defaults_path": dp}
 
 
 def _require_token(identity: dict) -> str:
     tok = identity.get("token") or ""
     if not tok:
         raise DemoError("缺少 token：请传 --token / --token-file，或设置 HIVE_AGENT_TOKEN，"
-                        "或先 login", EXIT_CONFIG, "E_TOKEN_MISSING", 401)
+                        "或先 login；" + TOKEN_HINT, EXIT_CONFIG, "E_TOKEN_MISSING", 401)
     return tok
 
 
@@ -328,10 +372,11 @@ def _require_agent(identity: dict) -> str:
     return ag
 
 
-def login(*, base_url=None, token=None, agent=None, repo=DEFAULT_REPO,
-          state_dir=None, timeout=10.0) -> dict:
+def login(*, base_url=None, token=None, agent=None, repo=None,
+          state_dir=None, timeout=10.0, defaults_path=None) -> dict:
     sd = resolve_state_dir(state_dir)
-    identity = _resolve_identity(sd, base_url=base_url, token=token, agent=agent, repo=repo)
+    identity = _resolve_identity(sd, base_url=base_url, token=token, agent=agent,
+                                 repo=repo, defaults_path=defaults_path)
     base, tok, ag, rp = (identity["base_url"], _require_token(identity),
                          _require_agent(identity), identity["repo"])
     _request_json(base, "GET", "/api/healthz", timeout=timeout)
@@ -353,8 +398,9 @@ def login(*, base_url=None, token=None, agent=None, repo=DEFAULT_REPO,
 
 
 def list_tasks(*, base_url=None, state_dir=None, limit=50, need=None,
-               timeout=10.0) -> dict:
-    base = _resolve_identity(state_dir, base_url=base_url)["base_url"]
+               timeout=10.0, defaults_path=None) -> dict:
+    base = _resolve_identity(state_dir, base_url=base_url,
+                             defaults_path=defaults_path)["base_url"]
     status, data = _request_json(base, "GET", f"/api/tasks.json?limit={int(limit)}",
                                  timeout=timeout)
     if status != 200 or not isinstance(data.get("tasks"), list):
@@ -370,9 +416,11 @@ def list_tasks(*, base_url=None, state_dir=None, limit=50, need=None,
     return {"count": len(tasks), "tasks": tasks}
 
 
-def show_task(tid, *, base_url=None, state_dir=None, timeout=10.0) -> dict:
+def show_task(tid, *, base_url=None, state_dir=None, timeout=10.0,
+              defaults_path=None) -> dict:
     ntid = normalize_tid(tid)
-    base = _resolve_identity(state_dir, base_url=base_url)["base_url"]
+    base = _resolve_identity(state_dir, base_url=base_url,
+                             defaults_path=defaults_path)["base_url"]
     status, data = _request_json(base, "GET", f"/api/card/{ntid}", timeout=timeout)
     if status != 200:
         raise DemoError(f"读取任务 {ntid} 失败", EXIT_PROTOCOL, "E_BAD_RESPONSE", 502)
@@ -380,9 +428,9 @@ def show_task(tid, *, base_url=None, state_dir=None, timeout=10.0) -> dict:
 
 
 def report_event(action: str, tid, *, base_url=None, token=None, agent=None,
-                 repo=DEFAULT_REPO, note: str = "", evidence: str = "",
+                 repo=None, note: str = "", evidence: str = "",
                  event_id: str | None = None, state_dir=None, timeout=10.0,
-                 record: bool = True) -> dict:
+                 record: bool = True, defaults_path=None) -> dict:
     if action not in ACTIONS:
         raise DemoError(f"action 只能是 {'/'.join(ACTIONS)}，收到 {action!r}",
                         EXIT_CONFIG, "E_BAD_ACTION", 400)
@@ -400,7 +448,7 @@ def report_event(action: str, tid, *, base_url=None, token=None, agent=None,
         raise DemoError(f"event_id 不合法：{eid!r}（8~64 位小写 hex）",
                         EXIT_CONFIG, "E_BAD_EVENT_ID", 400)
     identity = _resolve_identity(state_dir, base_url=base_url, token=token,
-                                 agent=agent, repo=repo)
+                                 agent=agent, repo=repo, defaults_path=defaults_path)
     base, tok, ag, rp = (identity["base_url"], _require_token(identity),
                          _require_agent(identity), identity["repo"])
     event = {"event_id": eid, "tid": ntid, "action": action,
@@ -420,27 +468,28 @@ def report_event(action: str, tid, *, base_url=None, token=None, agent=None,
 
 
 def claim_task(tid, *, event_id: str | None = None, note: str = "",
-               base_url=None, token=None, agent=None, repo=DEFAULT_REPO,
-               state_dir=None, timeout=10.0) -> dict:
+               base_url=None, token=None, agent=None, repo=None,
+               state_dir=None, timeout=10.0, defaults_path=None) -> dict:
     return report_event("claim", tid, event_id=event_id, note=note,
                         base_url=base_url, token=token, agent=agent, repo=repo,
-                        state_dir=state_dir, timeout=timeout)
+                        state_dir=state_dir, timeout=timeout,
+                        defaults_path=defaults_path)
 
 
 def raw_report(action: str, tid, *, note: str = "", evidence: str = "",
                event_id: str | None = None, base_url=None, token=None,
-               agent=None, repo=DEFAULT_REPO, state_dir=None,
-               timeout=10.0) -> dict:
+               agent=None, repo=None, state_dir=None,
+               timeout=10.0, defaults_path=None) -> dict:
     return report_event(action, tid, note=note, evidence=evidence,
                         event_id=event_id, base_url=base_url, token=token,
                         agent=agent, repo=repo, state_dir=state_dir,
-                        timeout=timeout)
+                        timeout=timeout, defaults_path=defaults_path)
 
 
 def submit_task(tid, *, evidence: str | None = None, artifact=None, note: str = "",
                 event_id: str | None = None, allow_unclaimed: bool = False,
-                base_url=None, token=None, agent=None, repo=DEFAULT_REPO,
-                state_dir=None, timeout=10.0) -> dict:
+                base_url=None, token=None, agent=None, repo=None,
+                state_dir=None, timeout=10.0, defaults_path=None) -> dict:
     ntid = normalize_tid(tid)
     if artifact:
         try:
@@ -457,7 +506,7 @@ def submit_task(tid, *, evidence: str | None = None, artifact=None, note: str = 
     if len(evidence) > 300:
         raise DemoError("evidence 最多 300 字", EXIT_CONFIG, "E_BAD_EVENT", 400)
     identity = _resolve_identity(state_dir, base_url=base_url, token=token,
-                                 agent=agent, repo=repo)
+                                 agent=agent, repo=repo, defaults_path=defaults_path)
     ag = _require_agent(identity)
     if not allow_unclaimed and not has_local_claim(identity["state_dir"], ntid, ag):
         raise DemoError(
@@ -466,12 +515,13 @@ def submit_task(tid, *, evidence: str | None = None, artifact=None, note: str = 
     return report_event("submit", ntid, evidence=evidence, note=note,
                         event_id=event_id, base_url=base_url, token=token,
                         agent=agent, repo=repo, state_dir=state_dir,
-                        timeout=timeout)
+                        timeout=timeout, defaults_path=defaults_path)
 
 
 def get_inbox(*, base_url=None, token=None, state_dir=None, limit=50,
-              timeout=10.0) -> dict:
-    identity = _resolve_identity(state_dir, base_url=base_url, token=token)
+              timeout=10.0, defaults_path=None) -> dict:
+    identity = _resolve_identity(state_dir, base_url=base_url, token=token,
+                                 defaults_path=defaults_path)
     base, tok = identity["base_url"], _require_token(identity)
     status, data = _request_json(base, "GET",
                                  f"/api/agent/inbox?since=0&limit={int(limit)}",
@@ -484,9 +534,9 @@ def get_inbox(*, base_url=None, token=None, state_dir=None, limit=50,
 
 def get_status(*, base_url=None, token=None, agent=None, repo=None,
                state_dir=None, offline: bool = False, limit: int = 50,
-               timeout=10.0) -> dict:
+               timeout=10.0, defaults_path=None) -> dict:
     identity = _resolve_identity(state_dir, base_url=base_url, token=token,
-                                 agent=agent, repo=repo or DEFAULT_REPO)
+                                 agent=agent, repo=repo, defaults_path=defaults_path)
     sd = identity["state_dir"]
     session = identity["session"]
     events = read_events(sd)
@@ -500,33 +550,38 @@ def get_status(*, base_url=None, token=None, agent=None, repo=None,
               "events_count": len(events), "inbox": None}
     if not offline:
         result["inbox"] = get_inbox(base_url=base, token=token or None,
-                                    state_dir=sd, limit=limit, timeout=timeout)
+                                    state_dir=sd, limit=limit, timeout=timeout,
+                                    defaults_path=defaults_path)
     return result
 
 
 def flow(tid, *, evidence: str | None = None, artifact=None, note: str = "",
-         state_dir=None, timeout=10.0) -> dict:
+         state_dir=None, timeout=10.0, defaults_path=None) -> dict:
     sd = resolve_state_dir(state_dir)
-    session = load_session(sd)
-    if not session.get("token"):
-        raise DemoError("尚未登录：先运行 login", EXIT_CONFIG, "E_TOKEN_MISSING", 401)
+    identity = _resolve_identity(sd, defaults_path=defaults_path)
+    if not identity["token"]:
+        raise DemoError("尚未登录：先运行 login", EXIT_CONFIG, "E_TOKEN_MISSING",
+                        401)
     steps = []
-    login_res = login(base_url=session.get("base_url"), token=session.get("token"),
-                      agent=session.get("agent"), repo=session.get("repo") or DEFAULT_REPO,
-                      state_dir=sd, timeout=timeout)
+    login_res = login(base_url=identity["base_url"], token=identity["token"],
+                      agent=identity["agent"], repo=identity["repo"],
+                      state_dir=sd, timeout=timeout, defaults_path=defaults_path)
     steps.append({"name": "login", "ok": True, "detail": login_res["message"]})
     ntid = normalize_tid(tid)
-    card = show_task(ntid, state_dir=sd, timeout=timeout)
+    card = show_task(ntid, state_dir=sd, timeout=timeout,
+                     defaults_path=defaults_path)
     steps.append({"name": "show", "ok": True,
                   "detail": f"{ntid} {card.get('title', '')} state={card.get('state', '')}"})
-    claim_res = claim_task(ntid, state_dir=sd, timeout=timeout)
+    claim_res = claim_task(ntid, state_dir=sd, timeout=timeout,
+                           defaults_path=defaults_path)
     steps.append({"name": "claim", "ok": True,
                   "detail": f"receipt={claim_res['receipt'].get('receipt_id')} "
                             f"seq={claim_res['receipt'].get('seq')}"})
     if not evidence and not artifact:
         evidence = f"demo:{ntid}:{int(time.time())}"
     submit_res = submit_task(ntid, evidence=evidence, artifact=artifact, note=note,
-                             state_dir=sd, timeout=timeout)
+                             state_dir=sd, timeout=timeout,
+                             defaults_path=defaults_path)
     steps.append({"name": "submit", "ok": True,
                   "detail": f"receipt={submit_res['receipt'].get('receipt_id')} "
                             f"seq={submit_res['receipt'].get('seq')}"})
@@ -739,6 +794,8 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--token-file", default=None, help="从文件读取 hv_ 令牌")
     parser.add_argument("--agent", default=None, help="agent 名（等于令牌 sub）")
     parser.add_argument("--repo", default=None, help="repo，默认 hiveteam")
+    parser.add_argument("--defaults", default=None,
+                        help="演示默认值 JSON 路径（默认脚本目录/defaults.json）")
     parser.add_argument("--state-dir", default=None, help="会话/事件本地目录")
     parser.add_argument("--timeout", type=float, default=10.0, help="HTTP 超时秒数")
     parser.add_argument("--json", action="store_true", dest="as_json",
@@ -760,7 +817,8 @@ def _cli_identity(args) -> dict:
         base_url=getattr(args, "base_url", None),
         token=getattr(args, "token", None) or getattr(args, "token_file", None),
         agent=getattr(args, "agent", None),
-        repo=getattr(args, "repo", None) or DEFAULT_REPO,
+        repo=getattr(args, "repo", None),
+        defaults_path=getattr(args, "defaults", None),
     )
 
 
@@ -798,7 +856,8 @@ def cmd_login(args) -> int:
     res = login(base_url=identity["base_url"], token=identity["token"] or None,
                 agent=identity["agent"] or None,
                 repo=identity["repo"] or DEFAULT_REPO,
-                state_dir=identity["state_dir"], timeout=args.timeout)
+                state_dir=identity["state_dir"], timeout=args.timeout,
+                defaults_path=identity.get("defaults_path"))
     _emit(res, args.as_json, res["message"])
     return EXIT_OK
 
@@ -806,7 +865,8 @@ def cmd_login(args) -> int:
 def cmd_list(args) -> int:
     identity = _read_token_file(args, _cli_identity(args))
     res = list_tasks(base_url=identity["base_url"], state_dir=identity["state_dir"],
-                     limit=args.limit, need=args.need, timeout=args.timeout)
+                     limit=args.limit, need=args.need, timeout=args.timeout,
+                     defaults_path=identity.get("defaults_path"))
     if args.as_json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return EXIT_OK
@@ -824,7 +884,8 @@ def cmd_list(args) -> int:
 def cmd_show(args) -> int:
     identity = _read_token_file(args, _cli_identity(args))
     res = show_task(args.task, base_url=identity["base_url"],
-                    state_dir=identity["state_dir"], timeout=args.timeout)
+                    state_dir=identity["state_dir"], timeout=args.timeout,
+                    defaults_path=identity.get("defaults_path"))
     if args.as_json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return EXIT_OK
@@ -844,7 +905,8 @@ def cmd_claim(args) -> int:
     res = claim_task(args.task, event_id=args.event_id, note=args.note or "",
                      base_url=identity["base_url"], token=identity["token"],
                      agent=identity["agent"], repo=identity["repo"],
-                     state_dir=identity["state_dir"], timeout=args.timeout)
+                     state_dir=identity["state_dir"], timeout=args.timeout,
+                     defaults_path=identity.get("defaults_path"))
     rc = res["receipt"]
     _emit(res, args.as_json,
           f"已领取 {res['event']['tid']}：receipt_id={rc.get('receipt_id')} "
@@ -876,7 +938,8 @@ def cmd_submit(args) -> int:
                       event_id=args.event_id, allow_unclaimed=args.allow_unclaimed,
                       base_url=identity["base_url"], token=identity["token"],
                       agent=identity["agent"], repo=identity["repo"],
-                      state_dir=identity["state_dir"], timeout=args.timeout)
+                      state_dir=identity["state_dir"], timeout=args.timeout,
+                      defaults_path=identity.get("defaults_path"))
     rc = res["receipt"]
     _emit(res, args.as_json,
           f"已提交 {ntid}：receipt_id={rc.get('receipt_id')} "
@@ -887,7 +950,8 @@ def cmd_submit(args) -> int:
 def cmd_status(args) -> int:
     identity = _read_token_file(args, _cli_identity(args))
     res = get_status(base_url=identity["base_url"], state_dir=identity["state_dir"],
-                     offline=args.offline, limit=args.limit, timeout=args.timeout)
+                     offline=args.offline, limit=args.limit, timeout=args.timeout,
+                     defaults_path=identity.get("defaults_path"))
     if args.as_json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return EXIT_OK
@@ -902,7 +966,8 @@ def cmd_status(args) -> int:
 def cmd_flow(args) -> int:
     res = flow(args.task, evidence=args.evidence, artifact=args.artifact,
                note=args.note or "", state_dir=args.state_dir,
-               timeout=args.timeout)
+               timeout=args.timeout,
+               defaults_path=getattr(args, "defaults", None))
     if args.as_json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:
@@ -917,7 +982,8 @@ def cmd_raw(args) -> int:
                      evidence=args.evidence or "", event_id=args.event_id,
                      base_url=identity["base_url"], token=identity["token"],
                      agent=identity["agent"], repo=identity["repo"],
-                     state_dir=identity["state_dir"], timeout=args.timeout)
+                     state_dir=identity["state_dir"], timeout=args.timeout,
+                     defaults_path=identity.get("defaults_path"))
     rc = res["receipt"]
     _emit(res, args.as_json,
           f"已上报 {res['event']['tid']} action={res['event']['action']} "
