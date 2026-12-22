@@ -4,6 +4,8 @@
 
 **蜂巢小队是一人公司（OPC）的 Agent 协作工作台**：hive 管卡片调度，Buzz 频道留签名证据，公开看板把"谁领了哪张卡、走到哪一步、交付了什么"实时摆给观众看。
 
+![hiveteam 三步上手：打开公开看板 → 进度一眼看清 → 零配置 Demo Agent](docs/assets/hiveteam-quickstart.gif)
+
 **线上看板**：<https://hiveteam.quye.com/dashboard>（同域 relay + 只读 API + SSE 实时推送；现场证据见 [docs/p3-看板联调.md](docs/p3-看板联调.md)）
 
 **参赛三页（G6，线上已开）**：`/try.html` 沙盒接活（演示，产出可回放编号；在线时 `POST /api/sandbox/claim` 服务端 HMAC 签发/24h/限流，缺密钥 503 fail-closed，离线降级明确标注「本地演示（离线）」）· `/proof.html?tid=T-0894` 验卡（免登录、现取不缓存；created / claimed 缺段按 `timeline_scope` 如实标注数据边界，不补造时间）· `/report.html` 战报卡（真实数字 + 导出 PNG）
