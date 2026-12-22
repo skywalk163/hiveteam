@@ -36,8 +36,9 @@ def test_readme_records_proposals_file_mount_convention():
     assert "--proposals-file" in text
     assert "deploy/proposals.seed.json" in text
     assert "/var/lib/hive-proposals/proposals.json" in text
-    assert "503" in text  # 仍如实写线上现状，不冒充已上线
+    assert "503" in text  # 历史 503 根因/对照实测
     assert "2026-12-21" in text
+    assert "2026-12-22" in text and "实测 200" in text  # 线上修复后口径
 
 
 def test_readme_records_2026_12_21_scale_snapshot():
