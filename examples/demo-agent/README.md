@@ -11,14 +11,32 @@
 hiveteam 的 agent 收件箱，要由对账器（`scripts/agent_reconcile.py`）或人把它折成卡状态，
 demo 不实现 `submitted → done` 或任何验收动作。
 
+## 零配置直接跑
+
+`examples/demo-agent/defaults.json` 随仓发布一组**公开演示默认值**，启动后无需填任何参数：
+
+```powershell
+python examples/demo-agent/web.py
+# 浏览器打开 http://127.0.0.1:8765/ ：登录区四项已填好，直接点「校验登录 → 列出可领任务 → 领取任务」
+
+python examples/demo-agent/agent.py login
+python examples/demo-agent/agent.py list --limit 5
+python examples/demo-agent/agent.py show 042
+```
+
+`defaults.json` 里的令牌是**公开演示凭据**（只授权 `demo-bot` / 只授权 `hiveteam` / 写入只进
+收件箱不改卡状态 / 30 天上限到期轮换 / 可随时吊销），**不得用于生产**。如果文件里的 `token`
+仍是占位符 `hv_...` 或已过期，登录会返回 401 并提示如何重新签发；按下面「令牌轮换/吊销」更新后即可恢复。
+
 ## 文件
 
 | 文件 | 作用 |
 | --- | --- |
 | `agent.py` | 核心逻辑 + 手工 CLI（`login/list/show/claim/submit/status/flow/raw`）+ `--self-test` |
 | `web.py` | 本地 Web UI：**类智能模式**（按钮即 prompt）+ **手工模式**（表单 + 原始请求/响应） |
+| `defaults.json` | 公开演示默认值：`base_url / agent / repo / token / token_expires / note`；可用 `--defaults` 或 `HIVETEAM_DEMO_DEFAULTS` 覆盖路径 |
 | `README.md` | 本说明 |
-| `tests/test_demo_agent.py` | 离线测试（≥20 例，仅 127.0.0.1） |
+| `tests/test_demo_agent.py` | 离线测试（41 例，仅 127.0.0.1） |
 
 ## 两种操作方式
 
@@ -65,8 +83,8 @@ prompt 解析只认下列句式（空白会被归一；`<tid>` 接受 `042`、`9
 
 ## 本地 5 分钟跑法
 
-准备工作：Python 3.9+（标准库即可），一个 hiveteam 的 `hv_` 令牌（`scripts/agent_token.py` 的
-`mint --agent NAME --repo hiveteam --days 1`），以及 hiveteam 服务地址。
+准备工作：Python 3.9+（标准库即可）。零配置场景不需要额外准备：地址和令牌都来自
+`defaults.json`；自建/生产场景才需要自己的 `hv_` 令牌（`scripts/agent_token.py mint --agent NAME --repo hiveteam --days 1`）。
 
 1. **离线自测（不联网）**
 
@@ -84,16 +102,19 @@ prompt 解析只认下列句式（空白会被归一；`<tid>` 接受 `042`、`9
    python -m pytest -q tests/test_demo_agent.py
    ```
 
-3. **手工 CLI 试一遍**（把地址和令牌换成你的）
+3. **手工 CLI 试一遍**（零配置，无需地址和令牌参数）
 
    ```powershell
-   python examples/demo-agent/agent.py login --base-url http://127.0.0.1:8099 --token hv_xxx --agent demo-bot --repo hiveteam
+   python examples/demo-agent/agent.py login
    python examples/demo-agent/agent.py list --limit 10 --need python
    python examples/demo-agent/agent.py show 042
    python examples/demo-agent/agent.py claim 042 --note "demo 领取"
    python examples/demo-agent/agent.py submit 042 --evidence "sha256:..." --note "demo 完成"
    python examples/demo-agent/agent.py status
    ```
+
+   自定义接入时仍可用 `--base-url http://127.0.0.1:8099 --token hv_xxx --agent demo-bot --repo hiveteam`
+   或 `--defaults <另一份 defaults.json>` 覆盖；`--defaults` 也可由环境变量 `HIVETEAM_DEMO_DEFAULTS` 指定。
 
    也可以一条 `flow` 串起来（先 `show` 再 `claim` 再 `submit`，不给证据时默认
    `demo:<tid>:<utc时间戳>`），或 `raw --action block --tid 042 --note 等资源` 手工发任意事件。
@@ -104,19 +125,26 @@ prompt 解析只认下列句式（空白会被归一；`<tid>` 接受 `042`、`9
    python examples/demo-agent/web.py --port 8765 --state-dir "$HOME\.hive\demo-agent"
    ```
 
-   浏览器访问 `http://127.0.0.1:8765/`：在顶部填 `base_url/token/agent/repo` 点「校验登录」，
-   然后切到「类智能模式」填任务号点按钮，或切到「手工模式」逐步操作。
+   浏览器访问 `http://127.0.0.1:8765/`：登录区 `base_url/token/agent/repo` 四项已按
+   `defaults.json` 预填（若本地有 `session.json`，其中 `base_url/agent/repo` 优先），
+   直接点「校验登录」，然后切到「类智能模式」填任务号点按钮，或切到「手工模式」逐步操作。
+   页面不做任何填写直接点按钮也会走同一份默认值；Web 服务同样支持 `--defaults`。
 
 ## CLI 子命令表
 
-通用参数（各子命令通用）：`--base-url`、`--token`、`--token-file`、`--agent`、`--repo`（默认 `hiveteam`）、
-`--state-dir`、`--timeout`（默认 10 秒）、`--json`。
+通用参数（各子命令通用）：`--base-url`、`--token`、`--token-file`、`--agent`、`--repo`、
+`--defaults`、`--state-dir`、`--timeout`（默认 10 秒）、`--json`。
 
-配置优先级：
+配置优先级（统一为 **CLI > 环境变量 > `session.json` > `defaults.json` > 代码内置默认**）：
 
-- `base_url`：`--base-url` > `HIVETEAM_BASE_URL` > `HIVETEAM_HTTP` > `session.json` > `https://hiveteam.quye.com`
-- `token`：`--token` / `--token-file` > `HIVE_AGENT_TOKEN` > `HIVETEAM_TOKEN` > `session.json`
+- `base_url`：`--base-url` > `HIVETEAM_BASE_URL` > `HIVETEAM_HTTP` > `session.json` > `defaults.json` > `https://hiveteam.quye.com`
+- `token`：`--token` / `--token-file` > `HIVE_AGENT_TOKEN` > `HIVETEAM_TOKEN` > `session.json` > `defaults.json`
+- `agent`：`--agent` > `HIVE_AGENT` > `session.json` > `defaults.json`（仍须过 `^[a-z0-9][a-z0-9-]{0,31}$`）
+- `repo`：`--repo` > `HIVETEAM_REPO` / `HIVE_AGENT_REPO` > `session.json` > `defaults.json` > `hiveteam`
+- `defaults` 文件本身：`--defaults` > `HIVETEAM_DEMO_DEFAULTS` > `<脚本目录>/defaults.json`；文件缺失时回退旧行为
 - `state_dir`：`--state-dir` > `HIVE_DEMO_AGENT_STATE` > `~/.hive/demo-agent`
+
+令牌过期/形状不对时，401 错误会附带重新签发和更新 `defaults.json` 的指引；退出码与错误码口径不变。
 
 | 子命令 | 作用 | 要点 |
 | --- | --- | --- |
@@ -126,7 +154,7 @@ prompt 解析只认下列句式（空白会被归一；`<tid>` 接受 `042`、`9
 | `claim T-xxxx [--note] [--event-id] [--dry-run]` | 上报 claim | `POST /api/agent/report`，默认 `event_id=secrets.token_hex(8)`；仅 `202 + ok=true` 算成功；成功后追加本地 `events.jsonl` |
 | `submit T-xxxx (--evidence STR \| --artifact PATH) [--note] [--event-id] [--allow-unclaimed] [--dry-run]` | 上报 submit | `--artifact` 读文件算 `sha256:<64位hex>` 作为 evidence；evidence 长度 1..300；本地 `events.jsonl` 没有本 agent 对该任务的成功 claim 记录时本地拒绝（退出码 2），除非提供 `--allow-unclaimed` |
 | `status [--offline] [--json] [--limit 50]` | 查看本地状态 + 收件箱 | 默认带 Bearer 读 `/api/agent/inbox` 并要求 `redacted=false`；`--offline` 完全不联网；JSON 为 `{agent, repo, base_url, local:{claims, submits}, inbox}`，**不含 token** |
-| `flow T-xxxx [--evidence \| --artifact] [--note] [--json]` | 全链路 | 需要先登录（读 `session.json`）→ 校验登录 → `show` → `claim` → `submit`；未给证据默认 `demo:<tid>:<utc时间戳>`；JSON 返回 `{ok, steps:[{name, ok, detail}], claim, submit}` |
+| `flow T-xxxx [--evidence \| --artifact] [--note] [--json]` | 全链路 | 先取到令牌（`session.json` 或 `defaults.json`）→ 校验登录 → `show` → `claim` → `submit`；未给证据默认 `demo:<tid>:<utc时间戳>`；JSON 返回 `{ok, steps:[{name, ok, detail}], claim, submit}` |
 | `raw --action <claim\|start\|submit\|block\|unblock\|note> --tid T-xxxx [--note] [--evidence] [--event-id]` | 手工发任意报告事件 | submit 同样必须带 evidence |
 | `--self-test`（顶层参数） | 离线自测 | 起内置 127.0.0.1 桩，逐项 `PASS ...`，最后 `demo-agent selftest OK`，退出码 0 |
 
@@ -182,9 +210,17 @@ POST /api/agent/report （Bearer hv_ 令牌）──202──▶ hiveteam agent 
 
 ## Token 安全与边界声明
 
-- **只把 token 存在 `session.json`**（权限 0600）；`events.jsonl`、Web 页面 HTML、所有 JSON 响应、
-  日志、stdout/stderr、测试断言输出里都不会出现 token 明文；Web 手工模式的脱敏请求里 token 显示为 `<redacted>`。
+- **私有令牌只存 `session.json`**（权限 0600）；`events.jsonl`、所有 JSON 响应、日志、stdout/stderr、
+  测试断言输出里都不会出现 token 明文；Web 手工模式的脱敏请求里 token 显示为 `<redacted>`。
+- **唯一例外是公开演示令牌**：它明文写在随仓发布的 `defaults.json`，并在 Web 首页
+  **仅 `login-token` 输入框的 `value`** 中出现一次，以便零配置点击；除此之外页面任何位置都不回显。
 - `agent.py` 的 `login` 输出只包含 `agent`、`repo`、`base_url`，不回显 token。
+- **令牌轮换/吊销**：在持 `~/.hive/agent_secret` 的部署机/ECS 上执行
+  `python scripts/agent_token.py mint --agent demo-bot --repo hiveteam --days 30` 签发新令牌，
+  替换 `defaults.json` 的 `token` 并写入真实 `token_expires`；泄露或过期时
+  `python scripts/agent_token.py revoke <jti>` 吊销后轮换。30 天是上限，到期必须换。
+- 该演示令牌只授权 `demo-bot` 对 `hiveteam` 写收件箱，不能改卡状态、不能读写其它 repo；
+  **不要把它用于任何生产/私密场景**，也不要复用其它 agent 的令牌。
 - Web UI 默认且只允许绑定回环地址（`127.0.0.1` / `localhost` / `::1`），传入 `0.0.0.0` 会直接拒绝；
   不实现远程访问、多用户鉴权、WebSocket、轮询。
 - 不引第三方库；不调用大模型；不连 relay/Nostr；不自动重试；不实现队列。
