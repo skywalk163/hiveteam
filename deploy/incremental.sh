@@ -38,11 +38,12 @@ DOMAIN="${DOMAIN:-hiveteam.quye.com}"
 BACKUP_ROOT="${BACKUP_ROOT:-$API_DIR/.deploy-backups}"
 
 # 只部署看板层这几个文件；加文件先想清楚「谁在挂它」，别让脚本变成万能 rsync。
-# G6 三页 + OPC 价值页（try/proof/report/value）与 dashboard.html 一样有两处副本：Caddy 的 /srv/dashboard
+# G6 三页 + OPC 价值页 + 外部接入页（try/proof/report/value/agents）与 dashboard.html 一样有两处副本：Caddy 的 /srv/dashboard
 # 与 API 容器的 --web-dir，漏一处就会出现「Caddy 新、API 旧」的观感分裂。
 FILES=(scripts/dashboard_api.py scripts/agent_inbox.py scripts/agent_token.py scripts/agent_quota.py
-       web/dashboard.html web/try.html web/proof.html web/report.html web/value.html
+       web/dashboard.html web/try.html web/proof.html web/report.html web/value.html web/agents.html
        web/build-info.json deploy/proposals.seed.json)
+# T-1161：/agents.html 同样有两处副本（Caddy / API --web-dir），必须一起发。
 # T-1157：空提案库种子随增量发布一起落盘，供 compose.dashboard.yml 首次初始化命名卷使用；
 # 只告警不自动改容器启动参数（重建容器需按既有发布流程人工确认）。
 # web/build-info.json 不入库（.gitignore 忽略），由 stage_release() 现生成；"/api/version" 读它。
@@ -194,6 +195,7 @@ targets_for() {
     web/proof.html)           printf '%s\n' "$WEB_DIR/proof.html" "$API_WEB_DIR/proof.html" ;;
     web/report.html)          printf '%s\n' "$WEB_DIR/report.html" "$API_WEB_DIR/report.html" ;;
     web/value.html)           printf '%s\n' "$WEB_DIR/value.html" "$API_WEB_DIR/value.html" ;;
+    web/agents.html)          printf '%s\n' "$WEB_DIR/agents.html" "$API_WEB_DIR/agents.html" ;;
     web/build-info.json)      printf '%s\n' "$API_WEB_DIR/build-info.json" ;;
     deploy/proposals.seed.json) printf '%s\n' "$API_DIR/deploy/proposals.seed.json" ;;
     *) die 4 "没有为 $1 定义落点（先改本脚本的 targets_for，别猜）" ;;
@@ -326,9 +328,9 @@ verify() {
   fi
   log "页面字节一致：${want:0:12}（逐字节比对）"
 
-  # 5) G6 三页 + OPC 价值页：既要 200，也要和磁盘逐字节一致（防止 Caddy 挂错目录）
+  # 5) G6 三页 + OPC 价值页 + 外部接入页：既要 200，也要和磁盘逐字节一致（防止 Caddy 挂错目录）
   local page
-  for page in try proof report value; do
+  for page in try proof report value agents; do
     want="$(sha256sum "$WEB_DIR/$page.html" | cut -d' ' -f1)"
     served="$(curl -fsS -m 30 "https://$DOMAIN/$page.html" | sha256sum | cut -d' ' -f1)"
     if [ "$served" != "$want" ]; then

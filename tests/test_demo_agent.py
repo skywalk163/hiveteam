@@ -29,7 +29,8 @@ ROOT = Path(__file__).resolve().parents[1]
 AGENT_PATH = ROOT / "examples" / "demo-agent" / "agent.py"
 WEB_PATH = ROOT / "examples" / "demo-agent" / "web.py"
 PURE_ENV_KEYS = ("HIVE_AGENT_TOKEN", "HIVETEAM_TOKEN", "HIVETEAM_BASE_URL",
-                 "HIVETEAM_HTTP", "HIVE_DEMO_AGENT_STATE", "HIVE_AGENT")
+                 "HIVETEAM_HTTP", "HIVE_DEMO_AGENT_STATE", "HIVE_AGENT",
+                 "HIVETEAM_REPO", "HIVE_AGENT_REPO", "HIVETEAM_DEMO_DEFAULTS")
 
 
 def _load(name: str, path: Path):
@@ -338,8 +339,10 @@ def test_self_test_subprocess():
 
 
 def test_login_missing_token_exit2(tmp_path):
+    # 指向不存在的默认值文件，保持「无 token 来源」的旧行为。
     proc = run_cli(["login", "--base-url", "http://127.0.0.1:9",
-                    "--agent", AGENT_NAME, "--state-dir", str(tmp_path)])
+                    "--agent", AGENT_NAME, "--state-dir", str(tmp_path),
+                    "--defaults", str(tmp_path / "no-defaults.json")])
     assert proc.returncode == 2
     assert "token" in proc.stderr.lower()
 
@@ -552,7 +555,9 @@ def test_web_html_two_modes_no_external_assets(tmp_path):
         for needle in ("类智能模式", "手工模式", "任务号", "领取任务", "提交任务",
                        "如 042 或 T-0917", "prompt-buttons"):
             assert needle in html
-        assert "http://" not in html and "https://" not in html
+        # 默认 base_url 会出现在输入框 value；这里只禁止外链资源/脚本注入。
+        assert '<script src="' not in html and "<link " not in html
+        assert "cdn." not in html
         assert "innerHTML" not in html
 
 
@@ -760,3 +765,154 @@ def test_real_dashboard_submit_and_duplicate_replay(tmp_path):
                               event_id="cccccccccccccccc", state_dir=state_dir)
         assert sub2["receipt"]["duplicate"] is True
         assert sub2["receipt"]["receipt_id"] == sub1["receipt"]["receipt_id"]
+
+
+# --------------------------------------------------------------------------- #
+# T-1156：零配置默认值（defaults.json）
+# --------------------------------------------------------------------------- #
+def _write_defaults(tmp_path: Path, *, token: str = TOKEN, agent: str = AGENT_NAME,
+                    repo: str = "hiveteam", base_url: str | None = None) -> Path:
+    path = tmp_path / "defaults.json"
+    data = {"base_url": base_url or "http://127.0.0.1:9", "agent": agent,
+            "repo": repo, "token": token, "token_expires": "2099-01-01",
+            "note": "unit test demo defaults"}
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def test_defaults_load_and_missing_fallback(tmp_path):
+    path = _write_defaults(tmp_path, token="defaults-token-123")
+    assert ag.load_defaults(path)["token"] == "defaults-token-123"
+    assert ag.load_defaults(tmp_path / "missing.json") == {}
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    with pytest.raises(ag.DemoError) as ei:
+        ag.load_defaults(bad)
+    assert ei.value.code == "E_BAD_DEFAULTS"
+
+
+def test_defaults_priority_cli_env_session_defaults(tmp_path, monkeypatch):
+    path = _write_defaults(tmp_path, token="defaults-token-123", agent="defaults-bot",
+                           repo="defaults-repo", base_url="http://defaults.local")
+    (tmp_path / "session.json").write_text(json.dumps({
+        "base_url": "http://session.local", "token": "session-token-123",
+        "agent": "session-bot", "repo": "session-repo"}, ensure_ascii=False),
+        encoding="utf-8")
+    monkeypatch.setenv("HIVETEAM_BASE_URL", "http://env.local")
+    monkeypatch.setenv("HIVE_AGENT_TOKEN", "env-token-123")
+    monkeypatch.setenv("HIVE_AGENT", "env-bot")
+    monkeypatch.setenv("HIVETEAM_REPO", "env-repo")
+
+    cli = ag._resolve_identity(str(tmp_path), base_url="http://cli.local",
+                               token="cli-token-123", agent="cli-bot", repo="cli-repo",
+                               defaults_path=path)
+    assert (cli["base_url"], cli["token"], cli["agent"], cli["repo"]) == (
+        "http://cli.local", "cli-token-123", "cli-bot", "cli-repo")
+
+    env = ag._resolve_identity(str(tmp_path), defaults_path=path)
+    assert (env["base_url"], env["token"], env["agent"], env["repo"]) == (
+        "http://env.local", "env-token-123", "env-bot", "env-repo")
+
+    for key in ("HIVETEAM_BASE_URL", "HIVE_AGENT_TOKEN", "HIVE_AGENT", "HIVETEAM_REPO"):
+        monkeypatch.delenv(key)
+    session = ag._resolve_identity(str(tmp_path), defaults_path=path)
+    assert (session["base_url"], session["token"], session["agent"], session["repo"]) == (
+        "http://session.local", "session-token-123", "session-bot", "session-repo")
+
+    (tmp_path / "session.json").unlink()
+    defaults = ag._resolve_identity(str(tmp_path), defaults_path=path)
+    assert (defaults["base_url"], defaults["token"], defaults["agent"], defaults["repo"]) == (
+        "http://defaults.local", "defaults-token-123", "defaults-bot", "defaults-repo")
+
+    builtin = ag._resolve_identity(str(tmp_path), defaults_path=tmp_path / "missing.json")
+    assert builtin["base_url"] == ag.DEFAULT_BASE_URL and builtin["repo"] == "hiveteam"
+    assert builtin["token"] == "" and builtin["agent"] == ""
+
+
+def test_zero_config_cli_login_list_show_status_with_defaults(stub, tmp_path):
+    path = _write_defaults(tmp_path, base_url=stub.base_url)
+    state = tmp_path / "state"
+    for args in (
+        ["login", "--defaults", str(path), "--state-dir", str(state)],
+        ["list", "--limit", "5", "--defaults", str(path), "--state-dir", str(state)],
+        ["show", "042", "--defaults", str(path), "--state-dir", str(state)],
+        ["status", "--offline", "--defaults", str(path), "--state-dir", str(state)],
+    ):
+        proc = run_cli(args)
+        assert proc.returncode == 0, (args, proc.stderr)
+        assert TOKEN not in proc.stdout and TOKEN not in proc.stderr
+    assert (state / "session.json").exists()
+    events = state / "events.jsonl"
+    if events.exists():
+        assert TOKEN not in events.read_text(encoding="utf-8")
+
+
+def test_zero_config_cli_env_defaults_path_and_no_token_leak(stub, tmp_path):
+    path = _write_defaults(tmp_path, base_url=stub.base_url)
+    state = tmp_path / "state"
+    proc = run_cli(["login", "--state-dir", str(state)],
+                   extra_env={"HIVETEAM_DEMO_DEFAULTS": str(path)})
+    assert proc.returncode == 0, proc.stderr
+    assert TOKEN not in proc.stdout and TOKEN not in proc.stderr
+    proc2 = run_cli(["claim", "042", "--state-dir", str(state)],
+                    extra_env={"HIVETEAM_DEMO_DEFAULTS": str(path)})
+    assert proc2.returncode == 0, proc2.stderr
+    assert TOKEN not in proc2.stdout and TOKEN not in proc2.stderr
+    assert TOKEN not in (state / "events.jsonl").read_text(encoding="utf-8")
+    assert stub.events_by_action("claim")[0]["agent"] == AGENT_NAME
+
+
+def test_missing_token_error_points_to_defaults(tmp_path):
+    proc = run_cli(["login", "--defaults", str(tmp_path / "missing.json"),
+                    "--state-dir", str(tmp_path / "state")])
+    assert proc.returncode == 2
+    assert "defaults.json" in proc.stderr and "agent_token.py" in proc.stderr
+    assert "HIVE_AGENT_TOKEN" in proc.stderr
+
+
+def test_web_prefill_and_empty_payload_uses_defaults(stub, tmp_path):
+    web_token = TOKEN  # 桩服务只认这个令牌；验证它只出现在 token 输入框 value
+    path = _write_defaults(tmp_path, token=web_token, base_url=stub.base_url)
+    state = tmp_path / "state"
+    srv = wb.make_server(port=0, state_dir=str(state), defaults_path=str(path))
+    with http_server(srv):
+        port = srv.server_address[1]
+        code, _data, html = http_request(port, "GET", "/")
+        assert code == 200
+        assert f'id="login-base-url" size="30" value="{stub.base_url}"' in html
+        assert f'id="login-token" type="password" size="28" value="{web_token}"' in html
+        assert 'id="login-agent" size="12" value="demo-bot"' in html
+        assert 'id="login-repo" size="10" value="hiveteam"' in html
+        assert html.count(web_token) == 1  # 只有 token 输入框 value 例外
+
+        code, data, text = http_request(port, "POST", "/api/manual", {"op": "list"})
+        assert code == 200 and data["response"]["count"] == 2
+        assert web_token not in text
+        code, data, text = http_request(port, "POST", "/api/prompt", {"prompt": "登录"})
+        assert code == 200 and data["ok"] is True and data["intent"] == "login"
+        assert web_token not in text
+        assert (state / "session.json").exists()
+        events = state / "events.jsonl"
+        if events.exists():
+            assert web_token not in events.read_text(encoding="utf-8")
+
+        # session 存在时，页面 base_url/agent/repo 以 session 为准，token 仍来自 defaults。
+        code, _data, html2 = http_request(port, "GET", "/")
+        assert code == 200 and f'value="{stub.base_url}"' in html2
+        assert html2.count(web_token) == 1
+
+
+def test_web_session_overrides_defaults_on_page(stub, tmp_path):
+    path = _write_defaults(tmp_path, token=TOKEN, base_url="http://127.0.0.1:9")
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "session.json").write_text(json.dumps({
+        "base_url": stub.base_url, "token": TOKEN, "agent": "session-bot",
+        "repo": "session-repo"}, ensure_ascii=False), encoding="utf-8")
+    srv = wb.make_server(port=0, state_dir=str(state), defaults_path=str(path))
+    with http_server(srv):
+        code, _data, html = http_request(srv.server_address[1], "GET", "/")
+        assert code == 200
+        assert f'value="{stub.base_url}"' in html
+        assert 'id="login-agent" size="12" value="session-bot"' in html
+        assert 'id="login-repo" size="10" value="session-repo"' in html

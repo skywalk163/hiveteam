@@ -58,9 +58,9 @@
 		file_server
 	}
 
-	# ---- G6 参赛三页 + OPC 价值页：沙盒接活 / 验卡 / 战报 / 价值页（静态，随 web/ 一起部署）----
+	# ---- G6 参赛三页 + OPC 价值页 + 外部 Agent 接入页：沙盒接活 / 验卡 / 战报 / 价值页 / 接入页（静态，随 web/ 一起部署）----
 	# 不带这个 block 时这些路径会落到下面的 relay，返回 404——加页忘加路由是最容易漏的一步。
-	@g6_pages path /try /try.html /proof /proof.html /report /report.html /value /value.html
+	@g6_pages path /try /try.html /proof /proof.html /report /report.html /value /value.html /agents /agents.html
 	handle @g6_pages {
 		root * /srv/dashboard
 		try_files {path} {path}.html
