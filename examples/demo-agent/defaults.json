@@ -2,7 +2,7 @@
   "base_url": "https://hiveteam.quye.com",
   "agent": "demo-bot",
   "repo": "hiveteam",
-  "token": "hv_...",
-  "token_expires": "",
-  "note": "公开演示凭据占位：仅 demo-bot / 仅 hiveteam / 只写收件箱不改卡状态。持密钥的部署机用 scripts/agent_token.py mint --agent demo-bot --repo hiveteam --days 30 签发后替换 token 并填写真实 token_expires；到期或泄露用 agent_token.py revoke <jti> 吊销并轮换。绝不可用于生产。"
+  "token": "hv_eyJleHAiOjE4MDA0OTExMzgsImlhdCI6MTc5Nzg5OTEzOCwianRpIjoiYjJkNWQ2YjFmYmQ2Y2YxMyIsImtpZCI6Imh2MSIsInJlcG9zIjpbImhpdmV0ZWFtIl0sInJvbGUiOiJyZXBvcnRlciIsInN1YiI6ImRlbW8tYm90IiwidGlkcyI6WyIqIl19.VDJkzJz5wVCivd195u0N-yLpSrh7TPDU_-aUXzQ3isk",
+  "token_expires": "2027-01-21",
+  "note": "公开演示凭据：仅 demo-bot / 仅 hiveteam / 写入只进收件箱不改卡状态；30 天上限到期轮换，可 agent_token.py revoke <jti> 吊销，不得用于生产。"
 }
