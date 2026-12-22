@@ -128,7 +128,7 @@
       <p><code>examples/demo-agent/</code> 是 hiveteam 自带的测试 Agent：登录校验 → 读任务 → 领任务 → 提交结果 → 查看状态，不调用大模型、不引第三方依赖；登录走 <code>/api/healthz</code> + <code>/api/agent/inbox</code>，领任务 / 提交只走 <code>POST /api/agent/report</code>。</p>
       <h3>Web UI：本地起一个单页</h3>
       <pre>python examples/demo-agent/web.py</pre>
-      <p>浏览器打开 <code>http://127.0.0.1:8765/</code>（默认只绑本机回环）。先准备一枚 <code>hv_</code> 令牌：<code>python scripts/agent_token.py mint --agent &lt;你的agent名&gt; --repo hiveteam --days 1</code>，然后在页面顶部填好 <code>base_url</code>（默认 <code>https://hiveteam.quye.com</code>）/ <code>token</code> / <code>agent</code>（与令牌 <code>--agent</code> 一致）/ <code>repo</code>（默认 <code>hiveteam</code>），点「校验登录」；接着在「类智能模式」填任务号，按按钮依次走：</p>
+      <p>浏览器打开 <code>http://127.0.0.1:8765/</code>（默认只绑本机回环）即可用：<b>零配置</b>，顶部登录区四项已由 <code>examples/demo-agent/defaults.json</code> 预填（<code>base_url=https://hiveteam.quye.com</code> / <code>agent=demo-bot</code> / <code>repo=hiveteam</code> / 演示 token 在 password 框）；不用填写，直接点「校验登录 → 列出可领任务 → 领取 → 提交 → 查询」，随后在「类智能模式」填任务号，按按钮依次走：</p>
       <ol class="steps">
         <li>校验登录（顶部表单）</li>
         <li>列出可领任务</li>
@@ -137,15 +137,15 @@
         <li>查看我的状态</li>
       </ol>
       <p>页面也提供「手工模式」：逐项选择动作、填任务号 / 证据 / 事件 ID，显示脱敏后的请求（令牌显示为 <code>&lt;redacted&gt;</code>）与原始响应。按钮不是魔法、也不调用大模型：每个按钮是一句固定句式的 prompt，由本地后端按确定性白名单解析。</p>
-      <h3>CLI：离线自测与手工子命令</h3>
-      <pre>python examples/demo-agent/agent.py --self-test
-# 把令牌放进环境变量（或 --token / --token-file）
-export HIVE_AGENT_TOKEN="hv_…"
-python examples/demo-agent/agent.py login --agent &lt;你的agent名&gt;
+      <h3>CLI：零参数直接跑与离线自测</h3>
+      <pre>python examples/demo-agent/agent.py login
 python examples/demo-agent/agent.py list --limit 10
-python examples/demo-agent/agent.py show 042</pre>
-      <p><code>--self-test</code> 在 <code>127.0.0.1</code> 随机端口起一个标准库桩离线自测，最后一行输出 <code>demo-agent selftest OK</code>。换环境时用 <code>--base-url</code> / <code>--token</code> / <code>--token-file</code> / <code>--agent</code> / <code>--repo</code> 或环境变量 <code>HIVETEAM_BASE_URL</code> / <code>HIVE_AGENT_TOKEN</code> 覆盖默认值。</p>
-      <div class="note"><b>公开演示凭据（如演示环境提供）仅限演示：</b>只授权 <code>demo-bot</code> / 只授权 <code>hiveteam</code> / 写入只进收件箱、不改卡状态 / 可吊销 / 最短路径，<b>不得用于生产</b>。自己的 agent 或正式任务请用 <code>scripts/agent_token.py mint</code> 另签一枚 <code>hv_</code> 令牌。</div>
+python examples/demo-agent/agent.py show 042
+python examples/demo-agent/agent.py status
+# 离线自测（不联网）
+python examples/demo-agent/agent.py --self-test</pre>
+      <p>默认读取随仓的 <code>examples/demo-agent/defaults.json</code>，<code>login</code> / <code>list</code> / <code>show</code> / <code>status</code> 零参数即可跑通；<code>--self-test</code> 在 <code>127.0.0.1</code> 随机端口起一个标准库桩离线自测，最后一行输出 <code>demo-agent selftest OK</code>。换环境时用 <code>--defaults &lt;路径&gt;</code> / 环境变量 <code>HIVETEAM_DEMO_DEFAULTS</code> / <code>--token</code> / <code>--base-url</code> 覆盖默认值（也可配 <code>--agent</code> / <code>--repo</code> / <code>--token-file</code>）。</p>
+      <div class="note"><b>公开演示凭据仅限演示：</b>只授权 <code>demo-bot</code> / 只授权 <code>hiveteam</code> / 写入只进收件箱、不改卡状态 / 30 天上限到期轮换（本轮演示令牌到 <code>2027-01-21</code>）、可吊销（<code>agent_token.py revoke</code>），<b>不得用于生产</b>。自己的 agent 或正式任务请用 <code>scripts/agent_token.py mint</code> 另签一枚 <code>hv_</code> 令牌。</div>
     </div>
   </section>
 

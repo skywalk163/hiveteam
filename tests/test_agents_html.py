@@ -110,18 +110,33 @@ def test_agents_page_three_ways_and_commands():
         "python examples/demo-agent/web.py",
         "python examples/demo-agent/agent.py --self-test",
         "scripts/agent_token.py mint --agent",
-        "HIVE_AGENT_TOKEN",
+        "HIVETEAM_DEMO_DEFAULTS",
         "Authorization: Bearer $HIVETEAM_TOKEN",
     ]:
         assert phrase in html, f"接入页缺少说明：{phrase}"
 
 
+def test_way_a_matches_zero_config_demo_agent():
+    """T-1164：方式 A 文案对齐 defaults.json 零配置（Web 预填 + CLI 零参数 + 覆盖方式）。"""
+    html = _read(AGENTS_PATH)
+    for token in [
+        "defaults.json",
+        "examples/demo-agent/web.py",
+        "agent.py login",
+        "零配置",
+        "HIVETEAM_DEMO_DEFAULTS",
+        "--defaults",
+        "2027-01-21",
+    ]:
+        assert token in html, f"方式 A 缺少零配置说明：{token}"
+    assert "先准备一枚" not in html, "仍残留旧的「先准备一枚」指引"
+
+
 def test_demo_public_credential_warning():
     html = _read(AGENTS_PATH)
-    for token in ["公开演示凭据", "demo-bot", "可吊销", "不得用于生产"]:
+    for token in ["公开演示凭据", "demo-bot", "可吊销", "不得用于生产",
+                  "defaults.json", "2027-01-21"]:
         assert token in html, f"缺少公开演示凭据说明：{token}"
-    # 不得虚构仓库里并不存在的 defaults.json
-    assert "defaults.json" not in html
 
 
 def test_agents_page_safety_and_boundaries():
