@@ -208,6 +208,29 @@ POST /api/agent/report （Bearer hv_ 令牌）──202──▶ hiveteam agent 
 - `submitted → done`、验收、合并等动作不在本 demo 范围内，由对账器和人负责。
 - 如果服务端返回 429，demo 只报告错误（含 `retry_after`/`next_at`），**不自动重试、不实现队列**。
 
+## 外部试用记录与反馈（T-1338）
+
+外部试测时，用 `scripts/demo_agent_trial.py`（纯标准库、离线）按步骤录入结果并汇总转化漏斗；
+口径、凭据边界与邀请流程见 `docs/demo-agent-试用与转化.md`。**`--log` 请指向仓库外的数据文件，不要把真实试用记录提交进仓库**：
+
+```powershell
+# 录入一条试用记录：来源页面 / 方式 A|B|C / 步骤 login,list,claim,submit / 结果 success|failed / 失败码 / 备注
+python scripts/demo_agent_trial.py record --log "$HOME\.hive\demo-agent-trial.jsonl" --source /agents.html --way A --step login --result success
+python scripts/demo_agent_trial.py record --log "$HOME\.hive\demo-agent-trial.jsonl" --source /agents.html --way A --step submit --result failed --error E_NOT_CLAIMED --note "忘了先 claim"
+
+# 汇总转化漏斗与失败 Top（--json 输出 JSON；默认 markdown，可 --out 写文件）
+python scripts/demo_agent_trial.py summary --log "$HOME\.hive\demo-agent-trial.jsonl" --json
+python scripts/demo_agent_trial.py summary --log "$HOME\.hive\demo-agent-trial.jsonl" --out "$HOME\.hive\demo-agent-report.md"
+
+# 生成空白反馈模板（默认只打印；--out 写文件，已存在非空文件默认拒绝覆盖，确需覆盖加 --force）
+python scripts/demo_agent_trial.py template --out "$HOME\.hive\demo-agent-feedback-template.md"
+```
+
+- `record` 写入前自动脱敏 `hv_` 形态令牌与 `Bearer` 凭据（替换为 `hv_<redacted>` / `Bearer <redacted>`），绝不把 token 落盘；
+- 漏斗步骤：`login → list → claim → submit`（`/agents.html` 访问与打开 Web/CLI 不埋点，只能人工确认）；
+- 遇到问题可到 GitHub issues 反馈：<https://github.com/skywalk163/hiveteam/issues>；
+- 当前仓库只提供工具/口径/空白模板；**外部招募与真实试用待用户执行**，不预置任何真实试用数据。
+
 ## Token 安全与边界声明
 
 - **私有令牌只存 `session.json`**（权限 0600）；`events.jsonl`、所有 JSON 响应、日志、stdout/stderr、
