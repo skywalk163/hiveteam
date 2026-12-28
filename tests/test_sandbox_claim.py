@@ -249,3 +249,229 @@ def test_http_old_real_card_id_is_400(server):
     status2, body2, _ = _request(server, "POST", "/api/sandbox/claim",
                                  {"tid": "DEMO-02", "who": "评委"})
     assert status2 == 201 and body2["payload"]["tid"] == "DEMO-02"
+
+# ---------------- T-1374：沙箱交付证据 submit + 公开证据 proof ----------------
+
+
+def _issue(box, tid="DEMO-01", who="评委", ip="10.0.0.1", now=1_700_000_000):
+    code, data = box.issue(tid, who, ip=ip, now=now)
+    assert code == 201, data
+    return data["payload"]["id"], data
+
+
+def test_submit_then_proof_roundtrip():
+    box = api.SandboxClaims(SECRET, rate_limit=50)
+    cid, _ = _issue(box)
+    # 未交付时：proof 可读，delivery 为 None
+    code, p0 = box.proof(cid, now=1_700_000_100)
+    assert code == 200 and p0["ok"] is True and p0["valid"] is True
+    assert p0["delivery"] is None and p0["payload"]["id"] == cid
+    assert p0["payload"]["tid"] == "DEMO-01"
+    assert "不写 hive 账本" in p0["scope_note"] and "不是真实卡验收" in p0["scope_note"]
+    assert "sig" not in p0
+    # 提交交付证据
+    code, s = box.submit(cid, "sha256:abc123def456", "补了 3 条反例用例",
+                         ip="10.0.0.1", now=1_700_000_200)
+    assert code == 201 and s["ok"] is True and s["duplicate"] is False
+    assert s["id"] == cid and s["tid"] == "DEMO-01"
+    assert s["verify_url"] == "/api/sandbox/proof/" + cid
+    d = s["delivery"]
+    assert d["receipt_id"].startswith("rc-") and len(d["receipt_id"]) == 15
+    assert d["evidence"] == "sha256:abc123def456" and d["summary"] == "补了 3 条反例用例"
+    assert d["delivered_at"].endswith("+00:00") and "T" in d["delivered_at"]
+    # proof 公开读出 delivery
+    code, p = box.proof(cid, now=1_700_000_300)
+    assert code == 200 and p["delivery"] == d
+    # get（claim 验签）保持向后兼容：不因交付而变形
+    code, g = box.get(cid, now=1_700_000_300)
+    assert code == 200 and g["valid"] is True and "sig" in g and "delivery" not in g
+
+
+def test_submit_duplicate_same_content_returns_original_receipt():
+    box = api.SandboxClaims(SECRET, rate_limit=50)
+    cid, _ = _issue(box)
+    c1, s1 = box.submit(cid, "证据 A", "摘要 A", ip="10.0.0.1", now=1_700_000_200)
+    assert c1 == 201
+    c2, s2 = box.submit(cid, " 证据 A ", "摘要 A", ip="10.0.0.2", now=1_700_000_300)
+    assert c2 == 200 and s2["duplicate"] is True and s2["ok"] is True
+    assert s2["delivery"] == s1["delivery"]
+    assert s2["delivery"]["receipt_id"] == s1["delivery"]["receipt_id"]
+    # 不同内容 → 409 already_submitted，原记录不变
+    c3, s3 = box.submit(cid, "证据 B", "摘要 A", ip="10.0.0.3", now=1_700_000_400)
+    assert c3 == 409 and s3["error"] == "already_submitted" and s3["ok"] is False
+    c4, s4 = box.submit(cid, "证据 A", "摘要 B", ip="10.0.0.4", now=1_700_000_500)
+    assert c4 == 409 and s4["error"] == "already_submitted"
+    code, p = box.proof(cid, now=1_700_000_600)
+    assert code == 200 and p["delivery"]["evidence"] == "证据 A"
+    assert p["delivery"]["summary"] == "摘要 A"
+
+
+def test_submit_validation_and_error_semantics():
+    box = api.SandboxClaims(SECRET, rate_limit=50)
+    cid, _ = _issue(box)
+    # 缺/空/超长 evidence，非字符串 → 400 bad_evidence，且不落交付
+    for bad in ("", "   ", "x" * 301, None, 123):
+        code, data = box.submit(cid, bad, "", ip="10.0.0.1", now=1_700_000_100)
+        assert code == 400 and data["error"] == "bad_evidence", bad
+    code, data = box.submit(cid, "ok 证据", "s" * 501, ip="10.0.0.1", now=1_700_000_100)
+    assert code == 400 and data["error"] == "bad_summary"
+    code, data = box.submit(cid, "ok 证据", 42, ip="10.0.0.1", now=1_700_000_100)
+    assert code == 400 and data["error"] == "bad_summary"
+    assert box.proof(cid, now=1_700_000_100)[1]["delivery"] is None
+    # 编号格式 / 查无（与 get 同语义）
+    assert box.submit("bogus", "e", ip="10.0.0.1", now=1_700_000_100)[0] == 400
+    assert box.submit("try-deadbeef", "e", ip="10.0.0.1", now=1_700_000_100)[0] == 404
+    assert box.proof("bogus")[0] == 400
+    assert box.proof("try-deadbeef")[0] == 404
+    # 边界：evidence 300 字 / summary 500 字可以；summary 缺省为空串
+    code, ok = box.submit(cid, "e" * 300, "s" * 500, ip="10.0.0.1", now=1_700_000_200)
+    assert code == 201 and len(ok["delivery"]["evidence"]) == 300
+    assert len(ok["delivery"]["summary"]) == 500
+    code2, s2 = box.submit(cid, "e" * 300, "s" * 500, ip="10.0.0.2", now=1_700_000_300)
+    assert code2 == 200 and s2["duplicate"] is True
+    # 另一个编号只带 evidence（summary 默认空）也能提交
+    cid2, _ = _issue(box, tid="DEMO-02", ip="10.0.0.9", now=1_700_000_210)
+    code3, s3 = box.submit(cid2, "只有证据", ip="10.0.0.9", now=1_700_000_220)
+    assert code3 == 201 and s3["delivery"]["summary"] == ""
+
+
+def test_submit_and_proof_expire_with_claim_record():
+    now = [1_700_000_000.0]
+    box = api.SandboxClaims(SECRET, ttl=86400, rate_limit=50, clock=lambda: now[0])
+    cid, _ = _issue(box, now=None)
+    assert box.submit(cid, "证据", "", ip="10.0.0.1")[0] == 201
+    now[0] += 86399
+    assert box.proof(cid)[0] == 200
+    now[0] += 1
+    code, p = box.proof(cid)
+    assert code == 410 and p["expired"] is True and p["valid"] is False
+    code, s = box.submit(cid, "证据", "", ip="10.0.0.2")
+    assert code == 410 and s["error"] == "expired"
+    # 过期记录被清理后就是 404：交付随原记录一起过期，不单独续命
+    now[0] += 10
+    assert box.issue("DEMO-02", "", ip="10.0.0.3")[0] == 201  # 触发惰性 purge
+    assert cid not in box._items
+    assert box.proof(cid)[0] == 404
+    assert box.submit(cid, "证据", "", ip="10.0.0.4")[0] == 404
+
+
+def test_tampered_record_blocks_submit_and_proof():
+    box = api.SandboxClaims(SECRET, rate_limit=50)
+    cid, _ = _issue(box)
+    with box._lock:
+        box._items[cid]["payload"]["title"] = "被篡改的标题"
+    code, data = box.proof(cid, now=1_700_000_100)
+    assert code == 409 and data["error"] == "sig_mismatch" and data["valid"] is False
+    code, data = box.submit(cid, "证据", "", ip="10.0.0.1", now=1_700_000_100)
+    assert code == 409 and data["error"] == "sig_mismatch" and data["valid"] is False
+
+
+def test_submit_and_proof_disabled_is_503():
+    box = api.SandboxClaims("")
+    code, data = box.submit("try-deadbeef", "证据")
+    assert code == 503 and data["error"] == "sandbox_off"
+    code, data = box.proof("try-deadbeef")
+    assert code == 503 and data["error"] == "sandbox_off"
+
+
+def test_submit_shares_ip_rate_limit_with_claim():
+    box = api.SandboxClaims(SECRET, rate_limit=2, rate_window=60.0)
+    cid, _ = _issue(box, now=100.0)                                   # 第 1 次
+    assert box.submit(cid, "证据", "", ip="10.0.0.1", now=101.0)[0] == 201  # 第 2 次
+    code, data = box.submit(cid, "证据2", "", ip="10.0.0.1", now=102.0)
+    assert code == 429 and data["error"] == "rate_limited"           # 第 3 次超限
+    # 另一 IP 不受影响（已过限流校验 → 命中重复内容冲突）
+    code, data = box.submit(cid, "证据2", "", ip="10.0.0.2", now=102.0)
+    assert code == 409 and data["error"] == "already_submitted"
+    # 窗口滑过后恢复
+    code, data = box.submit(cid, "证据2", "", ip="10.0.0.1", now=161.0)
+    assert code == 409 and data["error"] == "already_submitted"
+
+
+def test_submit_and_proof_do_not_touch_disk(monkeypatch):
+    import builtins
+    box = api.SandboxClaims(SECRET, rate_limit=50)
+    cid, _ = _issue(box)
+    real_open = builtins.open
+
+    def boom(*args, **kwargs):
+        raise AssertionError("沙箱 submit/proof 不得读写磁盘：%r" % (args,))
+
+    monkeypatch.setattr(builtins, "open", boom)
+    try:
+        assert box.submit(cid, "证据", "摘要", ip="10.0.0.1", now=1_700_000_200)[0] == 201
+        code, p = box.proof(cid, now=1_700_000_300)
+        assert code == 200 and p["delivery"]["evidence"] == "证据"
+    finally:
+        monkeypatch.setattr(builtins, "open", real_open)
+
+
+def test_http_submit_then_public_proof(server):
+    status, claim, _raw0 = _request(server, "POST", "/api/sandbox/claim",
+                                    {"tid": "DEMO-01", "who": "评委"})
+    assert status == 201
+    cid = claim["payload"]["id"]
+    # 未提交也能公开看 proof（delivery null）
+    status, p0, raw_p0 = _request(server, "GET", "/api/sandbox/proof/" + cid)
+    assert status == 200 and p0["valid"] is True and p0["delivery"] is None
+    assert "不写 hive 账本" in p0["scope_note"] and SECRET not in raw_p0
+    # 缺 evidence → 400
+    status, body, _ = _request(server, "POST", "/api/sandbox/submit",
+                               {"id": cid, "evidence": ""})
+    assert status == 400 and body["error"] == "bad_evidence"
+    # 正常提交
+    status, s, raw_s = _request(server, "POST", "/api/sandbox/submit",
+                                {"id": cid, "evidence": "sha256:abc123", "summary": "三条反例用例"})
+    assert status == 201 and s["ok"] is True and s["duplicate"] is False
+    rid = s["delivery"]["receipt_id"]
+    assert rid.startswith("rc-") and s["verify_url"] == "/api/sandbox/proof/" + cid
+    assert str(ROOT) not in raw_s and SECRET not in raw_s and "Errno" not in raw_s
+    # 相同内容重复提交（用 cid 别名）→ 200 duplicate true 原回执
+    status, s2, _ = _request(server, "POST", "/api/sandbox/submit",
+                             {"cid": cid, "evidence": "sha256:abc123", "summary": "三条反例用例"})
+    assert status == 200 and s2["duplicate"] is True
+    assert s2["delivery"]["receipt_id"] == rid
+    # 不同内容 → 409 already_submitted
+    status, s3, _ = _request(server, "POST", "/api/sandbox/submit",
+                             {"id": cid, "evidence": "另一份证据"})
+    assert status == 409 and s3["error"] == "already_submitted"
+    # 公开 proof 读出交付，不泄露路径/密钥
+    status, p1, raw_p1 = _request(server, "GET", "/api/sandbox/proof/" + cid)
+    assert status == 200 and p1["delivery"]["receipt_id"] == rid
+    assert p1["delivery"]["evidence"] == "sha256:abc123"
+    assert p1["delivery"]["summary"] == "三条反例用例"
+    assert p1["delivery"]["delivered_at"] == s["delivery"]["delivered_at"]
+    assert str(ROOT) not in raw_p1 and SECRET not in raw_p1
+    # 原 claim 验签接口保持向后兼容
+    status, g, _ = _request(server, "GET", "/api/sandbox/claim/" + cid)
+    assert status == 200 and g["valid"] is True and g["sig"] == claim["sig"]
+
+
+def test_http_submit_bad_inputs_and_errors(server):
+    status, body, _ = _request(server, "POST", "/api/sandbox/submit", b"{not json")
+    assert status == 400 and body["error"] == "bad_json"
+    status, body, _ = _request(server, "POST", "/api/sandbox/submit",
+                               b"x" * (api.SANDBOX_MAX_BODY + 10))
+    assert status == 413 and body["error"] == "body_too_large"
+    status, body, _ = _request(server, "POST", "/api/sandbox/submit",
+                               {"id": "try-deadbeef", "evidence": "e"})
+    assert status == 404 and body["error"] == "not_found"
+    status, body, _ = _request(server, "POST", "/api/sandbox/submit",
+                               {"id": "bogus", "evidence": "e"})
+    assert status == 400 and body["error"] == "bad_id"
+    status, body, _ = _request(server, "GET", "/api/sandbox/proof/try-deadbeef")
+    assert status == 404 and body["error"] == "not_found"
+    status, body, _ = _request(server, "GET", "/api/sandbox/proof/..%2Fetc")
+    assert status == 400 and body["error"] == "bad_id"
+
+
+def test_http_submit_and_proof_disabled_is_503():
+    srv, thread = _make_server(api.SandboxClaims(""))
+    try:
+        status, body, _ = _request(srv, "POST", "/api/sandbox/submit",
+                                   {"id": "try-deadbeef", "evidence": "e"})
+        assert status == 503 and body["error"] == "sandbox_off"
+        status2, body2, _ = _request(srv, "GET", "/api/sandbox/proof/try-deadbeef")
+        assert status2 == 503 and body2["error"] == "sandbox_off"
+    finally:
+        _stop(srv, thread)

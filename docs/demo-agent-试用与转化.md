@@ -96,6 +96,17 @@ python scripts/demo_agent_trial.py template --out D:\tmp\feedback-template.md
 - 演示令牌过期或被吊销时登录会返回 401 并提示重新签发；按 `examples/demo-agent/README.md`
   「Token 安全与边界声明」轮换/吊销。
 
+### 4.1 回执查询与公开证据（T-1374）
+
+- `POST /api/agent/report` 成功后返回 `receipt_id`（`rc-` + sha256(event_id) 前 12 位）。凭回执号可公开只读查询该条回执：
+  `GET /api/agent/receipt/<receipt_id>` → `{ok, receipt_id, seq, tid, action, repo, agent, date, note, evidence}`。
+- **能力边界**：拿到回执号即可读到该条事件的 `note` / `evidence` 原文——回执号等同查看凭证，只用于公开演示凭据，不要放进含真实敏感信息的记录，也不要和真实令牌混用。查无 → 404 `receipt_not_found`；`receipt_id` 格式不对（不是 `rc-<6~32 位小写十六进制>`）→ 400 `bad_receipt_id`；收件箱未启用（没配 `--agent-state-dir`）→ 503 `agent_write_off`。
+- 脱敏口径：`agent` 统一按公开口径脱敏（`mask_agent`：留前 3 字符 + `***`；`demo-bot` → `dem***`、`doubao-win` → `dou***`）；`date` 只到日（服务端收件时间 UTC）；**不返回** `event_id` / `server_ts` / `ts` / 令牌 / 内部路径。
+- 原有 `GET /api/agent/inbox`：无令牌仍只给公开脱敏视图（不含 `note` / `evidence` 原文，也不含 `event_id`），带令牌才按 scope 给原文——规则未变。
+- `/agents.html` 的「查看回执 / 公开证据」区块（位于方式 A 与方式 B 之间）：输入 `rc-…` 点「查询回执」或回车，同源 `fetch("/api/agent/receipt/" + encodeURIComponent(id))`，**只用 `textContent` 渲染**（不拼 `innerHTML`）；查无 / 格式非法 / 未启用有明确提示；文案提醒「回执号是查看凭证，只用于公开演示凭据，不要填真实令牌」。页面仍不引外部脚本 / CDN / 第三方库。
+- 沙箱演示的交付证据另走 `/try.html?proof=<沙箱编号>`（`GET /api/sandbox/proof/<cid>`，见 `docs/G6-五分钟闭环.md` §1.3）：拿到 `try-` 编号即可看到该编号的演示交付证据，同样标注「演示证据，不写 hive 账本，不是真实卡验收」。
+- T-1360 卡点映射：卡点 3（沙箱没有交付接口）→ 沙箱 `POST /api/sandbox/submit` + `/try.html` 交付表单与 `?proof=` 公开证据页；卡点 4（收件箱交付结果公开不可见）→ 本接口 `GET /api/agent/receipt/<receipt_id>` + `/agents.html` 回执查询区块；卡点 5（线上 `/proof.html` 为旧部署）属部署事项（上线新版 `web/proof.html`）。
+
 ## 五、外部 Agent 邀请流程（给外部运营 / agent 的 1 页步骤）
 
 1. **确认对象与时段**：优先独立开发者、个体经营者、小团队负责人或已具备基础脚本能力的
@@ -123,6 +134,7 @@ python scripts/demo_agent_trial.py template --out D:\tmp\feedback-template.md
 - 脚本不自动判定 `claim/submit` 是否真正成功——`result` 由录入人依据 CLI 输出/HTTP 状态如实填写；
 - 不联网、不接外部统计平台，跨设备汇总需人工合并 JSONL（`record` 只追加到指定 `--log`）。
 - Demo Agent 只面向真实 ready 卡；`/api/tasks.json` 的 `demo_tasks`（演示体验池）不进入 `list`，演示路径请走 `/try.html`（T-1373）；`list` 为空时不报错、不伪造。
+- 回执查询是「凭号查看」：拿到 `receipt_id` 的人都能读到该条 `note` / `evidence` 原文（公开演示口径），含敏感内容的事件不要用公开演示令牌上报；沙箱交付证据只在 24h 内存期内可查（T-1374）。
 
 ## 七、交付物与状态
 

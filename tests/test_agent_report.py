@@ -356,3 +356,67 @@ def test_revoked_jti_takes_effect_via_env_path(tmp_path, monkeypatch):
         srv.shutdown()
         srv.server_close()
         thread.join(timeout=3)
+
+# -- T-1374：公开回执查询 /api/agent/receipt/<receipt_id> --------------------
+
+
+def _get_json(srv, path, token=None):
+    code, text = get(srv, path, token)
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = {"raw": text}
+    return code, text, data
+
+
+def test_public_receipt_lookup_returns_note_and_evidence_without_secrets(server):
+    status, _h, body = post(server, _event(action="submit", note="内部备注别外传", evidence="2da9a6b"),
+                            _token())
+    assert status == 202
+    rid = body["receipt_id"]
+    code, text, data = _get_json(server, "/api/agent/receipt/" + rid)
+    assert code == 200 and data["ok"] is True
+    assert data["receipt_id"] == rid and data["seq"] == 1
+    assert (data["tid"], data["action"], data["repo"]) == ("T-0905", "submit", "hiveteam")
+    assert data["agent"] == "dou***"
+    assert data["note"] == "内部备注别外传" and data["evidence"] == "2da9a6b"
+    assert len(data["date"]) == 10 and data["date"].count("-") == 2
+    # 不泄漏 event_id / server_ts / ts / 令牌 / 内部路径
+    for leaked in ("event_id", "server_ts", '"ts"'):
+        assert leaked not in text
+    assert "6f1c2a3b4d5e6f70" not in text
+    assert "hv_" not in text and str(ROOT) not in text
+    # 公开 inbox 脱敏规则未回退：无令牌仍看不到 note/evidence 原文，也看不到 event_id
+    code2, text2 = get(server, "/api/agent/inbox")
+    assert code2 == 200
+    pub = json.loads(text2)
+    assert pub["redacted"] is True
+    assert "内部备注别外传" not in text2 and "2da9a6b" not in text2
+    assert "event_id" not in pub["events"][0]
+    # 带令牌原文视图也不受影响
+    code3, text3 = get(server, "/api/agent/inbox", token=_token())
+    assert code3 == 200
+    full = json.loads(text3)
+    assert full["redacted"] is False and full["events"][0]["event_id"] == "6f1c2a3b4d5e6f70"
+
+
+def test_public_receipt_lookup_bad_or_unknown(server):
+    code, _text, data = _get_json(server, "/api/agent/receipt/not-a-rc")
+    assert code == 400 and data["error"] == "bad_receipt_id"
+    code, _text, data = _get_json(server, "/api/agent/receipt/hv_not-a-real-token")
+    assert code == 400 and data["error"] == "bad_receipt_id"
+    code, _text, data = _get_json(server, "/api/agent/receipt/rc-000000000000")
+    assert code == 404 and data["error"] == "receipt_not_found"
+
+
+def test_public_receipt_without_state_dir_is_503(tmp_path):
+    srv = _server(tmp_path, state=False)
+    thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+    try:
+        code, _text, data = _get_json(srv, "/api/agent/receipt/rc-000000000000")
+        assert code == 503 and data["error"] == "agent_write_off"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=3)

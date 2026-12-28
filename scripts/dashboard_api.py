@@ -128,6 +128,12 @@ SANDBOX_RATE_LIMIT = 60
 SANDBOX_RATE_WINDOW_S = 60.0
 SANDBOX_MAX_ITEMS = 5000
 SANDBOX_MIN_SECRET_LEN = 16
+# T-1374：沙箱交付 + 公开证据（进程内，随原记录 24h 过期；不写盘、不写 hive 账本、不碰 relay）
+SANDBOX_MAX_EVIDENCE = 300
+SANDBOX_MAX_SUMMARY = 500
+SANDBOX_SCOPE_NOTE = (
+    "沙箱演示证据：只存进程内存、不写 hive 账本、不是真实卡验收（不证明链上可信）。"
+)
 # T-1372：演示专用号段 DEMO-01..03 —— 不对应真实卡。真实 T- 号段归协调仓，
 # 不占用、也不要去 /proof.html 按演示编号核对（T-1360 踩过：旧 T-0941 撞上真实卡）。
 SANDBOX_TASKS = {
@@ -190,6 +196,11 @@ def load_sandbox_secret(env=None) -> str:
 def canonical_json(payload) -> str:
     """沙盒载荷的规范化序列化：键名升序、无多余空白、UTF-8。"""
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _sandbox_receipt_id(cid: str) -> str:
+    """沙箱交付回执号（确定性：同一编号永远同一个回执号，不回显编号以外的东西）。"""
+    return "rc-" + hashlib.sha256(("sandbox-submit:" + str(cid)).encode("utf-8")).hexdigest()[:12]
 
 
 class SandboxClaims:
@@ -314,6 +325,113 @@ class SandboxClaims:
             return 409, {"ok": False, "valid": False, "error": "sig_mismatch", "code": 409,
                          "detail": "沙盒签名校验不一致"}
         return 200, {"ok": True, "valid": True, "payload": rec["payload"], "sig": rec["sig"]}
+
+    def submit(self, cid, evidence, summary="", ip="", now=None):
+        """T-1374：给服务端签发的沙箱编号提交一次交付证据（进程内；随原记录 24h 过期）。
+
+        - 校验顺序与 get 一致：503 sandbox_off / 400 bad_id / 404 not_found / 410 expired / 409 sig_mismatch；
+        - evidence 必填 1..300 字符，summary 可空 ≤500 字符（400 bad_evidence / bad_summary）；
+        - 与 claim 共用同一 IP 固定窗口限流（429 rate_limited）；
+        - 同一编号只接受一次交付：同内容重复提交返回 duplicate:true 与原回执（200）；
+          不同内容返回 409 already_submitted。
+        """
+        if not self.enabled:
+            return 503, {"error": "sandbox_off", "code": 503,
+                         "detail": "沙盒签发未启用（缺少服务端密钥）"}
+        cid = str(cid or "").strip()
+        if not _SANDBOX_ID_RE.match(cid):
+            return 400, {"error": "bad_id", "code": 400,
+                         "detail": "编号形如 try-<8~32 位十六进制>"}
+        now = self._now(now)
+        with self._lock:
+            rec = self._items.get(cid)
+        if rec is None:
+            return 404, {"error": "not_found", "code": 404,
+                         "detail": "服务端查无此沙盒编号（可能已过期或本来就是本地演示）"}
+        if now >= rec["expires"]:
+            return 410, {"ok": False, "valid": False, "expired": True,
+                         "error": "expired", "code": 410,
+                         "detail": "沙盒凭证已过期（24 小时）"}
+        if not hmac.compare_digest(self._sign(rec["payload"]), rec["sig"]):
+            return 409, {"ok": False, "valid": False, "error": "sig_mismatch", "code": 409,
+                         "detail": "沙盒签名校验不一致"}
+        if not isinstance(evidence, str):
+            return 400, {"error": "bad_evidence", "code": 400,
+                         "detail": f"evidence 必填且为 1..{SANDBOX_MAX_EVIDENCE} 字符的字符串"}
+        evidence = evidence.strip()
+        if not evidence or len(evidence) > SANDBOX_MAX_EVIDENCE:
+            return 400, {"error": "bad_evidence", "code": 400,
+                         "detail": f"evidence 必填且为 1..{SANDBOX_MAX_EVIDENCE} 字符的字符串"}
+        if summary is None:
+            summary = ""
+        if not isinstance(summary, str):
+            return 400, {"error": "bad_summary", "code": 400,
+                         "detail": f"summary 必须是 ≤{SANDBOX_MAX_SUMMARY} 字符的字符串"}
+        summary = summary.strip()
+        if len(summary) > SANDBOX_MAX_SUMMARY:
+            return 400, {"error": "bad_summary", "code": 400,
+                         "detail": f"summary 最多 {SANDBOX_MAX_SUMMARY} 字符"}
+        if not self._rate_ok(ip, now):
+            return 429, {"error": "rate_limited", "code": 429,
+                         "detail": "请求太频繁，请稍后再试"}
+        verify_url = "/api/sandbox/proof/" + cid
+        with self._lock:
+            rec = self._items.get(cid)
+            if rec is None:
+                return 404, {"error": "not_found", "code": 404,
+                             "detail": "服务端查无此沙盒编号（可能已过期或本来就是本地演示）"}
+            if now >= rec["expires"]:
+                return 410, {"ok": False, "valid": False, "expired": True,
+                             "error": "expired", "code": 410,
+                             "detail": "沙盒凭证已过期（24 小时）"}
+            if not hmac.compare_digest(self._sign(rec["payload"]), rec["sig"]):
+                return 409, {"ok": False, "valid": False, "error": "sig_mismatch", "code": 409,
+                             "detail": "沙盒签名校验不一致"}
+            existing = rec.get("delivery")
+            if existing is not None:
+                if existing.get("evidence") == evidence and existing.get("summary") == summary:
+                    return 200, {"ok": True, "id": cid, "tid": rec["payload"]["tid"],
+                                 "delivery": dict(existing), "duplicate": True,
+                                 "verify_url": verify_url}
+                return 409, {"ok": False, "error": "already_submitted", "code": 409,
+                             "detail": "该沙盒编号已提交过不同内容的交付证据（同一编号只接受一次交付）"}
+            delivery = {
+                "receipt_id": _sandbox_receipt_id(cid),
+                "evidence": evidence,
+                "summary": summary,
+                "delivered_at": _iso(datetime.fromtimestamp(now, timezone.utc)),
+            }
+            rec["delivery"] = delivery
+            tid = rec["payload"]["tid"]
+        return 201, {"ok": True, "id": cid, "tid": tid, "delivery": dict(delivery),
+                     "duplicate": False, "verify_url": verify_url}
+
+    def proof(self, cid, now=None):
+        """T-1374：公开只读证据视图（不登录）。过期 410 / 篡改 409 / 不存在 404 / 未启用 503。"""
+        if not self.enabled:
+            return 503, {"error": "sandbox_off", "code": 503,
+                         "detail": "沙盒签发未启用（缺少服务端密钥）"}
+        cid = str(cid or "").strip()
+        if not _SANDBOX_ID_RE.match(cid):
+            return 400, {"error": "bad_id", "code": 400,
+                         "detail": "编号形如 try-<8~32 位十六进制>"}
+        now = self._now(now)
+        with self._lock:
+            rec = self._items.get(cid)
+            if rec is None:
+                return 404, {"error": "not_found", "code": 404,
+                             "detail": "服务端查无此沙盒编号（可能已过期或本来就是本地演示）"}
+            if now >= rec["expires"]:
+                return 410, {"ok": False, "valid": False, "expired": True,
+                             "error": "expired", "code": 410,
+                             "detail": "沙盒凭证已过期（24 小时）"}
+            if not hmac.compare_digest(self._sign(rec["payload"]), rec["sig"]):
+                return 409, {"ok": False, "valid": False, "error": "sig_mismatch", "code": 409,
+                             "detail": "沙盒签名校验不一致"}
+            payload = dict(rec["payload"])
+            delivery = dict(rec["delivery"]) if rec.get("delivery") else None
+        return 200, {"ok": True, "valid": True, "payload": payload,
+                     "delivery": delivery, "scope_note": SANDBOX_SCOPE_NOTE}
 
 
 def _parse_agent_keyring(data: bytes):
@@ -2054,8 +2172,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/sandbox/claim/"):
             self._handle_sandbox_claim_get(path[len("/api/sandbox/claim/"):])
             return
+        if path.startswith("/api/sandbox/proof/"):
+            self._handle_sandbox_proof_get(path[len("/api/sandbox/proof/"):])
+            return
         if path == "/api/agent/inbox":
             self._handle_agent_inbox(parsed.query)
+            return
+        if path.startswith("/api/agent/receipt/"):
+            self._handle_agent_receipt(path[len("/api/agent/receipt/"):])
             return
         if path == "/api/proposals":
             self._handle_proposals_list(parsed.query)
@@ -2107,11 +2231,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def _sandbox(self):
         return getattr(self.server, "sandbox", None)
 
-    def _handle_sandbox_claim_post(self):
-        box = self._sandbox()
-        if box is None:
-            self._send_error_json(503, "sandbox_off", "沙盒签发未启用（缺少服务端密钥）")
-            return
+    def _read_sandbox_json(self):
+        """沙盒写入口共用的 body 解析（上限 SANDBOX_MAX_BODY）；不合法时已回错并返回 None。"""
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -2119,18 +2240,42 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if length <= 0 or length > SANDBOX_MAX_BODY:
             self._send_error_json(413, "body_too_large",
                                   "body 必须在 1..%d 字节" % SANDBOX_MAX_BODY)
-            return
+            return None
         raw = self.rfile.read(length)
         try:
             body = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
             self._send_error_json(400, "bad_json", "body 必须是 JSON 对象")
-            return
+            return None
         if not isinstance(body, dict):
             self._send_error_json(400, "bad_json", "body 必须是 JSON 对象")
+            return None
+        return body
+
+    def _handle_sandbox_claim_post(self):
+        box = self._sandbox()
+        if box is None:
+            self._send_error_json(503, "sandbox_off", "沙盒签发未启用（缺少服务端密钥）")
+            return
+        body = self._read_sandbox_json()
+        if body is None:
             return
         ip = self.client_address[0] if self.client_address else ""
         status, payload = box.issue(body.get("tid"), body.get("who", ""), ip=ip)
+        self._send_json(payload, code=status)
+
+    def _handle_sandbox_submit_post(self):
+        box = self._sandbox()
+        if box is None:
+            self._send_error_json(503, "sandbox_off", "沙盒签发未启用（缺少服务端密钥）")
+            return
+        body = self._read_sandbox_json()
+        if body is None:
+            return
+        cid = body.get("id", body.get("cid", ""))
+        ip = self.client_address[0] if self.client_address else ""
+        status, payload = box.submit(cid, body.get("evidence", ""),
+                                     body.get("summary", ""), ip=ip)
         self._send_json(payload, code=status)
 
     def _handle_sandbox_claim_get(self, cid):
@@ -2140,6 +2285,34 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         status, payload = box.get(unquote(cid or ""))
         self._send_json(payload, code=status)
+
+    def _handle_sandbox_proof_get(self, cid):
+        box = self._sandbox()
+        if box is None:
+            self._send_error_json(503, "sandbox_off", "沙盒签发未启用（缺少服务端密钥）")
+            return
+        status, payload = box.proof(unquote(cid or ""))
+        self._send_json(payload, code=status)
+
+    def _handle_agent_receipt(self, rid):
+        """公开只读：凭回执号看该条收件箱事件（含 note/evidence；不含 event_id/server_ts）。"""
+        state_dir = str(getattr(self.server, "agent_state_dir", "") or "")
+        if not state_dir:
+            self._send_error_json(503, "agent_write_off",
+                                  "写入口未启用（也就没有收件箱可读）")
+            return
+        inbox, _token_mod = self._agent_modules()
+        rid = unquote(rid or "").strip()
+        if not inbox.is_receipt_id(rid):
+            self._send_error_json(400, "bad_receipt_id",
+                                  "回执号形如 rc-<6~32 位小写十六进制>")
+            return
+        row = inbox.find_receipt(state_dir, rid)
+        if row is None:
+            self._send_error_json(404, "receipt_not_found",
+                                  "查无此回执号（可能尚未提交或已被清理）")
+            return
+        self._send_json(inbox.public_receipt(row))
 
     def _attach_audit(self, card):
         """T-0763：把 `results/<task_ref>/audit.json` 的结论补进卡片证据。
@@ -2362,6 +2535,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/sandbox/claim":
             self._handle_sandbox_claim_post()
+            return
+        if path == "/api/sandbox/submit":
+            self._handle_sandbox_submit_post()
             return
         if path != "/api/proposals":
             self._send_error_json(404, "not_found", "只有 POST /api/proposals 可写")

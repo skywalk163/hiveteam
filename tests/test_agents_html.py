@@ -240,3 +240,25 @@ def test_caddyfile_serves_agents_page():
     assert m, "Caddyfile 缺少 @g6_pages matcher"
     paths = m.group(1).split()
     assert "/agents" in paths and "/agents.html" in paths, f"@g6_pages 缺少 agents 路由：{paths}"
+
+# ---------------------------------------------------------------- T-1374：查看回执区块
+
+
+def test_agents_page_receipt_lookup_block():
+    """T-1374：方式 A 旁新增「查看回执 / 公开证据」区块：同源接口 + textContent 渲染。"""
+    html = _read(AGENTS_PATH)
+    for token in ["查看回执 / 公开证据", "/api/agent/receipt/", "receiptIdInput",
+                  "receiptQuery", "receiptStatus", "receiptResult", "回执号是查看凭证",
+                  "只用于公开演示凭据", "不要填真实令牌", "textContent", "encodeURIComponent",
+                  "event_id", "server_ts", "查无此回执号", "rc-[0-9a-f]{6,32}"]:
+        assert token in html, f"缺少回执查询区块要素：{token}"
+    assert "innerHTML" not in html, "回执查询不得用 innerHTML 拼结果"
+    # 区块在方式 A 与方式 B 之间，且在安全与边界之前
+    a = html.index('id="way-a"')
+    r = html.index('id="receipt"')
+    b = html.index('id="way-b"')
+    s = html.index('id="safety"')
+    assert a < r < b < s
+    # 只允许一个内联同源脚本，不引外部脚本
+    assert html.count("<script>") == 1 and html.count("</script>") == 1
+    assert not re.search(r"<script[^>]+src\s*=", html, re.I)

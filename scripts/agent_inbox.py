@@ -32,6 +32,7 @@ from pathlib import Path
 ACTIONS = ("claim", "start", "submit", "block", "unblock", "note")
 NOTE_MAX = 500
 EVENT_ID_RE = re.compile(r"^(?:ev-)?[0-9a-f]{8,64}$")
+RECEIPT_RE = re.compile(r"^rc-[0-9a-f]{6,32}$")
 TID_RE = re.compile(r"^T-\d{3,5}$")
 AGENT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 MAX_ROWS = 200
@@ -207,6 +208,63 @@ def redact(row: dict) -> dict:
         "date": day,
         "has_note": bool(str(row.get("note") or "").strip()),
         "has_evidence": bool(str(row.get("evidence") or "").strip()),
+    }
+
+
+def is_receipt_id(value: str) -> bool:
+    """回执号形状：rc- + 6~32 位小写十六进制（append 产出的是 rc-+12 位）。"""
+    return bool(RECEIPT_RE.match(str(value or "").strip()))
+
+
+def find_receipt(store, receipt_id: str) -> dict | None:
+    """T-1374：按回执号只读查一条收件箱事件；格式非法或查无返回 None。
+
+    先查 index（receipt_id → seq），再扫 inbox.jsonl 定位事件行；旧数据 index 里没有
+    receipt_id 时按 event_id 现算 `_receipt(event_id)` 兜底。不改写任何文件。
+    """
+    rid = str(receipt_id or "").strip()
+    if not RECEIPT_RE.match(rid):
+        return None
+    _root, _inbox, index_path = _paths(store)
+    index = _load_index(index_path)
+    seq = None
+    for meta in index.get("events", {}).values():
+        if isinstance(meta, dict) and meta.get("receipt_id") == rid:
+            seq = meta.get("seq")
+            break
+    rows, _skipped = read_all(store)
+    for row in rows:
+        if seq is not None and int(row.get("seq") or 0) == int(seq):
+            return row
+        eid = str(row.get("event_id") or "").strip()
+        if eid and _receipt(eid) == rid:
+            return row
+    return None
+
+
+def public_receipt(row: dict) -> dict:
+    """T-1374：凭回执号可读的公开回执视图（含 note/evidence 原文，便于对账）。
+
+    留：回执号、序号、卡号、动作、仓库、日期（只到日，服务端收件时间优先）。
+    抹：agent 统一走 mask_agent（公开口径脱敏，demo-bot 也是 dem***）；
+        event_id / server_ts / ts / 令牌 / 内部路径一律不出现。
+    """
+    stamp = row.get("server_ts") or row.get("ts") or 0
+    try:
+        day = _utc(int(stamp))[:10] if int(stamp) > 0 else ""
+    except (TypeError, ValueError):
+        day = ""
+    return {
+        "ok": True,
+        "receipt_id": _receipt(str(row.get("event_id") or "")),
+        "seq": int(row.get("seq") or 0),
+        "tid": str(row.get("tid") or ""),
+        "action": str(row.get("action") or ""),
+        "repo": str(row.get("repo") or ""),
+        "agent": mask_agent(row.get("agent") or ""),
+        "date": day,
+        "note": str(row.get("note") or ""),
+        "evidence": str(row.get("evidence") or ""),
     }
 
 

@@ -106,3 +106,47 @@ def test_known_reports_existing_only(tmp_path):
     ai.append(_event(), tmp_path, now=T0)
     assert ai.known(tmp_path, "6f1c2a3b4d5e6f70")["seq"] == 1
     assert ai.known(tmp_path, "ffffffffffffffff") is None
+
+# ---------------- T-1374：按回执号只读查找 + 公开回执视图 ----------------
+
+
+def test_find_receipt_by_receipt_id(tmp_path):
+    rec = ai.append(_event(action="submit", note="公开备注", evidence="sha256:abc"), tmp_path, now=T0)
+    rid = rec["receipt_id"]
+    row = ai.find_receipt(tmp_path, rid)
+    assert row is not None and row["event_id"] == "6f1c2a3b4d5e6f70" and row["seq"] == 1
+    assert ai.find_receipt(tmp_path, "rc-000000000000") is None
+    assert ai.find_receipt(tmp_path, "not-a-receipt") is None
+    assert ai.find_receipt(tmp_path, "") is None
+    assert ai.is_receipt_id(rid) is True
+    assert ai.is_receipt_id("rc-XYZ") is False
+
+
+def test_find_receipt_falls_back_to_event_hash_without_index(tmp_path):
+    ai.append(_event(), tmp_path, now=T0)
+    idx = tmp_path / "index.json"
+    idx.write_text(json.dumps({"v": 1, "seq": 1, "events": {}}), encoding="utf-8")
+    rid = ai._receipt("6f1c2a3b4d5e6f70")
+    row = ai.find_receipt(tmp_path, rid)
+    assert row is not None and row["seq"] == 1
+
+
+def test_public_receipt_shape_and_redaction(tmp_path):
+    rec = ai.append(_event(action="submit", note="内部备注", evidence="2da9a6b"), tmp_path, now=T0)
+    row = ai.find_receipt(tmp_path, rec["receipt_id"])
+    view = ai.public_receipt(row)
+    assert view["ok"] is True and view["receipt_id"] == rec["receipt_id"]
+    assert (view["seq"], view["tid"], view["action"], view["repo"]) == (1, "T-0905", "submit", "hiveteam")
+    assert view["agent"] == "dou***"          # agent 统一脱敏
+    assert view["note"] == "内部备注" and view["evidence"] == "2da9a6b"
+    assert len(view["date"]) == 10 and view["date"].count("-") == 2
+    for leaked in ("event_id", "server_ts", "ts", "token"):
+        assert leaked not in view
+    assert "6f1c2a3b4d5e6f70" not in json.dumps(view)
+    # demo-bot 等公开演示身份也统一脱敏（dem***），不保留明文
+    assert ai.public_receipt(ai.normalize(_event(agent="demo-bot"), now=T0))["agent"] == "dem***"
+    # redact()（公开 inbox 脱敏视图）规则未变：仍不给 note/evidence 原文
+    red = ai.redact(row)
+    assert red["agent"] == "dou***" and red["has_note"] is True and red["has_evidence"] is True
+    for leaked in ("note", "evidence", "event_id", "server_ts", "ts"):
+        assert leaked not in red

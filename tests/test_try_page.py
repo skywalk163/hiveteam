@@ -111,6 +111,18 @@ def check_try(text: str) -> list[str]:
     if 'fetch("/api/tasks.json"' not in text:
         issues.append("页面没有 fetch /api/tasks.json 读取演示体验池")
 
+    # 12) T-1374：沙箱交付证据提交 + ?proof=<编号> 公开证据查看（诚实边界）
+    for token in ("/api/sandbox/submit", "/api/sandbox/proof/", "proofIdFromUrl",
+                  "proof=", 'id="deliverPanel"', 'id="evEvidence"', 'id="evSummary"',
+                  'id="submitEvidence"', "本地演示不产生服务端证据", "不是真实卡验收",
+                  "不写 hive 账本", "loadProof", "renderProof", "showDelivery"):
+        if token not in text:
+            issues.append(f"缺沙箱交付/公开证据要素：{token}")
+    if 'fetch("/api/sandbox/submit"' not in text:
+        issues.append("页面没有调用 POST /api/sandbox/submit 提交交付证据")
+    if 'fetch("/api/sandbox/proof/"' not in text:
+        issues.append("页面没有调用 GET /api/sandbox/proof/<编号> 读取公开证据")
+
     return issues
 
 
@@ -292,3 +304,68 @@ def test_map_demo_tasks_shape_validation(try_text, tmp_path):
     assert got[1] is None  # 真实卡号不进演示体验池
     assert got[2] is None  # 缺 title 判形状不对 → 回退本地
     assert got[3] is None and got[4] is None and got[5] is None
+
+# ---------------- T-1374：交付证据提交 + ?proof=<编号> 公开证据 ----------------
+
+def test_try_page_has_submit_form_and_proof_view(try_text):
+    assert 'fetch("/api/sandbox/submit"' in try_text
+    assert 'fetch("/api/sandbox/proof/"' in try_text
+    assert "本地演示不产生服务端证据" in try_text and "不伪造提交成功" in try_text
+    assert "不是真实卡验收" in try_text and "不写 hive 账本" in try_text
+    assert "proofIdFromUrl" in try_text and 'id="proofView"' in try_text
+    assert "状态：已过期" in try_text and "状态：不存在" in try_text and "篡改" in try_text
+    # 公开证据模式不引外部地址（沿用整页判据）
+    low = try_text.lower()
+    assert "http://" not in low and "https://" not in low
+    # 公开证据视图用的 fetch 必须 no-store（现取，不吃缓存旧值）
+    assert 'cache: "no-store"' in try_text
+
+
+def test_removing_submit_endpoint_is_red(try_text):
+    issues = check_try(try_text.replace("/api/sandbox/submit", "/api/sandbox/other"))
+    assert any("/api/sandbox/submit" in i for i in issues), issues
+
+
+def test_removing_local_no_submit_honesty_is_red(try_text):
+    issues = check_try(try_text.replace("本地演示不产生服务端证据", "本地演示也可提交"))
+    assert any("本地演示不产生服务端证据" in i for i in issues), issues
+
+
+def test_removing_proof_mode_is_red(try_text):
+    issues = check_try(try_text.replace("/api/sandbox/proof/", "/api/sandbox/nope/"))
+    assert any("proof" in i for i in issues), issues
+
+
+def test_removing_proof_scope_honesty_is_red(try_text):
+    broken = try_text.replace("不是真实卡验收", "已验收").replace("不写 hive 账本", "已写账本")
+    issues = check_try(broken)
+    assert any("不是真实卡验收" in i or "不写 hive 账本" in i for i in issues), issues
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="本机没有 node，跳过 JS 行为检查")
+def test_proof_id_from_url_parsing(try_text, tmp_path):
+    script = re.search(r"<script>(.*?)</script>", try_text, re.S).group(1)
+    fn = _js_function(script, "proofIdFromUrl")
+    cases = [
+        "?proof=try-0123456789abcdef",
+        "?x=1&proof=try-aaaabbbb",
+        "?proof=try-abc%2Fdef",
+        "?proof=",
+        "",
+        "?nop=1",
+    ]
+    harness = (
+        "var out = [];\n"
+        + "[" + ",".join(json.dumps(c) for c in cases) + "].forEach(function(s){\n"
+        + "  var location = { search: s };\n"
+        + "  out.push(" + fn + "(location));\n"
+        + "});\n"
+        + "console.log(JSON.stringify(out));\n"
+    )
+    p = tmp_path / "try_proof_url.js"
+    p.write_text(harness, encoding="utf-8")
+    proc = subprocess.run(["node", str(p)], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    got = json.loads(proc.stdout)
+    assert got == ["try-0123456789abcdef", "try-aaaabbbb", "try-abc/def", "", "", ""]
