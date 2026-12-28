@@ -636,6 +636,75 @@
   .group-body{padding:2px 12px 12px}
   .group-body[hidden]{display:none}
   .group-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:8px}
+
+  /* T-1383：业务视图 ?view=business（只读独立渲染，不影响平铺看板 DOM） */
+  .biz-app[hidden]{display:none}
+  .biz-app{
+    max-width:1120px;margin:0 auto;padding:22px 20px 60px;color:var(--text);
+    font-family:"PingFang SC","Microsoft YaHei",system-ui,-apple-system,"Segoe UI",sans-serif;
+  }
+  .biz-top{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;margin-bottom:16px}
+  .biz-brand h1{margin:0;font-size:26px;letter-spacing:.5px}
+  .biz-sub{display:block;margin-top:5px;color:var(--muted);font-size:13px}
+  .biz-top-right{display:flex;align-items:center;gap:12px}
+  .biz-pill{font-size:12.5px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:5px 10px;white-space:nowrap}
+  .biz-link{color:#9fefff;text-decoration:none;font-size:13px;border:1px solid var(--line);border-radius:9px;padding:7px 10px}
+  .biz-link:hover{border-color:var(--cyan)}
+  .biz-panel,.biz-q,.biz-persistent,.biz-changes,.biz-group-head{
+    border:1px solid var(--line-soft);border-radius:12px;background:rgba(13,24,40,.6);
+  }
+  .biz-panel,.biz-q,.biz-persistent,.biz-changes{padding:14px 16px;margin-bottom:12px}
+  .biz-group-head{display:flex;align-items:center;flex-wrap:wrap;gap:14px;padding:12px 16px;margin-bottom:12px}
+  .biz-group-head h2{margin:0;font-size:20px}
+  .biz-meta{color:var(--muted);font-size:13px}
+  .biz-meta strong{color:var(--text)}
+  .biz-section-head{display:flex;align-items:baseline;gap:10px;margin-bottom:10px}
+  .biz-section-head h2{margin:0;font-size:17px}
+  .biz-hint{color:var(--muted);font-size:12.5px}
+  .biz-group-list{display:flex;flex-wrap:wrap;gap:8px}
+  .biz-group-btn{
+    display:flex;flex-direction:column;align-items:flex-start;gap:3px;cursor:pointer;
+    border:1px solid var(--line);border-radius:10px;padding:9px 12px;background:rgba(13,24,40,.75);
+    color:var(--text);font:inherit;text-align:left;
+  }
+  .biz-group-btn:hover{border-color:var(--cyan)}
+  .biz-group-btn.active{border-color:var(--cyan);background:rgba(24,80,104,.45)}
+  .biz-group-name{font-weight:700;font-size:14px}
+  .biz-group-meta{font-size:12px;color:var(--muted)}
+  .biz-field{display:flex;gap:12px;padding:7px 0;border-top:1px dashed var(--line-soft)}
+  .biz-field:first-of-type{border-top:0}
+  .biz-label{flex:none;width:110px;color:var(--muted);font-size:13px}
+  .biz-field p{margin:0;font-size:14.5px;line-height:1.55}
+  .biz-result-card,.biz-changes{border:1px solid var(--line-soft);border-radius:10px;margin-top:8px;background:rgba(13,24,40,.5)}
+  .biz-card-summary{
+    display:flex;align-items:center;gap:10px;flex-wrap:wrap;cursor:pointer;
+    padding:10px 12px;list-style:none;
+  }
+  .biz-card-summary::-webkit-details-marker{display:none}
+  .biz-card-summary::before{content:"▸";color:var(--muted)}
+  .biz-result-card[open] .biz-card-summary::before{content:"▾"}
+  .biz-card-title{font-weight:650;color:#eaf3ff}
+  .biz-tag{font-size:11.5px;border-radius:999px;padding:2px 8px;border:1px solid var(--line);white-space:nowrap}
+  .biz-ready{border-color:rgba(56,225,255,.55);color:#9fefff;background:rgba(24,80,104,.4)}
+  .biz-pending{border-color:rgba(255,196,90,.5);color:#ffd78a;background:rgba(90,64,20,.35)}
+  .biz-acceptor{margin-left:auto;font-size:12.5px;color:var(--muted)}
+  .biz-card-body{padding:0 14px 12px 34px;font-size:13.5px;color:var(--muted);line-height:1.6}
+  .biz-card-body p{margin:5px 0}
+  .biz-demo-link{color:#9fefff;font-weight:650}
+  .biz-pending-wrap{margin-top:14px;padding-top:10px;border-top:1px dashed var(--line-soft)}
+  .biz-pending-wrap h3{margin:0 0 8px;font-size:14px;color:var(--muted)}
+  .biz-pending-item,.biz-blocked-item{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 2px;border-top:1px dashed var(--line-soft)}
+  .biz-blocked-item{display:block}
+  .biz-blocked-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .biz-needs-you{font-size:11.5px;border-radius:999px;padding:2px 8px;border:1px solid rgba(255,120,120,.65);color:#ffb3b3;background:rgba(90,24,24,.4);font-weight:650}
+  .biz-blocked-reason{margin:5px 0 0;font-size:14.5px;color:#ffe1a6}
+  .biz-persistent{border-color:rgba(255,196,90,.4)}
+  .biz-persistent ul{margin:0;padding-left:20px;line-height:1.8;font-size:14px}
+  .biz-changes summary{cursor:pointer;padding:10px 12px;font-weight:650}
+  .biz-changes>div{padding:0 14px 12px;font-size:13px;color:var(--muted);line-height:1.7}
+  .biz-change-row{display:flex;gap:8px;flex-wrap:wrap}
+  .biz-change-date{color:#9fefff}
+  .biz-empty{color:var(--muted);font-size:13.5px}
 </style>
 </head>
 <body>
@@ -913,6 +982,82 @@
   </div>
 </div>
 <div class="sr-only" id="liveRegion" aria-live="polite"></div>
+
+<div class="biz-app" id="businessApp" hidden>
+  <header class="biz-top">
+    <div class="biz-brand">
+      <h1>业务视图</h1>
+      <span class="biz-sub">一屏回答三问 · 只读，给业务负责人看</span>
+    </div>
+    <div class="biz-top-right">
+      <span class="biz-pill" id="bizStatus" role="status" aria-live="polite">正在加载…</span>
+      <a class="biz-link" id="bizBackLink" href="/dashboard">看工程看板 →</a>
+    </div>
+  </header>
+
+  <section class="biz-panel biz-groups" id="bizGroupPicker" aria-label="按组选择">
+    <div class="biz-section-head">
+      <h2>按组进入</h2>
+      <span class="biz-hint">先选任务组，再看这一组的三问</span>
+    </div>
+    <div class="biz-group-list" id="bizGroupList"><span class="biz-empty">正在读取任务组…</span></div>
+  </section>
+
+  <section class="biz-group-head" id="bizGroupHead" hidden>
+    <h2 id="bizGroupTitle">–</h2>
+    <span class="biz-meta">阶段：<strong id="bizStage">暂无</strong></span>
+    <span class="biz-meta" id="bizNextConfirmWrap" hidden>下次确认：<strong id="bizNextConfirm">–</strong></span>
+  </section>
+
+  <div class="biz-content" id="bizContent" hidden>
+    <section class="biz-q biz-q-validating" id="bizQValidating" data-question="validating" aria-label="正在验证什么">
+      <div class="biz-section-head">
+        <h2>正在验证什么</h2>
+        <span class="biz-hint">假设 → 最小实验 → 预计结论</span>
+      </div>
+      <div class="biz-field"><span class="biz-label">假设</span><p id="bizHypothesis">暂无</p></div>
+      <div class="biz-field"><span class="biz-label">最小实验</span><p id="bizExperiment">暂无</p></div>
+      <div class="biz-field"><span class="biz-label">预计结论 / 阶段</span><p id="bizExpected">暂无</p></div>
+    </section>
+
+    <section class="biz-q biz-q-ready" id="bizQReady" data-question="ready" aria-label="已经能用什么">
+      <div class="biz-section-head">
+        <h2>已经能用什么</h2>
+        <span class="biz-hint">只看有 demo 的已验证结果</span>
+      </div>
+      <p class="biz-empty" id="bizReadyEmpty">暂无已验证可用的结果</p>
+      <div id="bizReadyList"></div>
+      <div class="biz-pending-wrap" id="bizPendingWrap" hidden>
+        <h3>待补 demo <span class="biz-hint">没有 demo，不算已能用</span></h3>
+        <div id="bizPendingList"></div>
+      </div>
+    </section>
+
+    <section class="biz-q biz-q-blocked" id="bizQBlocked" data-question="blocked" aria-label="卡在等谁">
+      <div class="biz-section-head">
+        <h2>卡在等谁</h2>
+        <span class="biz-hint">阻塞置顶 · 需要您确认的排最前</span>
+      </div>
+      <p class="biz-empty" id="bizBlockedEmpty">暂无阻塞</p>
+      <div id="bizBlockedList"></div>
+    </section>
+
+    <section class="biz-persistent" id="bizOutOfScope" data-persistent="true" aria-label="本阶段明确不做">
+      <div class="biz-section-head">
+        <h2>本阶段明确不做</h2>
+        <span class="biz-hint">范围边界 · 常驻不折叠</span>
+      </div>
+      <ul id="bizOutOfScopeList"><li class="biz-empty">暂无记录</li></ul>
+    </section>
+
+    <details class="biz-changes" id="bizChanges">
+      <summary>最近调整</summary>
+      <div id="bizChangesList"><p class="biz-empty">暂无调整记录</p></div>
+    </details>
+
+    <div class="biz-empty" id="bizEmptyState" hidden>暂无业务数据</div>
+  </div>
+</div>
 
 <script>
 (function () {
@@ -3293,7 +3438,249 @@
       });
   }
 
+  /* ======================= T-1383：业务视图 ?view=business（只读） ======================= */
+  function isBusinessView() {
+    return /(?:^|[?&])view=business(?:&|$)/.test(String(location.search || ""));
+  }
+
+  function bizSeriesFromUrl() {
+    var m = String(location.search || "").match(/(?:^|[?&])series=([^&]+)/);
+    if (!m) return "";
+    var raw = m[1].replace(/\+/g, " ");
+    try { return decodeURIComponent(raw).trim(); } catch (e) { return raw.trim(); }
+  }
+
+  function bizFetch(path) {
+    return fetch(path, {cache: "no-store"}).then(function (resp) {
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      return resp.json();
+    });
+  }
+
+  function bizSetStatus(text) {
+    var el = $("bizStatus");
+    if (el) el.textContent = text;
+  }
+
+  function bizSafeUrl(ref) {
+    var s = String(ref || "").trim();
+    if (!s) return "";
+    if (/^[a-z][a-z0-9+.-]*:/i.test(s) && !/^https?:/i.test(s)) return "";
+    return s;
+  }
+
+  function bizNo(text) {
+    return text ? String(text) : "暂无";
+  }
+
+  function bindBusinessEvents() {
+    var list = $("bizGroupList");
+    if (!list) return;
+    list.addEventListener("click", function (ev) {
+      var btn = ev.target.closest ? ev.target.closest(".biz-group-btn") : null;
+      if (!btn) return;
+      var name = btn.getAttribute("data-series") || "";
+      if (!name) return;
+      try {
+        history.replaceState(null, "", location.pathname + "?view=business&series=" + encodeURIComponent(name));
+      } catch (e) { /* 忽略不支持 replaceState 的环境 */ }
+      loadBusiness(name);
+    });
+  }
+
+  function renderBizGroupList(groups, active) {
+    var box = $("bizGroupList");
+    if (!box) return;
+    var rows = Array.isArray(groups) ? groups : [];
+    if (!rows.length) {
+      box.innerHTML = '<span class="biz-empty">暂无任务组</span>';
+      return;
+    }
+    box.innerHTML = rows.map(function (g) {
+      var name = String((g && g.name) || "");
+      var on = name === active;
+      return '<button type="button" class="biz-group-btn' + (on ? " active" : "") +
+        '" data-series="' + esc(name) + '" aria-pressed="' + (on ? "true" : "false") + '">' +
+        '<span class="biz-group-name">' + esc(name || "未命名组") + '</span>' +
+        '<span class="biz-group-meta">任务 ' + num(g.total) + ' · 阻塞 ' + num(g.blocked) + '</span></button>';
+    }).join("");
+  }
+
+  function renderBusinessGroupHead(d) {
+    var head = $("bizGroupHead");
+    if (head) head.hidden = false;
+    var title = $("bizGroupTitle");
+    if (title) title.textContent = d.group || d.series || "";
+    var v = d.validating || {};
+    var stage = String(v.stage || "").trim();
+    if ($("bizStage")) $("bizStage").textContent = stage || "暂无";
+    var next = d.next_confirm || d.next_confirmation || (d.group_meta && d.group_meta.next_confirm) || "";
+    var wrap = $("bizNextConfirmWrap");
+    if (wrap) {
+      if (next) {
+        wrap.hidden = false;
+        if ($("bizNextConfirm")) $("bizNextConfirm").textContent = String(next);
+      } else {
+        wrap.hidden = true;
+      }
+    }
+  }
+
+  function renderBusinessReady(items) {
+    var listEl = $("bizReadyList"), emptyEl = $("bizReadyEmpty");
+    var rows = Array.isArray(items) ? items : [];
+    if (emptyEl) emptyEl.hidden = rows.length > 0;
+    if (!listEl) return;
+    listEl.innerHTML = rows.map(function (r) {
+      var title = r.title || r.business_title || "未命名结果";
+      var status = r.status_label || r.status || "已验证可用";
+      var demoRaw = String(r.demo_ref || "");
+      var safe = bizSafeUrl(demoRaw);
+      var demoHtml = safe
+        ? '<a class="biz-demo-link" href="' + esc(safe) + '" target="_blank" rel="noopener noreferrer" data-demo-ref="' + esc(demoRaw) + '">查看 demo ↗</a>'
+        : (demoRaw ? '<span class="biz-demo-text">demo：' + esc(demoRaw) + '</span>' : "");
+      return '<details class="biz-card biz-result-card" data-tid="' + esc(r.id || "") + '">' +
+        '<summary class="biz-card-summary">' +
+        '<span class="biz-card-title">' + esc(title) + '</span>' +
+        '<span class="biz-tag biz-ready">' + esc(status) + '</span>' +
+        '<span class="biz-acceptor">验收人：' + esc(r.acceptor || r.owner || "待记录") + '</span>' +
+        '</summary>' +
+        '<div class="biz-card-body">' +
+        (r.business_outcome ? '<p class="biz-card-outcome">' + esc(r.business_outcome) + '</p>' : "") +
+        (demoHtml ? '<p class="biz-card-demo">' + demoHtml + '</p>' : "") +
+        '<p class="biz-card-id">任务编号：' + esc(r.id || "") + '</p>' +
+        '</div></details>';
+    }).join("");
+  }
+
+  function renderBusinessPending(items) {
+    var wrap = $("bizPendingWrap"), list = $("bizPendingList");
+    var rows = Array.isArray(items) ? items : [];
+    if (wrap) wrap.hidden = rows.length === 0;
+    if (!list) return;
+    list.innerHTML = rows.map(function (p) {
+      return '<div class="biz-pending-item" data-tid="' + esc(p.id || "") + '">' +
+        '<span class="biz-card-title">' + esc(p.title || p.business_title || "未命名结果") + '</span>' +
+        '<span class="biz-tag biz-pending">' + esc(p.status_label || p.status || "待补 demo") + '</span></div>';
+    }).join("");
+  }
+
+  function renderBusinessBlocked(items) {
+    var list = $("bizBlockedList"), emptyEl = $("bizBlockedEmpty");
+    // blocked 置顶：需要业务方动作（needs_you=true）的排最前，其余保持接口顺序
+    var rows = (Array.isArray(items) ? items.slice() : []).sort(function (a, b) {
+      return (b && b.needs_you === true ? 1 : 0) - (a && a.needs_you === true ? 1 : 0);
+    });
+    if (emptyEl) emptyEl.hidden = rows.length > 0;
+    if (!list) return;
+    list.innerHTML = rows.map(function (b) {
+      var needs = b.needs_you === true;
+      var badge = needs ? '<span class="biz-needs-you">' + esc(b.needs_you_label || "需要您确认") + '</span>' : "";
+      return '<div class="biz-blocked-item' + (needs ? " needs-you" : "") + '" data-tid="' + esc(b.id || "") + '">' +
+        '<div class="biz-blocked-top"><span class="biz-card-title">' + esc(b.title || b.biz_title || "未命名任务") + '</span>' + badge + '</div>' +
+        '<p class="biz-blocked-reason">' + esc(b.business_reason || b.reason_text || "状态待确认") + '</p>' +
+        '</div>';
+    }).join("");
+  }
+
+  function renderBusinessOutOfScope(items) {
+    var list = $("bizOutOfScopeList");
+    if (!list) return;
+    var rows = Array.isArray(items) ? items : [];
+    list.innerHTML = rows.length ? rows.map(function (x) {
+      return '<li>' + esc(x) + '</li>';
+    }).join("") : '<li class="biz-empty">暂无记录</li>';
+  }
+
+  function renderBusinessChanges(items) {
+    var list = $("bizChangesList");
+    if (!list) return;
+    var rows = Array.isArray(items) ? items : [];
+    list.innerHTML = rows.length ? rows.map(function (c) {
+      var date = c["日期"] || c.date || "";
+      var change = c["变化"] || c.change || "";
+      var reason = c["原因"] || c.reason || "";
+      return '<div class="biz-change-row"><span class="biz-change-date">' + esc(date) + '</span>' +
+        '<span class="biz-change-text">' + esc(change) + '</span>' +
+        (reason ? '<span class="biz-change-reason">原因：' + esc(reason) + '</span>' : "") + '</div>';
+    }).join("") : '<p class="biz-empty">暂无调整记录</p>';
+  }
+
+  function renderBusiness(d) {
+    d = d || {};
+    var groupName = d.group || d.series || "";
+    renderBizGroupList(d.groups || [], groupName);
+    var head = $("bizGroupHead"), content = $("bizContent");
+    if (!groupName) {
+      if (head) head.hidden = true;
+      if (content) content.hidden = true;
+      bizSetStatus((d.groups || []).length ? "请选择任务组" : "暂无业务数据");
+      return;
+    }
+    if (content) content.hidden = false;
+    renderBusinessGroupHead(d);
+    var v = d.validating || {};
+    if ($("bizHypothesis")) $("bizHypothesis").textContent = bizNo(v.hypothesis);
+    if ($("bizExperiment")) $("bizExperiment").textContent = bizNo(v.experiment);
+    if ($("bizExpected")) $("bizExpected").textContent = bizNo(v.expected || v.stage);
+    renderBusinessReady(d.ready || []);
+    renderBusinessPending(d.pending_demo || []);
+    renderBusinessBlocked(d.blocked || []);
+    renderBusinessOutOfScope(d.out_of_scope || []);
+    renderBusinessChanges(d.changes || []);
+    var empty = d.empty === true &&
+      !(d.ready || []).length && !(d.blocked || []).length && !(d.out_of_scope || []).length;
+    if ($("bizEmptyState")) $("bizEmptyState").hidden = !empty;
+    bizSetStatus((d.missing_documents || []).length ? "部分业务说明文档尚未准备" : "只读 · 最新快照");
+  }
+
+  function loadBusiness(series) {
+    bizSetStatus("正在加载…");
+    return bizFetch("/api/business?series=" + encodeURIComponent(series)).then(renderBusiness).catch(function (err) {
+      bizSetStatus("数据暂时读不到");
+      var content = $("bizContent");
+      if (content) content.hidden = false;
+      ["bizGroupHead", "bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges"].forEach(function (id) {
+        var el = $(id);
+        if (el) el.hidden = true;
+      });
+      var emptyEl = $("bizEmptyState");
+      if (emptyEl) {
+        emptyEl.hidden = false;
+        emptyEl.textContent = "业务数据暂时读不到（" + (err && err.message ? err.message : "网络错误") + "），请稍后刷新页面";
+      }
+    });
+  }
+
+  function loadBusinessGroups() {
+    bizSetStatus("正在加载…");
+    return bizFetch("/api/business").then(function (data) {
+      renderBizGroupList((data && data.groups) || [], "");
+      bizSetStatus("请选择任务组");
+    }).catch(function () {
+      bizSetStatus("数据暂时读不到");
+      var list = $("bizGroupList");
+      if (list) list.innerHTML = '<span class="biz-empty">业务数据暂时读不到，请稍后刷新页面</span>';
+    });
+  }
+
+  function initBusinessView() {
+    var wrap = document.querySelector(".wrap");
+    if (wrap) wrap.style.display = "none";
+    var app = $("businessApp");
+    if (app) app.hidden = false;
+    document.title = "业务视图 · 蜂巢任务看板";
+    bindBusinessEvents();
+    var series = bizSeriesFromUrl();
+    if (series) loadBusiness(series);
+    else loadBusinessGroups();
+  }
+
   function boot() {
+    if (isBusinessView()) {
+      initBusinessView();
+      return;
+    }
     renderBuildStamp();
     startMetricsPolling();
     bindTooltip();
