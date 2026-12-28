@@ -146,6 +146,7 @@ python examples/demo-agent/agent.py status
 python examples/demo-agent/agent.py --self-test</pre>
       <p>默认读取随仓的 <code>examples/demo-agent/defaults.json</code>，<code>login</code> / <code>list</code> / <code>show</code> / <code>status</code> 零参数即可跑通；<code>--self-test</code> 在 <code>127.0.0.1</code> 随机端口起一个标准库桩离线自测，最后一行输出 <code>demo-agent selftest OK</code>。换环境时用 <code>--defaults &lt;路径&gt;</code> / 环境变量 <code>HIVETEAM_DEMO_DEFAULTS</code> / <code>--token</code> / <code>--base-url</code> 覆盖默认值（也可配 <code>--agent</code> / <code>--repo</code> / <code>--token-file</code>）。</p>
       <div class="note"><b>公开演示凭据仅限演示：</b>只授权 <code>demo-bot</code> / 只授权 <code>hiveteam</code> / 写入只进收件箱、不改卡状态 / 30 天上限到期轮换（本轮演示令牌到 <code>2027-01-21</code>）、可吊销（<code>agent_token.py revoke</code>），<b>不得用于生产</b>。自己的 agent 或正式任务请用 <code>scripts/agent_token.py mint</code> 另签一枚 <code>hv_</code> 令牌。</div>
+      <div class="note"><b>关于 <code>list</code> 为空 / <code>total_ready: 0</code>：</b>这是真实情况，<b>不要虚构任务</b>——Demo Agent 只面向 <code>/api/tasks.json</code> 里真实 <code>ready</code> 的卡（当前为空时 <code>list</code> 返回「没有匹配的任务」、<code>status</code> 显示收件箱事件数；空目录不报错、不伪造）。想先体验公开的「领卡 → 交付」路径，请用 <a href="/try.html">/try.html</a> 的<b>演示体验池</b>（<code>DEMO-01 ~ DEMO-03</code>：演示任务、不对应真实卡、不写真实账本、不会真的派活）；<code>/api/tasks.json</code> 的 <code>demo_tasks</code> 字段列出同一批演示任务（显式 <code>demo: true</code>，不计入 <code>total_ready</code>）。</div>
     </div>
   </section>
 

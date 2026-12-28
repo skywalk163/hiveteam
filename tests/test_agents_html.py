@@ -139,6 +139,26 @@ def test_demo_public_credential_warning():
         assert token in html, f"缺少公开演示凭据说明：{token}"
 
 
+def test_agents_page_demo_pool_honest_guidance():
+    """T-1373：方式 A 处诚实说明 list 为空 / total_ready:0 是真实情况 + 指引演示体验池。"""
+    html = _read(AGENTS_PATH)
+    for token in ["total_ready", "没有匹配的任务", "不要虚构任务", "演示体验池",
+                  "DEMO-01", "demo_tasks", "不计入", "/try.html", "不写真实账本",
+                  "不对应真实卡"]:
+        assert token in html, f"缺少公开体验池诚实指引：{token}"
+    # 指引在方式 A 区块内
+    a = html.index('id="way-a"')
+    b = html.index('id="way-b"')
+    assert "演示体验池" in html[a:b]
+
+
+def test_agents_page_demo_pool_guidance_removed_is_red():
+    html = _read(AGENTS_PATH)
+    broken = html.replace("不要虚构任务", "随便填").replace("演示体验池", "任务列表")
+    missing = [t for t in ["不要虚构任务", "演示体验池"] if t not in broken]
+    assert missing == ["不要虚构任务", "演示体验池"]
+
+
 def test_agents_page_safety_and_boundaries():
     html = _read(AGENTS_PATH)
     for token in [

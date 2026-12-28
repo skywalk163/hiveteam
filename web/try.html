@@ -99,6 +99,7 @@
   <section id="pick">
     <h2>1. 挑一件真事（文案取自真实卡型）</h2>
     <p class="hint" id="demoIdNote"><b>演示编号，不对应真实卡</b>：DEMO-01 ~ DEMO-03 是沙盒专用演示号段，不是真实任务卡（真实卡号是 T-xxxx，两者不通用；不要拿演示编号去验卡页核对）。</p>
+    <p class="hint" id="poolNote" hidden></p>
     <div class="cards" id="cards"></div>
     <div class="row" style="margin-top:14px">
       <label for="nick" class="sub">领取人昵称（可留空，只存在你本机）</label>
@@ -198,6 +199,7 @@
 
   var KEY = "hiveteam.try.v1";
   var DAY = 24 * 60 * 60 * 1000;
+  var POOL_SOURCE = "local";  // "server" = /api/tasks.json 的 demo_tasks；"local" = 页面内置（离线回退）
 
   function $(id){ return document.getElementById(id); }
   function esc(s){
@@ -278,6 +280,69 @@
   }
 
   function show(el, on){ el.hidden = !on; }
+
+  // ---- 公开体验池：从服务端 /api/tasks.json 的 demo_tasks 读取 ----
+  // 形状校验失败或断网时回退页面内置的 DEMO-01..03，并如实标注「本地演示（离线回退）」。
+  function mapDemoTasks(list){
+    if (!Array.isArray(list) || !list.length) return null;
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var t = list[i];
+      if (!t || typeof t !== "object") return null;
+      if (typeof t.id !== "string" || !/^DEMO-\d{2}$/.test(t.id)) return null;
+      if (typeof t.title !== "string" || !t.title) return null;
+      out.push({
+        tid: t.id,
+        title: t.title,
+        why: typeof t.why === "string" ? t.why : "",
+        submit: typeof t.submit_shape === "string" ? t.submit_shape : ""
+      });
+    }
+    return out;
+  }
+
+  function setPoolNote(totalReady, source){
+    var el = $("poolNote");
+    if (!el) return;
+    var parts = [];
+    if (source !== "server") {
+      parts.push("体验池：本地演示（离线回退，未从 /api/tasks.json 读取服务端池）。");
+    } else if (totalReady === 0) {
+      parts.push("当前没有真实可领任务，以下为演示体验池（不会真的派活）。");
+    } else if (typeof totalReady === "number" && totalReady > 0) {
+      parts.push("公开真实可领任务 " + totalReady + " 张（见 /api/tasks.json 的 tasks）；以下为演示体验池（不会真的派活）。");
+    } else {
+      parts.push("以下为演示体验池（不会真的派活）。");
+    }
+    parts.push("来源：" + (source === "server" ? "服务端 /api/tasks.json 的 demo_tasks" : "页面内置 DEMO-01 ~ DEMO-03") + "。");
+    el.textContent = parts.join(" ");
+    el.hidden = false;
+  }
+
+  function loadPool(){
+    if (!window.fetch) {
+      POOL_SOURCE = "local";
+      setPoolNote(null, "local");
+      return Promise.resolve();
+    }
+    return fetch("/api/tasks.json", { cache: "no-store", headers: { "Accept": "application/json" } })
+      .then(function(res){
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        return res.json();
+      })
+      .then(function(data){
+        var mapped = mapDemoTasks(data && data.demo_tasks);
+        if (!mapped) throw new Error("demo_tasks 形状不对");
+        TASKS = mapped;
+        POOL_SOURCE = "server";
+        var total = (data && typeof data.total_ready === "number") ? data.total_ready : null;
+        setPoolNote(total, "server");
+      })
+      .catch(function(){
+        POOL_SOURCE = "local";
+        setPoolNote(null, "local");
+      });
+  }
 
   function modeText(rec){
     var isServer = rec && (rec.source === "server" || (rec.payload && rec.payload.issued_by === "server"));
@@ -491,18 +556,21 @@
   }
 
   function boot(){
-    renderCards();
     bind();
-    if (replayFromHash()) return;
-    var rec = load();
-    if (!rec) { show($("pick"), true); return; }
-    if (Date.now() - rec.created_ms > DAY) {
-      show($("pick"), false);
-      show($("result"), false);
-      show($("expiredBar"), true);
-      return;
-    }
-    fillResult(rec);
+    var go = function(){
+      renderCards();
+      if (replayFromHash()) return;
+      var rec = load();
+      if (!rec) { show($("pick"), true); return; }
+      if (Date.now() - rec.created_ms > DAY) {
+        show($("pick"), false);
+        show($("result"), false);
+        show($("expiredBar"), true);
+        return;
+      }
+      fillResult(rec);
+    };
+    loadPool().then(go);
   }
 
   if (document.readyState === "loading") {

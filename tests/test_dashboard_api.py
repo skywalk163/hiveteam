@@ -943,3 +943,130 @@ def test_aggregate_includes_saved_time_block_without_breaking_summary(cards):
     assert saved["cards_done"] == out["counts"]["done"]
     assert saved["coverage"] == 0.0
     assert saved["basis"] == "no_estimates"
+
+
+# ---------------------------------------------------------- T-1373：公开体验任务池 demo_tasks
+
+DEMO_KEYS = {"id", "title", "why", "submit_shape", "demo", "claim_endpoint"}
+
+
+def _all_done_cards():
+    return [
+        {"id": "T-0001", "title": "已完成卡", "state": "done", "owner": "agent-a",
+         "priority": "P1", "repo": "hiveteam", "series": "series-x",
+         "finished_at": _iso(TODAY, "10:00:00"), "result": "done",
+         "sync_health": _sync("hive")},
+        {"id": "T-0002", "title": "正在跑的卡", "state": "running", "owner": "agent-a",
+         "priority": "P2", "repo": "hiveteam", "series": "series-y",
+         "claimed_at": _iso(TODAY, "00:10:00"), "sync_health": _sync("hive")},
+    ]
+
+
+def _honest_demo_pool(payload, expected_ready):
+    """判据：demo 池是独立字段、显式 demo:true、绝不混进真实 ready 计数。"""
+    issues = []
+    demos = payload.get("demo_tasks")
+    if not isinstance(demos, list) or [d.get("id") for d in demos] != ["DEMO-01", "DEMO-02", "DEMO-03"]:
+        issues.append("demo_tasks 不是 DEMO-01..03 三张")
+    else:
+        for d in demos:
+            if set(d) != DEMO_KEYS:
+                issues.append(f"demo 项字段不符：{sorted(d)}")
+            if d.get("demo") is not True:
+                issues.append("demo 项未显式标 demo:true")
+            if d.get("claim_endpoint") != "/api/sandbox/claim":
+                issues.append("claim_endpoint 不对")
+            if not (d.get("title") and d.get("why") and d.get("submit_shape")):
+                issues.append("demo 项缺 title/why/submit_shape")
+    if payload.get("demo_tasks_count") != 3:
+        issues.append("demo_tasks_count 不是 3")
+    notice = str(payload.get("demo_notice") or "")
+    if "演示" not in notice or "不写 hive 账本" not in notice:
+        issues.append("demo_notice 口径不全")
+    if payload.get("total_ready") != expected_ready:
+        issues.append(f"total_ready 应为 {expected_ready}，实际 {payload.get('total_ready')}")
+    if any(str(t.get("id", "")).startswith("DEMO-") for t in payload.get("tasks", [])):
+        issues.append("demo 混进了真实 tasks")
+    return issues
+
+
+def test_tasks_json_exposes_demo_pool_and_keeps_ready_semantics(cards):
+    srv, thread = _serve(cards)
+    try:
+        status, _, body = _get(srv, "/api/tasks.json")
+    finally:
+        _stop(srv, thread)
+    assert status == 200
+    payload = json.loads(body)
+    assert payload["total_ready"] == 1
+    assert [t["id"] for t in payload["tasks"]] == ["T-0004"]
+    assert _honest_demo_pool(payload, expected_ready=1) == []
+    demos = payload["demo_tasks"]
+    assert [d["id"] for d in demos] == ["DEMO-01", "DEMO-02", "DEMO-03"]
+    assert all(len(d["why"]) > 5 for d in demos)
+    # 无敏感字段/路径泄漏（演示项只有 6 个公开字段；不出现 owner / 内部路径 / 密钥）
+    text = body.decode("utf-8") if isinstance(body, (bytes, bytearray)) else body
+    for bad in (str(ROOT), "secret", "worktree"):
+        assert bad not in text, f"/api/tasks.json 泄漏敏感串：{bad}"
+    for d in demos:
+        assert "owner" not in d and "token" not in d
+
+
+def test_tasks_json_empty_ready_still_has_demo_pool():
+    srv, thread = _serve(_all_done_cards())
+    try:
+        status, _, body = _get(srv, "/api/tasks.json")
+    finally:
+        _stop(srv, thread)
+    payload = json.loads(body)
+    assert status == 200
+    assert payload["total_ready"] == 0
+    assert payload["tasks"] == [] and payload["count"] == 0
+    assert payload["demo_tasks_count"] == 3 and len(payload["demo_tasks"]) == 3
+    assert _honest_demo_pool(payload, expected_ready=0) == []
+
+
+def test_tasks_json_limit_truncates_only_real_tasks():
+    many = [_ready_card("T-%04d" % i) for i in range(5)]
+    srv, thread = _serve(many, max_tasks=2)
+    try:
+        status, _, body = _get(srv, "/api/tasks.json?limit=1")
+    finally:
+        _stop(srv, thread)
+    payload = json.loads(body)
+    assert status == 200
+    assert payload["count"] == 1 and len(payload["tasks"]) == 1
+    assert payload["total_ready"] == 5
+    # demo 池不受 limit / max_tasks 影响，也不占用真实条数
+    assert payload["demo_tasks_count"] == 3 and len(payload["demo_tasks"]) == 3
+
+
+def test_demo_pool_constants_are_single_source():
+    assert sorted(api.SANDBOX_TASKS) == ["DEMO-01", "DEMO-02", "DEMO-03"]
+    demos = api.sandbox_demo_tasks()
+    assert [d["id"] for d in demos] == ["DEMO-01", "DEMO-02", "DEMO-03"]
+    assert all(d["demo"] is True and d["claim_endpoint"] == "/api/sandbox/claim" for d in demos)
+    assert "不写 hive 账本" in api.SANDBOX_DEMO_NOTICE
+    assert [d["title"] for d in demos] == [api.SANDBOX_TASKS[k]["title"] for k in sorted(api.SANDBOX_TASKS)]
+    assert [d["why"] for d in demos] == [api.SANDBOX_TASKS[k]["why"] for k in sorted(api.SANDBOX_TASKS)]
+
+
+def test_demo_counted_in_total_ready_is_red(cards):
+    """反例：把 demo_tasks_count 计进 total_ready（或把 demo 塞进 tasks）→ 判据必须变红。"""
+    srv, thread = _serve(cards)
+    try:
+        _, _, body = _get(srv, "/api/tasks.json")
+    finally:
+        _stop(srv, thread)
+    payload = json.loads(body)
+    assert _honest_demo_pool(payload, expected_ready=1) == []
+
+    polluted = json.loads(body)
+    polluted["total_ready"] += polluted["demo_tasks_count"]
+    issues = _honest_demo_pool(polluted, expected_ready=1)
+    assert any("total_ready" in i for i in issues), issues
+
+    polluted2 = json.loads(body)
+    polluted2["tasks"].append(dict(polluted2["demo_tasks"][0], state="ready"))
+    issues2 = _honest_demo_pool(polluted2, expected_ready=1)
+    assert any("混进" in i for i in issues2), issues2

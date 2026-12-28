@@ -40,6 +40,8 @@ T-1161 / T-1164 已上线 `/agents.html` 的三种接入方式并对齐零配置
 - 失败 Top = 按 `(step, error)` 聚合 `result=failed` 的记录，按次数降序、同次数按字典序，取前 10；
 - 前两步（访问页面、打开 Web/CLI）**不埋点、不联网**，只在文档/人工记录中确认，不计入脚本漏斗。
 
+> **演示体验池边界（T-1373）**：Demo Agent 的 `list` 只面向 `/api/tasks.json` 里真实 `ready` 的卡（`tasks`）；`total_ready: 0` / `list` 返回「没有匹配的任务」是真实情况，空目录不报错、不伪造任务。公开演示体验池（`DEMO-01 ~ DEMO-03`，显式 `demo: true`，**不计入 `total_ready`**）走 `/try.html`，在 `/api/tasks.json` 的 `demo_tasks` 字段单独列出，不进入 Demo Agent 的可领列表。
+
 ## 三、数据来源与采集方式
 
 **唯一数据来源：人工 / 引导者通过 `scripts/demo_agent_trial.py record` 录入的 JSONL。**
@@ -120,6 +122,7 @@ python scripts/demo_agent_trial.py template --out D:\tmp\feedback-template.md
 - 手动录入可能漏记/重复记；`summary` 不做会话去重，只按记录条数汇总；
 - 脚本不自动判定 `claim/submit` 是否真正成功——`result` 由录入人依据 CLI 输出/HTTP 状态如实填写；
 - 不联网、不接外部统计平台，跨设备汇总需人工合并 JSONL（`record` 只追加到指定 `--log`）。
+- Demo Agent 只面向真实 ready 卡；`/api/tasks.json` 的 `demo_tasks`（演示体验池）不进入 `list`，演示路径请走 `/try.html`（T-1373）；`list` 为空时不报错、不伪造。
 
 ## 七、交付物与状态
 

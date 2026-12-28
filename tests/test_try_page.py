@@ -11,7 +11,10 @@
 
 from __future__ import annotations
 
+import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -98,6 +101,15 @@ def check_try(text: str) -> list[str]:
             issues.append(f"缺服务端签发或离线降级要素：{token}")
     if "不得" in text and "冒充" not in text:
         issues.append("离线降级没有写明不冒充服务端签发")
+
+    # 11) T-1373：公开体验任务池（/api/tasks.json 的 demo_tasks）+ 诚实空态 + 离线回退
+    for token in ("/api/tasks.json", "demo_tasks", "total_ready",
+                  "当前没有真实可领任务", "演示体验池", "本地演示（离线回退", "mapDemoTasks",
+                  'id="poolNote"'):
+        if token not in text:
+            issues.append(f"缺公开体验池/空态要素：{token}")
+    if 'fetch("/api/tasks.json"' not in text:
+        issues.append("页面没有 fetch /api/tasks.json 读取演示体验池")
 
     return issues
 
@@ -199,3 +211,84 @@ def test_try_page_has_server_issue_and_offline_fallback(try_text):
 def test_missing_offline_label_is_red(try_text):
     issues = check_try(try_text.replace("本地演示（离线）", "本地演示"))
     assert any("离线" in i for i in issues)
+
+
+# ---------------- T-1373：公开体验任务池 demo_tasks + 诚实空态 + 离线回退 ----------------
+
+
+def test_try_page_uses_demo_tasks_pool(try_text):
+    assert 'fetch("/api/tasks.json"' in try_text
+    assert "demo_tasks" in try_text and "total_ready" in try_text
+    assert "当前没有真实可领任务，以下为演示体验池（不会真的派活）" in try_text
+    assert "本地演示（离线回退" in try_text
+    assert "POOL_SOURCE" in try_text
+    assert 'cache: "no-store"' in try_text
+
+
+def test_removing_demo_pool_fetch_is_red(try_text):
+    issues = check_try(try_text.replace("/api/tasks.json", "/api/other"))
+    assert any("/api/tasks.json" in i for i in issues), issues
+
+
+def test_removing_empty_state_copy_is_red(try_text):
+    issues = check_try(try_text.replace("当前没有真实可领任务", "有任务"))
+    assert any("当前没有真实可领任务" in i for i in issues), issues
+
+
+def test_removing_demo_pool_offline_fallback_is_red(try_text):
+    issues = check_try(try_text.replace("本地演示（离线回退", "本地演示（"))
+    assert any("离线回退" in i for i in issues), issues
+
+
+def test_removing_pool_note_element_is_red(try_text):
+    issues = check_try(try_text.replace('id="poolNote"', 'id="otherNote"'))
+    assert any("poolNote" in i for i in issues), issues
+
+
+def _js_function(script: str, name: str) -> str:
+    m = re.search(r"function\s+" + re.escape(name) + r"\s*\([^)]*\)\s*\{", script)
+    assert m, f"页面脚本里找不到函数 {name}"
+    depth = 0
+    for idx in range(m.end() - 1, len(script)):
+        ch = script[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return script[m.start():idx + 1]
+    raise AssertionError(f"函数 {name} 的花括号不配对")
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="本机没有 node，跳过 JS 行为检查")
+def test_map_demo_tasks_shape_validation(try_text, tmp_path):
+    """mapDemoTasks 纯函数：合法 demo_tasks → 映射为 TASKS；真实卡号/缺字段/非数组 → null（走离线回退）。"""
+    script = re.search(r"<script>(.*?)</script>", try_text, re.S).group(1)
+    fn = _js_function(script, "mapDemoTasks")
+    good = [
+        {"id": "DEMO-01", "title": "修复一个测试缺口", "why": "w1",
+         "submit_shape": "s1", "demo": True, "claim_endpoint": "/api/sandbox/claim"},
+        {"id": "DEMO-02", "title": "补一份文档漂移", "why": "w2",
+         "submit_shape": "s2", "demo": True, "claim_endpoint": "/api/sandbox/claim"},
+        {"id": "DEMO-03", "title": "给看板加一条空态提示", "why": "w3",
+         "submit_shape": "s3", "demo": True, "claim_endpoint": "/api/sandbox/claim"},
+    ]
+    real_id = [{"id": "T-0941", "title": "真实卡", "why": "w", "submit_shape": "s"}]
+    no_title = [{"id": "DEMO-01", "why": "w", "submit_shape": "s"}]
+    cases = [good, real_id, no_title, [], None, "bad"]
+    harness = (
+        fn + "\n"
+        + "var cases = " + json.dumps(cases, ensure_ascii=False) + ";\n"
+        + "console.log(JSON.stringify(cases.map(mapDemoTasks)));\n"
+    )
+    p = tmp_path / "try_pool.js"
+    p.write_text(harness, encoding="utf-8")
+    proc = subprocess.run(["node", str(p)], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    got = json.loads(proc.stdout)
+    assert [t["tid"] for t in got[0]] == ["DEMO-01", "DEMO-02", "DEMO-03"]
+    assert got[0][0]["submit"] == "s1" and got[0][0]["why"] == "w1"
+    assert got[1] is None  # 真实卡号不进演示体验池
+    assert got[2] is None  # 缺 title 判形状不对 → 回退本地
+    assert got[3] is None and got[4] is None and got[5] is None

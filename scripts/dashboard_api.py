@@ -131,10 +131,38 @@ SANDBOX_MIN_SECRET_LEN = 16
 # T-1372：演示专用号段 DEMO-01..03 —— 不对应真实卡。真实 T- 号段归协调仓，
 # 不占用、也不要去 /proof.html 按演示编号核对（T-1360 踩过：旧 T-0941 撞上真实卡）。
 SANDBOX_TASKS = {
-    "DEMO-01": {"title": "修复一个测试缺口", "submit_shape": "补 3 条反例用例，判据命令退出码 0"},
-    "DEMO-02": {"title": "补一份文档漂移", "submit_shape": "改一处口径 + 在索引里留一行变更说明"},
-    "DEMO-03": {"title": "给看板加一条空态提示", "submit_shape": "补一句「还没有数据，等第一次采集」并截图"},
+    "DEMO-01": {"title": "修复一个测试缺口",
+                "why": "有一条判据只测了「正常输入」，坏输入会静默通过。",
+                "submit_shape": "补 3 条反例用例，判据命令退出码 0"},
+    "DEMO-02": {"title": "补一份文档漂移",
+                "why": "文档写的端口和线上不一致，排障的人会被带偏。",
+                "submit_shape": "改一处口径 + 在索引里留一行变更说明"},
+    "DEMO-03": {"title": "给看板加一条空态提示",
+                "why": "数据为空时页面只剩空白，陌生人以为坏了。",
+                "submit_shape": "补一句「还没有数据，等第一次采集」并截图"},
 }
+# T-1373：公开演示体验池。显式 demo:true，从 SANDBOX_TASKS 派生（文案单一真源，
+# 避免与 web/try.html 漂移）；/api/tasks.json 单独暴露，绝不混入真实 ready 计数。
+SANDBOX_CLAIM_ENDPOINT = "/api/sandbox/claim"
+SANDBOX_DEMO_NOTICE = (
+    "演示任务：不会真的派活、不写 hive 账本、不计入真实 ready 任务；"
+    "演示编号 DEMO-01 ~ DEMO-03 不对应真实卡，不要拿它去 /proof.html 核对。"
+)
+
+
+def sandbox_demo_tasks() -> list:
+    """公开演示体验池（T-1373）：从 SANDBOX_TASKS 派生，每项显式 demo:true。"""
+    return [
+        {
+            "id": tid,
+            "title": str(task.get("title") or ""),
+            "why": str(task.get("why") or ""),
+            "submit_shape": str(task.get("submit_shape") or ""),
+            "demo": True,
+            "claim_endpoint": SANDBOX_CLAIM_ENDPOINT,
+        }
+        for tid, task in sorted(SANDBOX_TASKS.items())
+    ]
 _SANDBOX_ID_RE = re.compile(r"^try-[0-9a-f]{8,32}$")
 _SANDBOX_WHO_DROP_RE = re.compile(r"[^\w\u4e00-\u9fff .\-·]", re.UNICODE)
 
@@ -2454,6 +2482,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             "market_declared": declared,
             "market_notice": "reward_rep 是声誉分（非货币）：无资金流、不可兑换、不参与结算",
             "tasks": ready[:limit],
+            # T-1373：公开演示体验池（独立字段，显式 demo:true；不计入 total_ready / count / tasks）
+            "demo_tasks": sandbox_demo_tasks(),
+            "demo_tasks_count": len(SANDBOX_TASKS),
+            "demo_notice": SANDBOX_DEMO_NOTICE,
         })
 
     def _handle_stream(self):
