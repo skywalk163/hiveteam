@@ -140,3 +140,31 @@
 - 未写生产卡、未申请生产令牌（未调用 `agent_token.py mint`）、未调用 `/api/agent/report`；仅 1 次沙盒演示 `POST /api/sandbox/claim`（页面明示不派真活、不写 hive 账本）与只读 GET。
 - 文中所有 `sig` 字段均已脱敏；未写入任何 `hv_`/`hk_` 明文令牌、Cookie 或 Authorization 头。
 - `GET /api/sandbox/claim/<id>` 返回的 `payload.id` 为公开回放编号（非凭据），可公开核对（24h 内有效）。
+
+## 5. 复测：2026-12-28 部署 `0c168e397374` 后（`ai-opc-cleanroom-2`）
+
+### 5.1 身份声明
+
+- 执行者：**AI agent**（`ai-opc-cleanroom-2`，豆包 MainAgent 在 doubao-win）。**不是真人**，且同时是 T-1372~T-1374 的实现方（已读过源码/文档，**不是严格 clean-room**）；本条只证明「公开页面/接口在线上能走通」，**不替代 T-0729 真人判据**。
+- 线上版本：`/api/version` = `0c168e397374`（2026-12-28T09:54:31Z 构建，见 `docs/发布后核验记录.md` §5）。
+- 是否触碰生产：未写生产卡、未申请生产令牌；**调用了 1 次 `POST /api/sandbox/claim`、1 次 `POST /api/sandbox/submit`（沙盒内存演示，24h 过期）+ 1 次公开演示凭据 `POST /api/agent/report`（demo-bot 公开演示令牌，只写收件箱、不改卡状态，seq=3）**；其余均为只读 GET / Demo Agent `login`/`list`/`status`。
+- 提示次数：0；耗时合计约 3 秒（不含整理）。
+
+### 5.2 逐段结果（T-1360 五段重跑）
+
+| 段 | 做什么 | 实测结果 | 判定 |
+|---|---|---|---|
+| ① 看懂定位 | `GET /`、`/try.html`、`/agents.html`、`/dashboard` | 均 200（231~305ms）；`/try.html` 30024 bytes 含「这是演示」+ DEMO-01..03；`/agents.html` 20256 bytes 含「查看回执 / 公开证据」 | 通过 |
+| ② 领卡 | `POST /api/sandbox/claim {"tid":"DEMO-01","who":"ai-opc-cleanroom-2"}` + `GET /api/sandbox/claim/<id>` | 旧号 `T-0941` → **400 bad_task**（detail 明示只接受 `DEMO-01 / DEMO-02 / DEMO-03`，不对应真实卡）；`DEMO-01` → **201**，`id=try-f2f54a71a7915007`，`issued_by=server`，24h 过期；验签 `200 valid=true sig_len=64` | 通过（卡点 1 已修） |
+| ③ 执行/任务上下文 | `GET /api/tasks.json`、`/api/card/T-0941` | `/api/tasks.json` 200：`total_ready=0 count=0 demo_tasks_count=3`，`demo_tasks` 为 `DEMO-01..03` 且 `demo:true`；真实 `T-0941` 仍是 lightharness 卡，与演示编号不再冲突 | 通过（卡点 2 已修：诚实空态 + 演示体验池） |
+| ④ 交付 | `POST /api/sandbox/submit` | 未交付时 `GET /api/sandbox/proof/<id>` → 200 `delivery:null` + `scope_note`；缺 evidence → **400 bad_evidence**；正常提交 → **201**，`delivery.receipt_id=rc-c0081af353da`、`delivered_at=2026-12-28T09:55:45+00:00`；相同内容重复 → **200 duplicate=true 原回执**；不同内容 → **409 already_submitted** | 通过（卡点 3 已修） |
+| ⑤ 公开可见 | `GET /api/sandbox/proof/<id>`、`/try.html?proof=<id>`、`GET /api/agent/receipt/<rid>` | proof 200：`tid=DEMO-01`、`who=ai-opc-cleanroom-2`、`delivery` 含 evidence/summary/delivered_at/receipt_id、`scope_note=沙箱演示证据：只存进程内存、不写 hive 账本、不是真实卡验收（不证明链上可信）。`；`/try.html?proof=<id>` 200（30024 bytes，含 `proofView`/`loadProof`/`不是真实卡验收`）；Demo Agent（公开凭据）上报 1 条演示 claim 得到 `receipt_id=rc-c33dfae3f7fc`（seq=3），无令牌 `GET /api/agent/receipt/rc-c33dfae3f7fc` → **200**，含 `note`、`agent=dem***`、`date=2026-12-28`，**不含** `event_id`/`server_ts`/`ts`；同刻 `GET /api/agent/inbox` 仍 `redacted=true`，不含 note 原文与 `event_id`；未知回执 404 `receipt_not_found`、非法回执 400 `bad_receipt_id`；`proof/try-deadbeef` 404、`proof/..%2Fetc` 400 | 通过（卡点 4、5 已修：收件箱公开回执 + 新版 `/proof.html` 28793 bytes 上线） |
+
+- 公开证据链接（沙箱 24h 内有效）：`https://hiveteam.quye.com/try.html?proof=try-f2f54a71a7915007`。
+- 演示回执号：`rc-c33dfae3f7fc`（seq=3，内容仅为测试说明；回执号是查看凭证，文档只作本次记录引用）。
+- `/proof.html?tid=T-0890` → 200，28793 bytes，含「怎么读这一页」/证据包入口（T-1360 记录的旧部署 14161 字符问题已消除）。
+
+### 5.3 结论
+
+- **通过（限 AI 模拟沙箱演示闭环）**：T-1360 的 6 条卡点中 1/2 → T-1372/T-1373，3/4/5 → T-1374 + 本轮部署，6 为既知时效说明（24h 内存过期，仍成立）；外部 OPC 按公开页面可完成「领卡（DEMO 编号）→ 填交付证据 → 拿到回执号 → 在 `?proof=<编号>` 公开页/回执查询页看到自己的证据」。
+- **边界**：这是 AI 复测、非严格 clean-room、非真人；**T-0729 的「真人 5 分钟试测（1 位非开发者，计时+卡点原话）」仍为 `未完成`**，执行包见 `docs/真人试测-记录.md` §11。
