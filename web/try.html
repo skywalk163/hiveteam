@@ -98,6 +98,7 @@
 
   <section id="pick">
     <h2>1. 挑一件真事（文案取自真实卡型）</h2>
+    <p class="hint" id="demoIdNote"><b>演示编号，不对应真实卡</b>：DEMO-01 ~ DEMO-03 是沙盒专用演示号段，不是真实任务卡（真实卡号是 T-xxxx，两者不通用；不要拿演示编号去验卡页核对）。</p>
     <div class="cards" id="cards"></div>
     <div class="row" style="margin-top:14px">
       <label for="nick" class="sub">领取人昵称（可留空，只存在你本机）</label>
@@ -176,19 +177,19 @@
 
   var TASKS = [
     {
-      tid: "T-0941",
+      tid: "DEMO-01",
       title: "修复一个测试缺口",
       why: "有一条判据只测了「正常输入」，坏输入会静默通过。",
       submit: "补 3 条反例用例，判据命令退出码 0"
     },
     {
-      tid: "T-0942",
+      tid: "DEMO-02",
       title: "补一份文档漂移",
       why: "文档写的端口和线上不一致，排障的人会被带偏。",
       submit: "改一处口径 + 在索引里留一行变更说明"
     },
     {
-      tid: "T-0943",
+      tid: "DEMO-03",
       title: "给看板加一条空态提示",
       why: "数据为空时页面只剩空白，陌生人以为坏了。",
       submit: "补一句「还没有数据，等第一次采集」并截图"
@@ -265,7 +266,7 @@
     var box = $("cards");
     box.innerHTML = TASKS.map(function(t, i){
       return '<article class="card">' +
-        '<span class="tid">' + esc(t.tid) + '</span>' +
+        '<span class="tid">' + esc(t.tid) + ' · 演示编号，不对应真实卡</span>' +
         '<h3>' + esc(t.title) + '</h3>' +
         '<p>' + esc(t.why) + '</p>' +
         '<p class="hint">交付长这样：' + esc(t.submit) + '</p>' +
@@ -294,7 +295,7 @@
     $("rMode").textContent = modeText(rec);
     $("rAt").textContent = p.claimed_at;
     $("rExp").textContent = p.expires_at || "本机记录时间 + 24 小时";
-    $("rTask").textContent = p.tid + " · " + p.title;
+    $("rTask").textContent = p.tid + " · " + p.title + "（演示编号，不对应真实卡）";
     $("rWho").textContent = p.who || "（未填，匿名）";
     $("rHash").textContent = rec.hash || "哈希不可用（当前上下文没有 WebCrypto）";
     $("sClaim").textContent = p.who ? (p.who + " 于 " + p.claimed_at) : ("匿名领取于 " + p.claimed_at);
@@ -397,7 +398,7 @@
       ? "服务端已签发（以下方验签结果为准）"
       : "本地演示（离线）——未在服务端登记";
     $("pAt").textContent = rec.payload.claimed_at;
-    $("pTask").textContent = rec.payload.tid + " · " + rec.payload.title;
+    $("pTask").textContent = rec.payload.tid + " · " + rec.payload.title + "（演示编号，不对应真实卡）";
     $("pWho").textContent = rec.payload.who || "（未填，匿名）";
     var parts = [];
     function flush(){

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
 import sys
 import threading
 from pathlib import Path
@@ -100,11 +101,11 @@ def test_secret_from_file(tmp_path):
 
 def test_issue_and_verify_roundtrip():
     box = api.SandboxClaims(SECRET)
-    code, data = box.issue("T-0941", "路过的评委", ip="10.0.0.1", now=1_700_000_000)
+    code, data = box.issue("DEMO-01", "路过的评委", ip="10.0.0.1", now=1_700_000_000)
     assert code == 201 and data["ok"] is True and data["issued"] is True
     payload = data["payload"]
     assert payload["id"].startswith("try-") and len(payload["id"]) > 8
-    assert payload["tid"] == "T-0941" and payload["issued_by"] == "server"
+    assert payload["tid"] == "DEMO-01" and payload["issued_by"] == "server"
     assert payload["who"] == "路过的评委"
     assert payload["claimed_at"] and payload["expires_at"]
     assert data["sig"] and len(data["sig"]) == 64
@@ -116,7 +117,7 @@ def test_issue_and_verify_roundtrip():
 
 def test_tampered_record_is_sig_mismatch():
     box = api.SandboxClaims(SECRET)
-    _, data = box.issue("T-0942", "", ip="10.0.0.1", now=1_700_000_000)
+    _, data = box.issue("DEMO-02", "", ip="10.0.0.1", now=1_700_000_000)
     cid = data["payload"]["id"]
     with box._lock:
         box._items[cid]["payload"]["title"] = "被篡改的标题"
@@ -128,7 +129,7 @@ def test_bad_task_and_who_sanitized():
     box = api.SandboxClaims(SECRET)
     code, data = box.issue("T-9999", "x", ip="1.1.1.1")
     assert code == 400 and data["error"] == "bad_task"
-    _, data2 = box.issue("T-0943", "<script>小红</script>\n" + "长" * 60, ip="1.1.1.1")
+    _, data2 = box.issue("DEMO-03", "<script>小红</script>\n" + "长" * 60, ip="1.1.1.1")
     who = data2["payload"]["who"]
     assert "<" not in who and ">" not in who and "\n" not in who
     assert len(who) <= 24
@@ -138,7 +139,7 @@ def test_bad_task_and_who_sanitized():
 def test_expiry_is_24h_and_410():
     now = [1_700_000_000.0]
     box = api.SandboxClaims(SECRET, ttl=86400, clock=lambda: now[0])
-    _, data = box.issue("T-0941", "", ip="10.0.0.2")
+    _, data = box.issue("DEMO-01", "", ip="10.0.0.2")
     cid = data["payload"]["id"]
     now[0] += 86399
     assert box.get(cid)[0] == 200
@@ -149,18 +150,18 @@ def test_expiry_is_24h_and_410():
 
 def test_rate_limit_per_ip():
     box = api.SandboxClaims(SECRET, rate_limit=2, rate_window=60.0)
-    assert box.issue("T-0941", "", ip="10.0.0.3", now=100.0)[0] == 201
-    assert box.issue("T-0941", "", ip="10.0.0.3", now=101.0)[0] == 201
-    code, data = box.issue("T-0941", "", ip="10.0.0.3", now=102.0)
+    assert box.issue("DEMO-01", "", ip="10.0.0.3", now=100.0)[0] == 201
+    assert box.issue("DEMO-01", "", ip="10.0.0.3", now=101.0)[0] == 201
+    code, data = box.issue("DEMO-01", "", ip="10.0.0.3", now=102.0)
     assert code == 429 and data["error"] == "rate_limited"
     # 另一个来源不受影响；窗口滑过后恢复
-    assert box.issue("T-0941", "", ip="10.0.0.4", now=102.0)[0] == 201
-    assert box.issue("T-0941", "", ip="10.0.0.3", now=161.0)[0] == 201
+    assert box.issue("DEMO-01", "", ip="10.0.0.4", now=102.0)[0] == 201
+    assert box.issue("DEMO-01", "", ip="10.0.0.3", now=161.0)[0] == 201
 
 
 def test_disabled_box_fails_closed():
     box = api.SandboxClaims("")
-    code, data = box.issue("T-0941", "")
+    code, data = box.issue("DEMO-01", "")
     assert code == 503 and data["error"] == "sandbox_off"
     code2, data2 = box.get("try-deadbeef")
     assert code2 == 503 and data2["error"] == "sandbox_off"
@@ -171,7 +172,7 @@ def test_disabled_box_fails_closed():
 
 def test_http_issue_then_verify(server):
     status, body, raw = _request(server, "POST", "/api/sandbox/claim",
-                                 {"tid": "T-0941", "who": "评委"})
+                                 {"tid": "DEMO-01", "who": "评委"})
     assert status == 201 and body["issued"] is True
     cid = body["payload"]["id"]
     assert str(ROOT) not in raw and SECRET not in raw and "Errno" not in raw
@@ -197,7 +198,7 @@ def test_http_bad_inputs(server):
 def test_http_disabled_is_503():
     srv, thread = _make_server(api.SandboxClaims(""))
     try:
-        status, body, _ = _request(srv, "POST", "/api/sandbox/claim", {"tid": "T-0941"})
+        status, body, _ = _request(srv, "POST", "/api/sandbox/claim", {"tid": "DEMO-01"})
         assert status == 503 and body["error"] == "sandbox_off"
         status2, body2, _ = _request(srv, "GET", "/api/sandbox/claim/try-deadbeef")
         assert status2 == 503 and body2["error"] == "sandbox_off"
@@ -208,9 +209,43 @@ def test_http_disabled_is_503():
 def test_http_rate_limited():
     srv, thread = _make_server(api.SandboxClaims(SECRET, rate_limit=2))
     try:
-        assert _request(srv, "POST", "/api/sandbox/claim", {"tid": "T-0941"})[0] == 201
-        assert _request(srv, "POST", "/api/sandbox/claim", {"tid": "T-0941"})[0] == 201
-        status, body, _ = _request(srv, "POST", "/api/sandbox/claim", {"tid": "T-0941"})
+        assert _request(srv, "POST", "/api/sandbox/claim", {"tid": "DEMO-01"})[0] == 201
+        assert _request(srv, "POST", "/api/sandbox/claim", {"tid": "DEMO-01"})[0] == 201
+        status, body, _ = _request(srv, "POST", "/api/sandbox/claim", {"tid": "DEMO-01"})
         assert status == 429 and body["error"] == "rate_limited"
     finally:
         _stop(srv, thread)
+
+
+# ---------------- T-1372：演示专用号段 DEMO-01..03，旧真实卡号被拒 ----------------
+
+
+def test_demo_ids_are_dedicated_demo_range():
+    assert sorted(api.SANDBOX_TASKS) == ["DEMO-01", "DEMO-02", "DEMO-03"]
+    assert all(not re.match(r"^T-\d{4}$", k) for k in api.SANDBOX_TASKS)
+    # 保留原来的三个 title 与 submit_shape
+    assert api.SANDBOX_TASKS["DEMO-01"]["title"] == "修复一个测试缺口"
+    assert api.SANDBOX_TASKS["DEMO-02"]["title"] == "补一份文档漂移"
+    assert api.SANDBOX_TASKS["DEMO-03"]["title"] == "给看板加一条空态提示"
+    assert "退出码 0" in api.SANDBOX_TASKS["DEMO-01"]["submit_shape"]
+
+
+def test_old_real_card_ids_are_rejected_as_bad_task():
+    box = api.SandboxClaims(SECRET)
+    for old in ("T-0941", "T-0942", "T-0943"):
+        code, data = box.issue(old, "x", ip="10.0.0.9", now=1_700_000_000)
+        assert code == 400 and data["error"] == "bad_task", old
+        assert "DEMO-01" in data["detail"] and "DEMO-03" in data["detail"]
+        assert "不对应真实卡" in data["detail"]
+    # 同一来源换个新号段照常可签（不是被限流误伤）
+    assert box.issue("DEMO-01", "x", ip="10.0.0.9", now=1_700_000_001)[0] == 201
+
+
+def test_http_old_real_card_id_is_400(server):
+    status, body, _ = _request(server, "POST", "/api/sandbox/claim", {"tid": "T-0941"})
+    assert status == 400 and body["error"] == "bad_task"
+    assert "DEMO-01" in body["detail"]
+    # 新号段照常可签
+    status2, body2, _ = _request(server, "POST", "/api/sandbox/claim",
+                                 {"tid": "DEMO-02", "who": "评委"})
+    assert status2 == 201 and body2["payload"]["tid"] == "DEMO-02"

@@ -128,10 +128,12 @@ SANDBOX_RATE_LIMIT = 60
 SANDBOX_RATE_WINDOW_S = 60.0
 SANDBOX_MAX_ITEMS = 5000
 SANDBOX_MIN_SECRET_LEN = 16
+# T-1372：演示专用号段 DEMO-01..03 —— 不对应真实卡。真实 T- 号段归协调仓，
+# 不占用、也不要去 /proof.html 按演示编号核对（T-1360 踩过：旧 T-0941 撞上真实卡）。
 SANDBOX_TASKS = {
-    "T-0941": {"title": "修复一个测试缺口", "submit_shape": "补 3 条反例用例，判据命令退出码 0"},
-    "T-0942": {"title": "补一份文档漂移", "submit_shape": "改一处口径 + 在索引里留一行变更说明"},
-    "T-0943": {"title": "给看板加一条空态提示", "submit_shape": "补一句「还没有数据，等第一次采集」并截图"},
+    "DEMO-01": {"title": "修复一个测试缺口", "submit_shape": "补 3 条反例用例，判据命令退出码 0"},
+    "DEMO-02": {"title": "补一份文档漂移", "submit_shape": "改一处口径 + 在索引里留一行变更说明"},
+    "DEMO-03": {"title": "给看板加一条空态提示", "submit_shape": "补一句「还没有数据，等第一次采集」并截图"},
 }
 _SANDBOX_ID_RE = re.compile(r"^try-[0-9a-f]{8,32}$")
 _SANDBOX_WHO_DROP_RE = re.compile(r"[^\w\u4e00-\u9fff .\-·]", re.UNICODE)
@@ -229,7 +231,7 @@ class SandboxClaims:
         task = SANDBOX_TASKS.get(tid)
         if task is None:
             return 400, {"error": "bad_task", "code": 400,
-                         "detail": "tid 只接受预置示例任务：" + " / ".join(sorted(SANDBOX_TASKS))}
+                         "detail": "tid 只接受预置演示编号（不对应真实卡）：" + " / ".join(sorted(SANDBOX_TASKS))}
         now = self._now(now)
         if not self._rate_ok(ip, now):
             return 429, {"error": "rate_limited", "code": 429,

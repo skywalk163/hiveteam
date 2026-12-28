@@ -31,10 +31,14 @@ def check_try(text: str) -> list[str]:
     if "不会真的派活" not in text:
         issues.append("缺「不会真的派活」的边界说明")
 
-    # 2) 三张预置卡（页面用 JS 渲染，判据看数据源里的三个卡号 + 渲染模板）
-    tids = re.findall(r'tid:\s*"(T-\d{4})"', text)
+    # 2) 三张预置卡（页面用 JS 渲染，判据看数据源里的三个演示编号 + 渲染模板）
+    tids = re.findall(r'tid:\s*"(DEMO-\d{2})"', text)
     if len(tids) != 3 or len(set(tids)) != 3:
-        issues.append(f"预置任务卡不是 3 张（找到 {len(set(tids))} 个不同卡号）")
+        issues.append(f"预置任务演示编号不是 3 个（找到 {len(set(tids))} 个不同编号）")
+    if re.search(r"T-\d{4}", text):
+        issues.append("页面出现真实卡号格式 T-xxxx（演示编号不得占用真实卡号）")
+    if "演示编号" not in text or "不对应真实卡" not in text:
+        issues.append("缺「演示编号，不对应真实卡」的诚实标注")
     if "data-pick=" not in text:
         issues.append("任务卡没有接活按钮")
 
@@ -115,8 +119,12 @@ def test_page_is_self_contained(try_text):
 
 
 def test_three_cards_are_distinct_real_shapes(try_text):
-    tids = re.findall(r'tid:\s*"(T-\d{4})"', try_text)
+    tids = re.findall(r'tid:\s*"(DEMO-\d{2})"', try_text)
     assert len(tids) == 3 and len(set(tids)) == 3
+    assert set(tids) == {"DEMO-01", "DEMO-02", "DEMO-03"}
+    # T-1372：预置演示编号不再占用真实卡号格式，且有诚实标注
+    assert not re.search(r"T-\d{4}", try_text)
+    assert "演示编号" in try_text and "不对应真实卡" in try_text
 
 
 def test_disclaimer_comes_before_the_action(try_text):
@@ -157,9 +165,21 @@ def test_external_cdn_is_red(try_text):
 
 
 def test_dropping_one_card_is_red(try_text):
-    broken = try_text.replace('tid: "T-0943"', 'tid: "T-0941"')
+    broken = try_text.replace('tid: "DEMO-03"', 'tid: "DEMO-01"')
     issues = check_try(broken)
-    assert any("3 张" in i for i in issues)
+    assert any("3 个" in i or "编号" in i for i in issues)
+
+
+def test_real_card_id_in_sandbox_is_red(try_text):
+    """T-1372 反例：把演示编号改回真实卡号格式 T-0941 → 判据必须变红。"""
+    broken = try_text.replace('tid: "DEMO-01"', 'tid: "T-0941"')
+    issues = check_try(broken)
+    assert any("真实卡号" in i for i in issues), issues
+
+
+def test_missing_demo_id_honesty_note_is_red(try_text):
+    issues = check_try(try_text.replace("演示编号", "编号").replace("不对应真实卡", "示例"))
+    assert any("演示编号" in i or "不对应真实卡" in i for i in issues), issues
 
 
 # ---------------- T-0921：服务端签发 + 离线降级 ----------------
