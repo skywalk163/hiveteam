@@ -113,6 +113,7 @@
 
   <div class="row">
     <button type="button" class="primary" id="exportPng">导出 PNG（1080×1440）</button>
+    <button type="button" id="exportJson" disabled>导出结构化数据（JSON）</button>
     <button type="button" id="reload">重新取数</button>
     <button type="button" id="share">分享这张卡</button>
     <a class="btn" id="toBoard" href="/dashboard#leaderboard">看榜单 ↗</a>
@@ -123,6 +124,11 @@
   </p>
   <p class="hint">
     导出不依赖任何外部库：把同一套版式按 1080×1440 画在 canvas 上再下载，所以离线也能用。
+  </p>
+  <p class="hint" id="jsonHint">
+    「导出结构化数据（JSON）」与 PNG / DOM 共用同一个 <code>stats</code> 对象与 <code>meta</code> 字段，按
+    <code>hiveteam.report-export/v1</code>（<code>contracts/report-export.schema.json</code>）下载
+    <code>hiveteam-report-YYYYMMDD.json</code>；取不到数据（<code>stats</code> 为空）时按钮禁用、<b>无数据不导出</b>，绝不写 0 冒充。
   </p>
 </div>
 
@@ -161,6 +167,8 @@
   }
 
   function setNumbers(s){
+    var jb = $("exportJson");
+    if (jb) jb.disabled = !s;
     $("nDone").textContent = s ? String(s.done) : "--";
     $("nToday").textContent = s ? String(s.today) : "--";
     $("nTotal").textContent = s ? String(s.total) : "--";
@@ -184,9 +192,117 @@
     }
   }
 
+  // 一句人话：DOM、PNG 与 JSON（display.sentence）共用同一句，口径不分叉。
+  function sentenceOf(s){
+    if (!s) return "数据还没取到，这一句先空着——不拿假数字顶。";
+    return "其中 " + s.today + " 件是今天收的；剩下 " + pendingOf(s) + " 件未完成" + tailOf(s) + "，卡号都在看板上，点开就能验。";
+  }
+
+  // ---------- 结构化数据导出（hiveteam.report-export/v1） ----------
+  // 全部字段来自同一个 stats 对象与 meta；stats 为空（取数失败）时不导出、不写 0 冒充。
+  function numOrNull(v){
+    return (typeof v === "number" && isFinite(v)) ? v : null;
+  }
+  function intOrNull(v){
+    var n = numOrNull(v);
+    return (n !== null && Math.floor(n) === n) ? n : null;
+  }
+  function savedTimeExport(s){
+    var raw = (s && s.saved_time_raw && typeof s.saved_time_raw === "object") ? s.saved_time_raw : null;
+    if (!raw) {
+      return {
+        available: false,
+        saved_minutes_total: null, saved_hours_total: null,
+        cards_with_estimate: null, cards_done: null, coverage: null,
+        basis: null, note: null,
+        empty_reason: "接口未提供 saved_time：无数据、不编数（不写 0 冒充）"
+      };
+    }
+    return {
+      available: true,
+      saved_minutes_total: numOrNull(raw.saved_minutes_total),
+      saved_hours_total: numOrNull(raw.saved_hours_total),
+      cards_with_estimate: intOrNull(raw.cards_with_estimate),
+      cards_done: intOrNull(raw.cards_done),
+      coverage: numOrNull(raw.coverage),
+      basis: (typeof raw.basis === "string") ? raw.basis : null,
+      note: (typeof raw.note === "string") ? raw.note : null,
+      empty_reason: ""
+    };
+  }
+  function buildReportExport(s){
+    if (!s) return null;  // 无数据不导出
+    var meta = (s.meta && typeof s.meta === "object") ? s.meta : {};
+    return {
+      schema: "hiveteam.report-export/v1",
+      generated_at: new Date().toISOString(),
+      source: {
+        endpoint: "/api/summary",
+        fetched_at: s.fetched_at || "",
+        generated_at: (typeof s.generated_at === "string") ? s.generated_at : null,
+        data_generated_at: (typeof meta.data_generated_at === "string") ? meta.data_generated_at : null,
+        data_time_source: (typeof meta.data_time_source === "string" && meta.data_time_source) ? meta.data_time_source : "unknown",
+        stale: (typeof meta.stale === "boolean") ? meta.stale : null,
+        from_cache: (typeof meta.from_cache === "boolean") ? meta.from_cache : null,
+        data_level: (typeof meta.data_level === "string") ? meta.data_level : null,
+        age_s: numOrNull(meta.age_s),
+        data_age_s: numOrNull(meta.data_age_s)
+      },
+      counts: {
+        done: { value: s.done, source: "counts.done" },
+        today: { value: s.today, source: s.today_source || "today_done" },
+        total: { value: s.total, source: "counts.total" },
+        shelved: { value: s.shelved, source: "counts.shelved" },
+        blocked: { value: s.blocked, source: "counts.blocked" }
+      },
+      saved_time: savedTimeExport(s),
+      display: {
+        done: s.done, today: s.today, total: s.total,
+        pending: pendingOf(s), shelved: s.shelved, blocked: s.blocked,
+        snapshot_id: "snap-" + s.fetched_ms,
+        card_date: todayStr(),
+        sentence: sentenceOf(s)
+      }
+    };
+  }
+  function downloadText(filename, text, mime){
+    var blob = new Blob([text], { type: mime || "application/json" });
+    if (window.navigator && window.navigator.msSaveBlob) {
+      window.navigator.msSaveBlob(blob, filename);
+      return;
+    }
+    var url = (window.URL || window.webkitURL).createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function(){ (window.URL || window.webkitURL).revokeObjectURL(url); }, 0);
+  }
+  function exportReportJson(){
+    if (!stats) {
+      warn("无数据不导出：/api/summary 还没取到数据，不写 0 冒充；等取数成功再导。");
+      return;
+    }
+    var payload = buildReportExport(stats);
+    if (!payload) { warn("无数据不导出：stats 为空。"); return; }
+    var name = "hiveteam-report-" + todayStr().replace(/-/g, "") + ".json";
+    try {
+      downloadText(name, JSON.stringify(payload, null, 2) + "\n", "application/json");
+      var btn = $("exportJson");
+      var back = "导出结构化数据（JSON）";
+      btn.textContent = "已导出 " + name;
+      setTimeout(function(){ btn.textContent = back; }, 2400);
+    } catch (e) {
+      warn("导出 JSON 失败：" + (e && e.message ? e.message : "浏览器拒绝导出") + "。");
+    }
+  }
+
   function load(){
     warn("");
     var started = Date.now();
+    var fetchedAtIso = new Date().toISOString();
     fetch("/api/summary", { cache: "no-store", headers: { "Accept": "application/json" } })
       .then(function(res){
         if (!res.ok) throw new Error("HTTP " + res.status);
@@ -198,18 +314,25 @@
           throw new Error("counts 不完整");
         }
         var today = 0;
-        if (Array.isArray(data.today_done)) today = data.today_done.length;
-        else if (data.today_done != null && !isNaN(Number(data.today_done)) && data.today_done !== "") today = Number(data.today_done);
-        else if (data.today && typeof data.today === "object" && typeof data.today.done === "number") today = data.today.done;
-        else if (typeof data.today === "number") today = data.today;
+        var todaySource = "today_done";
+        if (Array.isArray(data.today_done)) { today = data.today_done.length; todaySource = "today_done.length"; }
+        else if (data.today_done != null && !isNaN(Number(data.today_done)) && data.today_done !== "") { today = Number(data.today_done); todaySource = "today_done"; }
+        else if (data.today && typeof data.today === "object" && typeof data.today.done === "number") { today = data.today.done; todaySource = "today.done"; }
+        else if (typeof data.today === "number") { today = data.today; todaySource = "today"; }
         var saved = data.saved_time || {};
+        var savedRaw = (data.saved_time && typeof data.saved_time === "object") ? data.saved_time : null;
         stats = {
           done: c.done, total: c.total, today: today,
+          today_source: todaySource,
           shelved: Number(c.shelved || 0), blocked: Number(c.blocked || 0),
           saved_minutes_total: Number(saved.saved_minutes_total || 0),
           cards_with_estimate: Number(saved.cards_with_estimate || 0),
           cards_done: Number(saved.cards_done != null ? saved.cards_done : c.done),
-          fetched_ms: Date.now() - started
+          fetched_ms: Date.now() - started,
+          fetched_at: fetchedAtIso,
+          generated_at: (typeof data.generated_at === "string") ? data.generated_at : null,
+          meta: (data.meta && typeof data.meta === "object") ? data.meta : null,
+          saved_time_raw: savedRaw
         };
         setNumbers(stats);
         if (data.source && data.source !== "hive-status") {
@@ -312,9 +435,7 @@
     // 一句人话
     ctx.fillStyle = "#d9e7f7";
     ctx.font = "30px " + font;
-    var sen = s
-      ? ("其中 " + s.today + " 件是今天收的；剩下 " + pendingOf(s) + " 件未完成" + tailOf(s) + "，卡号都在看板上，点开就能验。")
-      : "数据没取到就不写数：这张卡只显示「--」，等接口恢复再导一次。";
+    var sen = s ? sentenceOf(s) : "数据没取到就不写数：这张卡只显示「--」，等接口恢复再导一次。";
     wrap(ctx, sen, P, boxY + boxH + 64, W - P * 2, 46);
 
     // ---------- 宣传块：转发出去得有个「为什么看这个」 ----------
@@ -405,6 +526,7 @@
   function boot(){
     setNumbers(null);
     $("exportPng").addEventListener("click", exportPng);
+    $("exportJson").addEventListener("click", exportReportJson);
     $("reload").addEventListener("click", load);
     $("share").addEventListener("click", function(){ doShare($("share")); });
     load();

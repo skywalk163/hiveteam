@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hiveteam.local/contracts/report-export.schema.json",
+  "title": "hiveteam report card structured export v1",
+  "description": "战报卡（web/report.html）的结构化数据导出：同一份 /api/summary counts + meta + saved_time，带来源与数据时刻；取不到数据时拒绝导出，不写 0 冒充。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "generated_at", "source", "counts", "saved_time", "display"],
+  "properties": {
+    "schema": { "const": "hiveteam.report-export/v1" },
+    "generated_at": { "$ref": "#/$defs/iso_time" },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "endpoint",
+        "fetched_at",
+        "generated_at",
+        "data_generated_at",
+        "data_time_source",
+        "stale",
+        "from_cache",
+        "data_level",
+        "age_s",
+        "data_age_s"
+      ],
+      "properties": {
+        "endpoint": { "const": "/api/summary" },
+        "fetched_at": { "$ref": "#/$defs/iso_time" },
+        "generated_at": { "type": ["string", "null"], "maxLength": 64 },
+        "data_generated_at": { "type": ["string", "null"], "maxLength": 64 },
+        "data_time_source": { "type": "string", "maxLength": 64 },
+        "stale": { "type": ["boolean", "null"] },
+        "from_cache": { "type": ["boolean", "null"] },
+        "data_level": { "type": ["string", "null"], "maxLength": 32 },
+        "age_s": { "type": ["number", "null"] },
+        "data_age_s": { "type": ["number", "null"] }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "description": "逐项注明来源字段、不加工：value 是接口原值（页面与 PNG 用的同一个 stats 值），source 是 /api/summary 的字段路径。",
+      "additionalProperties": { "$ref": "#/$defs/count_item" },
+      "required": ["done", "today", "total", "shelved", "blocked"],
+      "properties": {
+        "done": { "$ref": "#/$defs/count_item" },
+        "today": { "$ref": "#/$defs/count_item" },
+        "total": { "$ref": "#/$defs/count_item" },
+        "shelved": { "$ref": "#/$defs/count_item" },
+        "blocked": { "$ref": "#/$defs/count_item" }
+      }
+    },
+    "saved_time": {
+      "type": "object",
+      "description": "接口提供 saved_time 则原样带出（含 coverage/basis/note）；未提供则 available=false、数值字段为 null、empty_reason 写明空态口径，不编数、不写 0 冒充。",
+      "additionalProperties": false,
+      "required": [
+        "available",
+        "saved_minutes_total",
+        "saved_hours_total",
+        "cards_with_estimate",
+        "cards_done",
+        "coverage",
+        "basis",
+        "note",
+        "empty_reason"
+      ],
+      "properties": {
+        "available": { "type": "boolean" },
+        "saved_minutes_total": { "type": ["number", "null"] },
+        "saved_hours_total": { "type": ["number", "null"] },
+        "cards_with_estimate": { "type": ["integer", "null"] },
+        "cards_done": { "type": ["integer", "null"] },
+        "coverage": { "type": ["number", "null"] },
+        "basis": { "type": ["string", "null"] },
+        "note": { "type": ["string", "null"] },
+        "empty_reason": { "type": "string", "maxLength": 300 }
+      }
+    },
+    "display": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "页面 DOM / PNG 上实际展示的值（与 OCR/截图口径一致，全部来自同一个 stats 对象）。",
+      "required": ["done", "today", "total", "pending", "shelved", "blocked",
+                   "snapshot_id", "card_date", "sentence"],
+      "properties": {
+        "done": { "type": "number" },
+        "today": { "type": "number" },
+        "total": { "type": "number" },
+        "pending": { "type": "number", "minimum": 0 },
+        "shelved": { "type": "number" },
+        "blocked": { "type": "number" },
+        "snapshot_id": { "type": "string", "pattern": "^snap-[0-9]+$" },
+        "card_date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "sentence": { "type": "string", "maxLength": 300 }
+      }
+    }
+  },
+  "$defs": {
+    "iso_time": { "type": "string", "minLength": 10, "maxLength": 64 },
+    "count_item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "source"],
+      "properties": {
+        "value": { "type": "number" },
+        "source": { "type": "string", "minLength": 1, "maxLength": 64 }
+      }
+    }
+  }
+}
