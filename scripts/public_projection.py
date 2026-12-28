@@ -40,6 +40,22 @@ PUBLIC_CARD_FIELDS = (
     "est_hours",
     "reward_rep",
     "complexity",
+    # FDE 业务视图 / Discovery 徽章所需（T-1380）：只透出看板与业务视图要用的
+    # 4 个字段。自由文本（business_outcome / demo_ref / blocked_reason）在
+    # project_card 里先过 sanitize_text()，避免一条内网路径把整卡打成
+    # projection_skipped；discovery_status 是固定枚举。
+    "discovery_status",
+    "business_outcome",
+    "demo_ref",
+    "blocked_reason",
+)
+
+# FDE 字段：有值才出现在投影里（老卡/未声明 FDE 的卡一个键都不加）
+FDE_PUBLIC_FIELDS = (
+    "discovery_status",
+    "business_outcome",
+    "demo_ref",
+    "blocked_reason",
 )
 
 # 单卡详情额外字段（顺序即前端可读顺序）
@@ -212,6 +228,17 @@ def project_card(card: dict, *, detail: bool = False, mask=None) -> dict:
             ref = str(card.get("task_ref") or "").strip()
             if ref:
                 out["task_ref"] = ref
+            continue
+        if field in FDE_PUBLIC_FIELDS:
+            raw = card.get(field)
+            if raw is None:
+                continue
+            if field == "discovery_status":
+                value = str(raw).strip()
+            else:
+                value = sanitize_text(raw).strip()
+            if value:
+                out[field] = value
             continue
         if field in card and card[field] is not None:
             out[field] = card[field]

@@ -1470,13 +1470,15 @@ def aggregate(cards, *, generated_at=None, data_generated_at=None,
         row = series.get(name)
         if row is None:
             row = series[name] = {"name": name, "total": 0, "done": 0, "running": 0,
-                                  "states": {}}
+                                  "blocked": 0, "states": {}}
         row["total"] += 1
         row["states"][state] = row["states"].get(state, 0) + 1
         if state == "done":
             row["done"] += 1
         elif state in ("assigned", "running"):
             row["running"] += 1
+        if str(card.get("blocked_reason") or "").strip() or state == "blocked":
+            row["blocked"] += 1
     for row in series.values():
         total = row["total"] or 1
         row["percent"] = int(round(row["done"] * 100.0 / total))
@@ -2641,6 +2643,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             for key in ("difficulty", "domain", "est_hours", "reward_rep"):
                 if key in market:
                     entry[key] = market[key]
+            # T-1380：FDE 字段有值才写（老卡不新增键）
+            for key in ("discovery_status", "business_outcome", "demo_ref", "blocked_reason"):
+                if card.get(key):
+                    entry[key] = card[key]
             ready.append(entry)
         ready.sort(key=lambda t: t["id"])
         total = len(ready)
