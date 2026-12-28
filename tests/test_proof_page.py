@@ -9,7 +9,11 @@
 
 from __future__ import annotations
 
+import importlib.util
+import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -188,3 +192,219 @@ def test_timeline_scope_helper_keeps_provided_values():
     partial = api.card_timeline_scope({"claim_agent": "agent-abc"})
     assert partial["claimed"] == "agent_without_time"
     assert partial["created"] == "not_in_snapshot"
+
+
+# ---------------- T-1367：独立可读 + 证据包 JSON 下载 ----------------
+
+
+def _script_of(text: str) -> str:
+    m = re.search(r"<script>(.*?)</script>", text, re.S)
+    assert m, "页面里没有内联 <script>"
+    return m.group(1)
+
+
+def _js_function(script: str, name: str) -> str:
+    """按花括号配对截出一个 function 定义，供 node 单独跑（同 test_dashboard_html 的口径）。"""
+    m = re.search(r"function\s+" + re.escape(name) + r"\s*\([^)]*\)\s*\{", script)
+    assert m, f"页面脚本里找不到函数 {name}"
+    depth = 0
+    for idx in range(m.end() - 1, len(script)):
+        ch = script[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return script[m.start():idx + 1]
+    raise AssertionError(f"函数 {name} 的花括号不配对")
+
+
+def check_independent_read(text: str) -> list[str]:
+    """T-1367 判据：一张卡自解释 + 证据包下载 + 诚实边界，不引登录/外链。"""
+    issues: list[str] = []
+    low = text.lower()
+    for phrase in ("怎么读这一页", "谁领的", "交了什么", "判据怎么过", "缺段原因",
+                   "证明了", "没证明", "不证明链上事件与签名", "无签名事件", "不冒充链上可信"):
+        if phrase not in text:
+            issues.append(f"缺独立可读/诚实边界文案：{phrase}")
+    for kw in ("login", "signin", "authorization", "oauth", "localstorage", "cookie"):
+        if kw in low:
+            issues.append(f"页面出现登录/凭据相关词：{kw}")
+    for kw in ("downloadBundle", "下载证据包", "hiveteam.evidence-bundle/v1",
+               "generated_at", "source", "timeline", "verify", "delivery", "hashes",
+               "snapshot_sha256", "bundle_sha256", "hiveteam.canonical-json/v1",
+               "Blob", "createObjectURL", ".download", "未计算", "仅快照哈希",
+               "WebCrypto", "hiveteam-evidence-"):
+        if kw not in text:
+            issues.append(f"缺证据包下载判据：{kw}")
+    if "timeline_scope" not in text:
+        issues.append("保留既有 timeline_scope 逻辑：timeline_scope 不见了")
+    for phrase in ("该卡无此段记录", "接口未给领取时刻", "公开快照未含创建时间", "公开快照未含认领段"):
+        if phrase not in text:
+            issues.append(f"既有缺段口径缺失：{phrase}")
+    if "<script src" in low:
+        issues.append("页面引了外部脚本")
+    if "http://" in low or "https://" in low:
+        issues.append("页面引用了外部地址")
+    return issues
+
+
+def test_proof_independent_read_and_bundle_clean(proof_text):
+    assert check_independent_read(proof_text) == []
+
+
+@pytest.mark.parametrize("phrase", [
+    "不证明链上事件与签名", "无签名事件", "不冒充链上可信", "怎么读这一页",
+    "谁领的", "缺段原因", "未计算", "hiveteam.evidence-bundle/v1",
+])
+def test_removing_honest_or_guided_claims_is_red(proof_text, phrase):
+    if phrase not in proof_text:
+        pytest.skip(f"页面出现该关键词的方式已变：{phrase}")
+    mutated = proof_text.replace(phrase, "已确认")
+    issues = check_independent_read(mutated)
+    assert issues, f"删掉 {phrase!r} 后判据没有变红"
+
+
+def test_removing_bundle_download_is_red(proof_text):
+    for kw in ("downloadBundle", "snapshot_sha256", "Blob", "createObjectURL", ".download"):
+        mutated = proof_text.replace(kw, "x")
+        assert check_independent_read(mutated), f"删掉 {kw!r} 判据没红"
+
+
+def test_login_dependency_is_red(proof_text):
+    mutated = proof_text.replace("</body>", '<script>fetch("/login")</script></body>')
+    issues = check_independent_read(mutated)
+    assert any("登录" in i for i in issues), issues
+
+
+def test_external_script_on_proof_is_red(proof_text):
+    mutated = proof_text.replace("</head>", '<script src="/vendor/x.js"></script></head>')
+    issues = check_independent_read(mutated)
+    assert any("外部脚本" in i for i in issues), issues
+
+
+def test_bundle_fields_align_with_contract(proof_text):
+    schema = json.loads((ROOT / "contracts" / "evidence-bundle.schema.json").read_text(encoding="utf-8"))
+    assert schema["properties"]["schema"]["const"] in proof_text
+    for field in schema["required"]:
+        assert field in proof_text, f"证据包组装缺顶层字段：{field}"
+    for field in schema["properties"]["source"]["required"]:
+        assert field in proof_text, f"source 缺字段：{field}"
+    for field in schema["properties"]["delivery"]["required"]:
+        assert field in proof_text, f"delivery 缺字段：{field}"
+    for field in schema["properties"]["hashes"]["required"]:
+        assert field in proof_text, f"hashes 缺字段：{field}"
+    assert schema["properties"]["hashes"]["properties"]["algorithm"]["const"] in proof_text
+    assert schema["properties"]["hashes"]["properties"]["canonicalization"]["const"] in proof_text
+    for step in ("created", "claimed", "submitted", "finished"):
+        assert f'"{step}"' in proof_text
+    # 与 docs/证据包-v1.md 的关系要在页面上可追溯（相对路径，不是外链）
+    assert "docs/证据包-v1.md" in proof_text
+    assert "contracts/evidence-bundle.schema.json" in proof_text
+
+
+def test_bundle_derivation_does_not_fabricate_missing(proof_text):
+    script = _script_of(proof_text)
+    tl = _js_function(script, "timelineData")
+    assert "timeline_scope" in tl
+    assert "该卡无此段记录" in tl and "接口未给领取时刻" in tl
+    assert "公开快照未含创建时间" in tl and "公开快照未含认领段" in tl
+    bb = _js_function(script, "buildBundle")
+    # card 原样用 raw；不往快照里补 created / claimed_at / timeline_scope
+    assert "card: raw" in bb
+    assert re.search(r"card\.(created|claimed_at|timeline_scope|finished_at)\s*=", bb) is None
+    # 无 WebCrypto 时 hash 如实留空（未计算），不填假哈希
+    assert 'snapshot_sha256: snapshotHash || ""' in bb
+    assert 'bundle_sha256: ""' in bb
+    assert re.search(r'[0-9a-f]{64}', bb) is None, "buildBundle 里不许硬编码 64 位假哈希"
+    # 不伪造签名事件
+    assert "events:" not in bb
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="本机没有 node，跳过 JS 语法检查")
+def test_proof_script_syntax_with_node(proof_text):
+    import tempfile
+    script = _script_of(proof_text)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "proof.js"
+        path.write_text(script, encoding="utf-8")
+        proc = subprocess.run(["node", "--check", str(path)],
+                              capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="本机没有 node，跳过 JS 行为检查")
+def test_bundle_built_in_browser_passes_python_verify(proof_text, tmp_path):
+    """浏览器内 buildBundle 组装的证据包，必须能通过 Python 离线校验器；缺段不补造，降级不填假哈希。"""
+    script = _script_of(proof_text)
+    fns = "\n".join(_js_function(script, n)
+                    for n in ("canonical", "verifyList", "normalizeVerify", "timelineData", "buildBundle"))
+    card = {
+        "id": "T-0942", "state": "done", "title": "浏览器组装测试卡",
+        "owner": "agent-abc123", "claim_agent": "agent-abc123", "result_agent": "agent-abc123",
+        "created": "2026-12-28T07:00:00+08:00", "updated_at": "2026-12-28T07:30:00+08:00",
+        "commit": "a" * 40, "result": "done", "result_summary": "摘要",
+        "finished_at": "2026-12-28T07:30:00+08:00",
+        "verify": [{"cmd": "python -m pytest -q tests/x.py", "code": 0}],
+        "timeline_scope": {"created": "included", "claimed": "agent_without_time",
+                           "source": "hive-status+result", "note": "不补零、不估时"},
+    }
+    minimal = {"id": "T-0001", "state": "ready"}
+    harness = (
+        'const crypto = require("crypto");\n'
+        'var location = {origin: "http://127.0.0.1:8080", host: "127.0.0.1:8080"};\n'
+        'function tidFromUrl(){ return "T-0942"; }\n'
+        'var sha = function(s){ return crypto.createHash("sha256").update(s, "utf8").digest("hex"); };\n'
+        + fns + "\n"
+        + "function make(card){\n"
+        + '  var h = sha(canonical(card));\n'
+        + '  var b = buildBundle(card, card, "2026-12-28T08:00:00+00:00", h);\n'
+        + '  b.hashes.bundle_sha256 = sha(canonical(b));\n'
+        + "  return b;\n"
+        + "}\n"
+        + "console.log(JSON.stringify({full: make(" + json.dumps(card, ensure_ascii=False)
+        + "), minimal: make(" + json.dumps(minimal, ensure_ascii=False)
+        + '), degraded: buildBundle(' + json.dumps(card, ensure_ascii=False)
+        + ', ' + json.dumps(card, ensure_ascii=False) + ', "2026-12-28T08:00:00+00:00", null)}));\n'
+    )
+    p = tmp_path / "proof_bundle_harness.js"
+    p.write_text(harness, encoding="utf-8")
+    proc = subprocess.run(["node", str(p)], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    got = json.loads(proc.stdout)
+    full, minimal_b, degraded = got["full"], got["minimal"], got["degraded"]
+
+    spec = importlib.util.spec_from_file_location(
+        "evidence_bundle_for_proof", ROOT / "scripts" / "evidence_bundle.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # 正例：浏览器组装的证据包过 Python verify（exit 0）
+    res = mod.verify_bundle(full)
+    assert res["exit_code"] == 0, res
+    assert full["schema"] == "hiveteam.evidence-bundle/v1"
+    assert full["card"] == card  # 原样快照，不补不改
+    assert "events" not in full  # 无签名事件，不伪造
+    assert full["hashes"]["snapshot_sha256"] == mod.sha256_hex(mod.canonical_json(card))
+    assert full["hashes"]["bundle_sha256"] == mod.compute_bundle_hash(full)
+    assert full["source"]["endpoint"] == "/api/card/T-0942"
+    assert full["source"]["data_generated_at"] == card["updated_at"]
+    assert full["source"]["data_time_source"] == "api-card.updated_at"
+    assert [r["step"] for r in full["timeline"]] == ["created", "claimed", "submitted", "finished"]
+    assert full["timeline"][1]["note"] == "接口未给领取时刻"
+    assert full["delivery"]["commit"] == card["commit"]
+    assert full["delivery"]["verify"] == [{"cmd": "python -m pytest -q tests/x.py", "code": 0}]
+
+    # 缺段不补造：只有 id/state 的快照，四段全 missing、无 verify、交付空值如实保留
+    assert minimal_b["card"] == {"id": "T-0001", "state": "ready"}
+    assert all(r["missing"] for r in minimal_b["timeline"])
+    assert all("该卡无此段记录" in r["note"] for r in minimal_b["timeline"])
+    assert minimal_b["verify"] == []
+    assert minimal_b["delivery"]["commit"] == "" and minimal_b["delivery"]["result_summary"] == ""
+    assert mod.verify_bundle(minimal_b)["exit_code"] == 0
+
+    # WebCrypto 不可用：hashes 如实留空 → 不能冒充通过（verify 判契约不合法）
+    assert degraded["hashes"]["snapshot_sha256"] == ""
+    assert degraded["hashes"]["bundle_sha256"] == ""
+    assert mod.verify_bundle(degraded)["exit_code"] == 3

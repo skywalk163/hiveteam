@@ -63,6 +63,7 @@
   button:hover{border-color:#31547a;background:#16283f}
   .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:10px}
   .hint{color:var(--dim);font-size:13px;margin-top:8px}
+  ul.plain{margin:0;padding-left:18px;display:grid;gap:6px;font-size:14px}
   .empty{border:1px dashed #2a4160;border-radius:var(--radius);padding:20px;background:#0c1727}
   footer.fixed{
     position:fixed;left:0;right:0;bottom:0;background:#08111f;border-top:1px solid var(--line);
@@ -103,6 +104,22 @@
       <p class="hint" id="scopeNote">本页只读 /api/card/&lt;tid&gt; 的公开快照（状态 + 结果记录）。创建（created）与认领（claimed）属于历史事件：快照没给就写「该卡无此段记录」，不补零、不估时、不拿验收开始时间冒充认领时间；快照给了就按原值显示。</p>
     </section>
 
+    <section class="panel" id="howtoPanel">
+      <h2>怎么读这一页</h2>
+      <p class="hint">不依赖看板上下文、不用解释：只看本页取到的同源公开快照，按「谁领的 → 交了什么 → 判据怎么过 → 缺段原因」读。</p>
+      <dl class="kv">
+        <dt>谁领的</dt><dd id="readWho"></dd>
+        <dt>交了什么</dt><dd id="readWhat"></dd>
+        <dt>判据怎么过</dt><dd id="readChecks"></dd>
+        <dt>缺段原因</dt><dd id="readMissing"></dd>
+      </dl>
+      <h2 style="margin:14px 0 8px">这张卡证明了什么、没证明什么</h2>
+      <ul class="plain">
+        <li id="provenNote"><b>证明了</b>：本页取到的公开快照与哈希一致（本次快照没被改），且快照里记录的经手人、交付摘要、判据与退出码按原样展示——查得到的才写，缺段的写缺段，不补零、不估时。</li>
+        <li id="notProvenNote"><b>没证明</b>：哈希只证明本次快照未被改，不证明链上事件与签名，也不证明卡面自述本身为真。本页不验证链上签名；下载的证据包不含签名事件（无签名事件），不冒充链上可信。</li>
+      </ul>
+    </section>
+
     <section class="panel">
       <h2>时间线</h2>
       <ol class="timeline" id="timeline"></ol>
@@ -133,6 +150,16 @@
       </div>
       <p class="hint" id="hashNote"></p>
       <p class="hint">规范口径：对象键名升序、数组保序、去掉缩进与多余空白，按 UTF-8 取字节。<b>它只证明这次取到的 JSON 没被改</b>，不证明链上事件本身。</p>
+    </section>
+
+    <section class="panel" id="bundlePanel">
+      <h2>证据包（可带走、可离线复核）</h2>
+      <p class="hint">「下载证据包 JSON」在浏览器内按 <b>hiveteam.evidence-bundle/v1</b> 结构组装并下载，字段对齐 contracts/evidence-bundle.schema.json：schema / generated_at / source / card / timeline / verify / delivery / hashes（口径见 docs/证据包-v1.md）。文件名含卡号；导出的是同一份公开快照，缺段原样保留、不补造。</p>
+      <div class="row">
+        <button type="button" id="downloadBundle">下载证据包 JSON</button>
+        <span class="hint" id="bundleHint"></span>
+      </div>
+      <p class="hint" id="bundleNote">hashes 用与上方相同的规范化口径（hiveteam.canonical-json/v1：对象键名升序、数组保序、无多余空白、UTF-8）计算 snapshot_sha256 与 bundle_sha256（把 bundle_sha256 置空串后对整包取 SHA-256）。当前上下文没有 WebCrypto 时 hashes 如实留空并标「未计算」，绝不填假哈希。包内不含 events 字段：仅快照哈希，无签名事件，不冒充链上可信；本页不做跨实例导入。</p>
     </section>
   </main>
 </div>
@@ -233,6 +260,146 @@
     return [];
   }
 
+  function normalizeVerify(c){
+    return verifyList(c).map(function(it){
+      if (typeof it === "string") return { cmd: it, code: null };
+      var code = (it && it.code != null && !isNaN(Number(it.code))) ? Number(it.code) : null;
+      return { cmd: (it && it.cmd != null) ? String(it.cmd) : "", code: code };
+    });
+  }
+
+  // 与 Python 版 scripts/evidence_bundle.py 的 derive_timeline 同口径：
+  // 四段固定 created / claimed / submitted / finished；缺段如实 missing，不补造时间/人物。
+  function timelineData(c){
+    var rows = [];
+    var scope = (c.timeline_scope && typeof c.timeline_scope === "object") ? c.timeline_scope : {};
+    var created = c.created ? String(c.created).trim() : "";
+    if (created) {
+      rows.push({ step: "created", at: created, actor: "", missing: false, note: "" });
+    } else {
+      var note = "该卡无此段记录";
+      if (scope.created === "not_in_snapshot") note += "（公开快照未含创建时间）";
+      rows.push({ step: "created", at: "", actor: "", missing: true, note: note });
+    }
+    var agent = c.claim_agent ? String(c.claim_agent).trim() : "";
+    var claimedAt = c.claimed_at ? String(c.claimed_at).trim() : "";
+    if (!agent) {
+      var cn = "该卡无此段记录";
+      if (scope.claimed === "not_in_snapshot") cn += "（公开快照未含认领段）";
+      rows.push({ step: "claimed", at: "", actor: "", missing: true, note: cn });
+    } else if (claimedAt) {
+      rows.push({ step: "claimed", at: claimedAt, actor: agent, missing: false, note: "" });
+    } else {
+      rows.push({ step: "claimed", at: "", actor: agent, missing: false, note: "接口未给领取时刻" });
+    }
+    var commit = c.commit ? String(c.commit).trim() : "";
+    var hasSubmit = !!(c.result || c.result_summary || commit);
+    if (hasSubmit) {
+      rows.push({ step: "submitted", at: "", actor: c.result_agent ? String(c.result_agent) : "",
+                  missing: false, note: commit ? ("commit " + commit) : "有结果记录（无 commit）" });
+    } else {
+      rows.push({ step: "submitted", at: "", actor: "", missing: true, note: "该卡无此段记录" });
+    }
+    var finished = c.finished_at ? String(c.finished_at).trim() : "";
+    rows.push({ step: "finished", at: finished,
+                actor: (finished && c.result_agent) ? String(c.result_agent) : "",
+                missing: !finished, note: finished ? "" : "该卡无此段记录" });
+    return rows;
+  }
+
+  // 浏览器内组装 hiveteam.evidence-bundle/v1（字段与 contracts/evidence-bundle.schema.json 对齐）。
+  // card 用 /api/card/<tid> 的原始公开快照（不补造 created/claimed/timeline_scope）；不含 events。
+  function buildBundle(c, raw, fetchedAt, snapshotHash){
+    var vlist = normalizeVerify(c);
+    var origin = (location && location.origin && location.origin !== "null") ? String(location.origin) : "";
+    var host = (location && location.host) ? String(location.host) : "";
+    var cardId = (c && c.id) ? c.id : tidFromUrl();
+    return {
+      schema: "hiveteam.evidence-bundle/v1",
+      generated_at: new Date().toISOString(),
+      source: {
+        instance: host,
+        base_url: origin,
+        endpoint: "/api/card/" + encodeURIComponent(cardId || ""),
+        fetched_at: fetchedAt || "",
+        data_generated_at: (c && c.updated_at) ? String(c.updated_at) : null,
+        data_time_source: (c && c.updated_at) ? "api-card.updated_at" : "unknown"
+      },
+      card: raw,
+      timeline: timelineData(c),
+      verify: vlist,
+      delivery: {
+        state: c && c.state ? String(c.state) : "",
+        result: c && c.result ? String(c.result) : "",
+        result_summary: c && c.result_summary ? String(c.result_summary) : "",
+        commit: c && c.commit ? String(c.commit) : "",
+        verify: vlist,
+        finished_at: c && c.finished_at ? String(c.finished_at) : ""
+      },
+      hashes: {
+        algorithm: "sha256",
+        canonicalization: "hiveteam.canonical-json/v1",
+        snapshot_sha256: snapshotHash || "",
+        bundle_sha256: ""
+      }
+    };
+  }
+
+  function downloadJson(filename, text){
+    var blob = new Blob([text], { type: "application/json" });
+    if (window.navigator && window.navigator.msSaveBlob) {
+      window.navigator.msSaveBlob(blob, filename);
+      return;
+    }
+    var url = (window.URL || window.webkitURL).createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function(){
+      document.body.removeChild(a);
+      (window.URL || window.webkitURL).revokeObjectURL(url);
+    }, 0);
+  }
+
+  // 独立可读：用非技术话术说明谁领的 / 交了什么 / 判据怎么过 / 缺段原因。
+  function renderReadable(c){
+    var agent = c.claim_agent ? String(c.claim_agent) : "";
+    if (agent) {
+      $("readWho").textContent = "公开快照记录：由 " + agent + " 领取" +
+        (c.claimed_at ? ("，领取时刻 " + c.claimed_at + "。") : "（接口未给领取时刻）。");
+    } else {
+      $("readWho").textContent = "公开快照没有认领记录（该卡无此段记录）。";
+    }
+    var commit = c.commit ? String(c.commit) : "";
+    var hasSubmit = !!(c.result || c.result_summary || commit);
+    if (hasSubmit) {
+      $("readWhat").textContent = "有结果记录" +
+        (commit ? ("，commit " + commit.slice(0, 12)) : "（无 commit）") +
+        (c.result ? ("，结果状态 " + c.result) : "") +
+        (c.result_summary ? "；交付摘要见下方「交付摘要」。" : "。");
+    } else {
+      $("readWhat").textContent = "公开快照没有交付记录（该卡无此段记录）。";
+    }
+    var list = verifyList(c);
+    var okCount = 0;
+    list.forEach(function(it){
+      if (it && typeof it === "object" && it.code != null && Number(it.code) === 0) okCount += 1;
+    });
+    $("readChecks").textContent = list.length
+      ? ("共 " + list.length + " 条判据，其中 " + okCount + " 条 exit 0（逐条见下方「判据与退出码」）。")
+      : "接口返回里没有 verify 明细。";
+    var missing = [];
+    timelineData(c).forEach(function(row){
+      if (row.missing || row.note) missing.push(row.step + "：" + row.note);
+    });
+    $("readMissing").textContent = missing.length
+      ? missing.join("；") + "（不补零、不估时）"
+      : "四段（created / claimed / submitted / finished）都有记录，无缺段。";
+  }
+
   function renderChecks(c){
     var list = verifyList(c);
     var box = $("checks");
@@ -267,11 +434,32 @@
     $("repoLine").textContent = bits.join(" · ");
 
     renderTimeline(c);
+    renderReadable(c);
     $("summary").textContent = c.result_summary || "（该卡没有 result_summary）";
     renderChecks(c);
 
     $("fetchedAt").textContent = fetchedAt;
     var text = canonical(raw);
+    // 证据包：与页面同一个规范化口径；WebCrypto 不可用时 hashes 如实留空（未计算），绝不填假哈希。
+    var bundlePromise = sha256(text).then(function(h){
+      var bundle = buildBundle(c, raw, fetchedAt, h);
+      if (!h) return bundle;
+      return sha256(canonical(bundle)).then(function(bh){
+        if (bh) bundle.hashes.bundle_sha256 = bh;
+        return bundle;
+      });
+    });
+    $("downloadBundle").onclick = function(){
+      bundlePromise.then(function(bundle){
+        var cardId = (c && c.id) ? c.id : tidFromUrl();
+        var fname = "hiveteam-evidence-" + cardId + ".json";
+        downloadJson(fname, JSON.stringify(bundle, null, 2) + "\n");
+        var hashed = !!(bundle.hashes.snapshot_sha256 && bundle.hashes.bundle_sha256);
+        $("bundleHint").textContent = hashed
+          ? ("已下载 " + fname + "（hashes 已计算：snapshot_sha256 + bundle_sha256）")
+          : ("已下载 " + fname + "（当前上下文没有 WebCrypto，hashes 未计算，如实留空）");
+      });
+    };
     sha256(text).then(function(h){
       if (!h) {
         $("hashShort").textContent = "未计算";
