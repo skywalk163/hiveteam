@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import demo_agent_trial as dat  # noqa: E402
 
 DOC = ROOT / "docs" / "demo-agent-试用与转化.md"
+TRIAL_RECORD = ROOT / "docs" / "demo-agent-试用记录.md"
 AGENTS_HTML = ROOT / "web" / "agents.html"
 DEMO_README = ROOT / "examples" / "demo-agent" / "README.md"
 
@@ -332,6 +333,46 @@ def test_docs_cover_funnel_sources_credentials_invite_limits():
     ):
         assert token in text, f"试用与转化文档缺内容：{token}"
     # 文档不得包含真实 token 字面量
+    assert TOKEN_RE.search(text) is None
+    # T-1350：口径文档链接试用记录，并如实标注当前 0 条 / 待执行
+    assert "docs/demo-agent-试用记录.md" in text
+    assert "真实外部试用记录 **0 条**" in text
+
+
+def test_trial_record_doc_honest_zero_and_blockers():
+    """T-1350：真实外部试用记录文档如实写 0 条、阻塞原因、summary 空输出与反馈结果。"""
+    assert TRIAL_RECORD.is_file(), "缺少 docs/demo-agent-试用记录.md"
+    text = _read(TRIAL_RECORD)
+    for token in (
+        "2026-12-28", "未招募到外部 agent", "保持待执行",
+        "真实外部试用记录 0 条", "记录总数：**0**",
+        "login", "list", "claim", "submit", "null",
+        "（暂无记录）", "（暂无失败记录）",
+        "/agents.html", "0 条", "阻塞原因",
+        "未发出", "没有真实", "没有任何试用记录落盘", "均不包含真实",
+        "docs/demo-agent-试用与转化.md", "scripts/demo_agent_trial.py",
+    ):
+        assert token in text, f"试用记录文档缺内容：{token}"
+    # 不得有真实 token / Bearer 凭据落盘
+    assert TOKEN_RE.search(text) is None
+    assert BEARER_LEAK_RE.search(text) is None
+    # 不能把本机自测冒充外部记录：不得出现伪造的 record 写入结果行
+    assert "已记录：ts=" not in text
+    assert "total_records\": 1" not in text
+
+
+def test_agents_html_mentions_public_trial_record_zero_status():
+    html = _read(AGENTS_HTML)
+    assert "docs/demo-agent-试用记录.md" in html
+    assert "真实外部试用记录 <b>0</b> 条" in html
+    assert "尚未招募到外部 agent" in html
+    assert TOKEN_RE.search(html) is None
+
+
+def test_demo_readme_links_trial_record():
+    text = _read(DEMO_README)
+    assert "docs/demo-agent-试用记录.md" in text
+    assert "真实试用记录 0 条" in text
     assert TOKEN_RE.search(text) is None
 
 

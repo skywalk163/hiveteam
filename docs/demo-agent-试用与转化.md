@@ -2,6 +2,8 @@
 
 > 适用任务：T-1338 ｜ 工具：`scripts/demo_agent_trial.py`（纯标准库、离线可跑）
 > **当前状态：工具与口径已就绪；外部试测者的招募 / 真实试用待用户执行。仓库内不保存任何真实试用记录或试测者信息，只提供空白模板与录入/汇总工具。**
+>
+> **T-1350 执行记录（2026-12-28）**：未取得可联系的外部对象 / 邀请渠道，未向外部对象发出邀请，真实外部试用记录 **0 条**、`/agents.html` 外部转化反馈 **0 条**；不编造数据，保持待执行。真实现状、`summary` 原始输出与解除阻塞步骤见 `docs/demo-agent-试用记录.md`。
 
 ## 一、为什么需要这套口径
 
@@ -128,6 +130,8 @@ python scripts/demo_agent_trial.py template --out D:\tmp\feedback-template.md
 | `web/agents.html` | 最小补充「试用反馈 / 遇到问题怎么反馈」文字与 GitHub issue 链接（无脚本/无外部资源） |
 | `examples/demo-agent/README.md` | 增加试用记录命令与反馈入口 |
 | `tests/test_demo_agent_trial.py` | 离线回归：record/summary/template、漏斗计数、脱敏、失败码聚合、空数据 |
+| `docs/demo-agent-试用记录.md` | 真实外部试用记录与阻塞说明（T-1350）：当前 0 条、`summary` 原始输出、`/agents.html` 反馈收集结果与下一步 |
 
 > **招募/真实试用待用户执行**：本仓库只交付工具、口径与空白模板，不含任何真实外部试用记录；
-> 待用户发出邀请后按本流程采集、录入并由 `summary` 汇总。
+> 待用户发出邀请后按本流程采集、录入并由 `summary` 汇总。T-1350 已核对（2026-12-28）：
+> 尚无外部试用记录，保持待执行，详见 `docs/demo-agent-试用记录.md`。
