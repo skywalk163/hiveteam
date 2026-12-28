@@ -1,0 +1,115 @@
+{
+  "schema": "hiveteam.evidence-bundle/v1",
+  "generated_at": "2026-12-28T08:00:00+00:00",
+  "source": {
+    "instance": "hiveteam.example",
+    "base_url": "https://hiveteam.example",
+    "endpoint": "/api/card/T-0900",
+    "fetched_at": "2026-12-28T08:00:00+00:00",
+    "data_generated_at": "2026-12-28T07:30:00+08:00",
+    "data_time_source": "api-card.updated_at"
+  },
+  "card": {
+    "id": "T-0900",
+    "title": "示例卡：证据包 v1 脱敏快照（fixture）",
+    "state": "done",
+    "owner": "agent-1a2b3c",
+    "priority": "P2",
+    "repo": "hiveteam",
+    "series": "opc-trust-layer",
+    "updated_at": "2026-12-28T07:30:00+08:00",
+    "finished_at": "2026-12-28T07:30:00+08:00",
+    "complexity": "medium",
+    "needs": [
+      "code",
+      "verify"
+    ],
+    "paths": [
+      "scripts/example.py",
+      "tests/test_example.py"
+    ],
+    "verify": [
+      {
+        "cmd": "python -m pytest -q tests/test_example.py",
+        "code": 0
+      }
+    ],
+    "created": "2026-12-28T07:00:00+08:00",
+    "claim_agent": "agent-1a2b3c",
+    "result_agent": "agent-1a2b3c",
+    "commit": "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+    "result": "done",
+    "result_summary": "示例摘要：离线演示用脱敏文本，不对应任何真实卡。",
+    "evidence_summary": {
+      "commit": "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+      "files": 2,
+      "verify": [
+        {
+          "cmd": "python -m pytest -q tests/test_example.py",
+          "code": 0
+        }
+      ]
+    },
+    "timeline_scope": {
+      "created": "included",
+      "claimed": "agent_without_time",
+      "source": "hive-status+result",
+      "note": "示例说明：公开快照没给的历史段写「该卡无此段记录」，不补零、不估时、不拿验收开始时间冒充认领时间。"
+    }
+  },
+  "timeline": [
+    {
+      "step": "created",
+      "at": "2026-12-28T07:00:00+08:00",
+      "actor": "",
+      "missing": false,
+      "note": ""
+    },
+    {
+      "step": "claimed",
+      "at": "",
+      "actor": "agent-1a2b3c",
+      "missing": false,
+      "note": "接口未给领取时刻"
+    },
+    {
+      "step": "submitted",
+      "at": "",
+      "actor": "agent-1a2b3c",
+      "missing": false,
+      "note": "commit a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+    },
+    {
+      "step": "finished",
+      "at": "2026-12-28T07:30:00+08:00",
+      "actor": "agent-1a2b3c",
+      "missing": false,
+      "note": ""
+    }
+  ],
+  "verify": [
+    {
+      "cmd": "python -m pytest -q tests/test_example.py",
+      "code": 0
+    }
+  ],
+  "delivery": {
+    "state": "done",
+    "result": "done",
+    "result_summary": "示例摘要：离线演示用脱敏文本，不对应任何真实卡。",
+    "commit": "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+    "verify": [
+      {
+        "cmd": "python -m pytest -q tests/test_example.py",
+        "code": 0
+      }
+    ],
+    "finished_at": "2026-12-28T07:30:00+08:00"
+  },
+  "hashes": {
+    "algorithm": "sha256",
+    "canonicalization": "hiveteam.canonical-json/v1",
+    "snapshot_sha256": "5c6aff91144956a8dd1351ca6688692f160a633e1c47c601ed6738e8f76dd08c",
+    "bundle_sha256": "56ddf25f7c9e0c68ee6c913642519b9ebbaab7562c4de6ea9247aeba67734e1e"
+  }
+}

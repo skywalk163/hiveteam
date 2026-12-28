@@ -1,0 +1,154 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hiveteam.local/contracts/evidence-bundle.schema.json",
+  "title": "hiveteam evidence bundle v1",
+  "description": "面向外部消费的「一张卡证据包」：公开快照 + 派生时间线/判据/交付摘要 + 规范化哈希（可选签名事件）。纯 JSON，可离线复核；不含本地绝对路径、内部账号真名、token/密码/凭据。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "generated_at",
+    "source",
+    "card",
+    "timeline",
+    "verify",
+    "delivery",
+    "hashes"
+  ],
+  "properties": {
+    "schema": { "const": "hiveteam.evidence-bundle/v1" },
+    "generated_at": { "$ref": "#/$defs/iso_time" },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "instance",
+        "base_url",
+        "endpoint",
+        "fetched_at",
+        "data_generated_at",
+        "data_time_source"
+      ],
+      "properties": {
+        "instance": { "type": "string", "maxLength": 200 },
+        "base_url": { "type": "string", "maxLength": 500 },
+        "endpoint": { "type": "string", "maxLength": 200 },
+        "fetched_at": { "$ref": "#/$defs/iso_time" },
+        "data_generated_at": { "type": ["string", "null"], "maxLength": 64 },
+        "data_time_source": { "type": "string", "maxLength": 100 }
+      }
+    },
+    "card": {
+      "type": "object",
+      "description": "公开快照原样（/api/card/<tid> 的公开投影）：保留 timeline_scope；缺失的 created/claimed 保持缺省，不补造、不改写。",
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "state": { "type": "string" },
+        "timeline_scope": {
+          "type": "object",
+          "description": "接口随卡给出的数据边界（created/claimed 是否在快照里）；快照没有则保持缺省。",
+          "properties": {
+            "created": { "type": "string" },
+            "claimed": { "type": "string" },
+            "source": { "type": "string" },
+            "note": { "type": "string" }
+          }
+        }
+      }
+    },
+    "timeline": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "description": "按 created / claimed / submitted / finished 四段派生；缺段如实标 missing，不补时间、不估时。",
+      "items": { "$ref": "#/$defs/timeline_item" }
+    },
+    "verify": {
+      "type": "array",
+      "description": "判据命令与退出码（与卡片快照的 verify / evidence_summary.verify 同口径归一）；空值如实保留。",
+      "items": { "$ref": "#/$defs/verify_item" }
+    },
+    "delivery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "result", "result_summary", "commit", "verify", "finished_at"],
+      "properties": {
+        "state": { "type": "string" },
+        "result": { "type": "string" },
+        "result_summary": { "type": "string" },
+        "commit": { "type": "string" },
+        "verify": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/verify_item" }
+        },
+        "finished_at": { "type": "string" }
+      }
+    },
+    "hashes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["algorithm", "canonicalization", "snapshot_sha256", "bundle_sha256"],
+      "properties": {
+        "algorithm": { "const": "sha256" },
+        "canonicalization": { "const": "hiveteam.canonical-json/v1" },
+        "snapshot_sha256": {
+          "$ref": "#/$defs/sha256hex",
+          "description": "规范化 JSON（对象键升序、数组保序、无多余空白、UTF-8）后对 card 快照对象取 SHA-256，与验卡页口径一致。"
+        },
+        "bundle_sha256": {
+          "$ref": "#/$defs/sha256hex",
+          "description": "把本字段置为空串后，对整个证据包对象按同一规范化口径取 SHA-256。"
+        }
+      }
+    },
+    "events": {
+      "type": "array",
+      "description": "可选的 Nostr 签名事件（例如卡片生命周期 / 跨 OPC 协作事件）。没有时不得暗示链上可信。",
+      "items": { "$ref": "#/$defs/signed_event" }
+    }
+  },
+  "$defs": {
+    "hex64": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "sha256hex": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "iso_time": { "type": "string", "minLength": 10, "maxLength": 64 },
+    "verify_item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cmd", "code"],
+      "properties": {
+        "cmd": { "type": "string", "maxLength": 2000 },
+        "code": { "type": ["integer", "null"] }
+      }
+    },
+    "timeline_item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["step", "at", "actor", "missing", "note"],
+      "properties": {
+        "step": { "enum": ["created", "claimed", "submitted", "finished"] },
+        "at": { "type": "string", "maxLength": 64 },
+        "actor": { "type": "string", "maxLength": 100 },
+        "missing": { "type": "boolean" },
+        "note": { "type": "string", "maxLength": 200 }
+      }
+    },
+    "signed_event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "pubkey", "created_at", "kind", "tags", "content", "sig"],
+      "properties": {
+        "id": { "$ref": "#/$defs/hex64" },
+        "pubkey": { "$ref": "#/$defs/hex64" },
+        "created_at": { "type": "integer", "minimum": 1 },
+        "kind": { "type": "integer", "minimum": 0 },
+        "tags": {
+          "type": "array",
+          "items": { "type": "array", "items": { "type": "string" } }
+        },
+        "content": { "type": "string", "maxLength": 65536 },
+        "sig": { "type": "string", "pattern": "^[0-9a-f]{128}$" }
+      }
+    }
+  }
+}
