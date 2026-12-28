@@ -604,6 +604,38 @@
   .db-round{padding:8px}
   .db-claim{padding:6px 8px}
 }
+
+  /* T-1381：视图切换 + Discovery 小徽章 + 按组折叠视图 */
+  .view-switch{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+  .view-btn{
+    border:0;background:transparent;color:var(--muted);font:inherit;font-size:13px;
+    padding:8px 11px;cursor:pointer;
+  }
+  .view-btn[aria-pressed="true"]{background:rgba(24,80,104,.55);color:#d9f8ff;font-weight:650}
+  .disc-badge{
+    flex:none;font-size:10px;line-height:1.2;padding:2px 6px;border-radius:999px;
+    border:1px solid var(--line);color:var(--muted);white-space:nowrap;
+  }
+  .disc-badge[hidden]{display:none}
+  .disc-badge.signed{border-color:rgba(56,225,255,.55);color:#9fefff;background:rgba(24,80,104,.4)}
+  .disc-badge.pending{border-color:rgba(255,196,90,.5);color:#ffd78a;background:rgba(90,64,20,.35)}
+  .group-view{padding:16px}
+  .group-view[hidden]{display:none}
+  .group-view .group{border:1px solid var(--line-soft);border-radius:11px;margin-bottom:10px;background:rgba(13,24,40,.6)}
+  .group-head{
+    display:flex;align-items:center;gap:10px;width:100%;padding:11px 13px;
+    border:0;border-radius:11px;background:transparent;color:var(--text);font:inherit;
+    text-align:left;cursor:pointer;
+  }
+  .group-head:hover{background:rgba(20,36,59,.75)}
+  .group-head:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+  .group-head .g-name{font-weight:700;color:#eaf3ff}
+  .group-head .g-meta{margin-left:auto;color:var(--muted);font-size:12.5px;white-space:nowrap}
+  .group-head .g-blocked{color:#ffd78a}
+  .group-head .g-caret{color:var(--muted);width:1em;text-align:center}
+  .group-body{padding:2px 12px 12px}
+  .group-body[hidden]{display:none}
+  .group-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:8px}
 </style>
 </head>
 <body>
@@ -707,6 +739,10 @@
         </div>
         <span class="search-stat" id="searchStat" role="status" aria-live="polite">共 – 张</span>
         <button type="button" class="ghost-btn" id="searchClear" hidden>清空</button>
+        <div class="view-switch" role="group" aria-label="视图切换" id="viewSwitch">
+          <button type="button" class="view-btn" id="viewFlat" data-view="flat" aria-pressed="true">平铺</button>
+          <button type="button" class="view-btn" id="viewGroup" data-view="group" aria-pressed="false">按组</button>
+        </div>
       </div>
       <p class="empty-hint" id="emptyHint" hidden></p>
       <div class="cols">
@@ -736,6 +772,7 @@
           <div class="col-foot" id="doneFoot">最近完成的卡</div>
         </div>
       </div>
+      <div class="group-view" id="groupView" hidden></div>
     </section>
 
     <!-- 试卡沙箱（T-0813）：纯前端演示，不写任何真实任务 -->
@@ -1039,6 +1076,8 @@
   // T-0813：首访路径的三个状态。都只活在前端，不落库、不发写请求。
   var searchQuery = "";      // 归一化后的搜索词（小写、去掉 #）
   var activeFilter = "all";  // all | active | ready | done
+  var viewMode = "flat";     // T-1381：flat（默认平铺）| group（按 series 折叠）
+  var expandedGroups = Object.create(null);  // 按组视图里手动展开的组
   var guideStep = 0;
   var pendingHashTid = "";
   var sandboxTimer = null;
@@ -1274,6 +1313,10 @@
       priority: String(pick(c, ["priority", "prio"]) || ""),
       repo: String(pick(c, ["repo", "project"]) || ""),
       series: String(pick(c, ["series", "series_name"]) || ""),
+      discovery_status: String(pick(c, ["discovery_status"]) || "").toLowerCase(),
+      business_outcome: String(pick(c, ["business_outcome"]) || ""),
+      demo_ref: String(pick(c, ["demo_ref"]) || ""),
+      blocked_reason: String(pick(c, ["blocked_reason"]) || ""),
       updated_at: pick(c, ["updated_at", "finished_at", "claimed_at", "pushed_at", "created", "created_at"]) || "",
       finished_at: pick(c, ["finished_at", "done_at"]) || "",
       verify_failed: !!(c.verify_failed || (Array.isArray(c.verify) && c.verify.some(function (v) { return v && v.ok === false; })))
@@ -1308,9 +1351,11 @@
       if (typeof s === "string") return { name: s, total: 0, done: 0 };
       var total = num(pick(s, ["total", "count", "cards"]));
       var done = num(pick(s, ["done", "completed", "finished"]));
+      var blockedRaw = pick(s, ["blocked"]);
       return {
         name: String(pick(s, ["name", "series", "id"]) || "未命名系列"),
-        total: total, done: done
+        total: total, done: done,
+        blocked: blockedRaw == null ? null : num(blockedRaw)
       };
     }).filter(function (s) { return s.name; });
   }
@@ -1397,9 +1442,10 @@
     var bySeries = Object.create(null);
     cards.forEach(function (c) {
       if (!c.series) return;
-      var s = bySeries[c.series] || (bySeries[c.series] = { name: c.series, total: 0, done: 0 });
+      var s = bySeries[c.series] || (bySeries[c.series] = { name: c.series, total: 0, done: 0, blocked: 0 });
       s.total++;
       if (c.state === "done") s.done++;
+      if (String(c.blocked_reason || "").trim() || c.state === "blocked") s.blocked++;
     });
 
     var events = [];
@@ -1579,7 +1625,133 @@
     df.textContent = d.doneOverflow > 0 || d.cards_truncated
       ? "仅显示最近 " + MAX_DONE_SHOWN + " 张（共 " + num(d.counts.done) + " 张）"
       : "最近完成的卡";
+    // T-1381：按组折叠视图（默认仍是平铺视图）
+    var groupOn = viewMode === "group";
+    var colsEl = document.querySelector(".cols");
+    if (colsEl) colsEl.style.display = groupOn ? "none" : "";
+    var gv = $("groupView");
+    if (gv) {
+      gv.hidden = !groupOn;
+      if (groupOn) renderGroupView(d);
+    }
     updateSearchStat(d);
+  }
+
+  /* T-1381：Discovery 小徽章（不新增卡片、不改变卡片数量） */
+  function discoveryBadgeInfo(c) {
+    var st = String((c && c.discovery_status) || "").toLowerCase();
+    if (st === "signed") return { text: "✓ Discovery", cls: "disc-badge signed" };
+    if (st === "pending" || st === "expired") return { text: "待 Discovery", cls: "disc-badge pending" };
+    return null;  // 无 discovery_status / unreferenced → 不显示徽章
+  }
+
+  function applyDiscoveryBadge(el, c) {
+    if (!el) return;
+    var info = discoveryBadgeInfo(c);
+    if (!info) {
+      el.hidden = true;
+      el.textContent = "";
+      el.className = "disc-badge";
+      return;
+    }
+    el.hidden = false;
+    el.textContent = info.text;
+    el.className = info.cls;
+    el.dataset.status = String((c && c.discovery_status) || "").toLowerCase();
+  }
+
+  /* T-1381：按组（series）折叠视图 */
+  function groupNameOf(c) {
+    var s = String((c && c.series) || "").trim();
+    return s || "未分组";
+  }
+
+  function cardIsBlocked(c) {
+    return !!(c && (String(c.blocked_reason || "").trim() || c.state === "blocked"));
+  }
+
+  function groupCardHtml(c) {
+    var info = discoveryBadgeInfo(c);
+    var badge = info
+      ? '<span class="' + info.cls + '" data-status="' + esc(String((c && c.discovery_status) || "").toLowerCase()) + '">' + esc(info.text) + "</span>"
+      : "";
+    return '<div class="chip" data-tid="' + esc((c && c.id) || "") + '" data-state="' + esc((c && c.state) || "unknown") +
+      '" tabindex="0" role="button" aria-haspopup="dialog">' +
+      '<i class="pr" data-p="' + esc((c && c.priority) || "") + '"></i>' +
+      '<span class="tid">' + esc((c && c.id) || "?") + "</span>" +
+      '<span class="ttl">' + esc((c && c.title) || "") + "</span>" +
+      '<span class="who">' + esc((c && c.owner) || "") + "</span>" + badge + "</div>";
+  }
+
+  function renderGroupView(d) {
+    var box = $("groupView");
+    if (!box) return;
+    var cards = d.cards || [];
+    var filtering = !!searchQuery || activeFilter !== "all";
+    var withSeries = cards.filter(function (c) { return String((c && c.series) || "").trim(); });
+    if (!cards.length || !withSeries.length) {
+      box.innerHTML = '<div class="empty"><span class="big">◎</span><span>暂无按组数据<br>还没有带 series 的任务卡</span></div>';
+      return;
+    }
+    var groups = Object.create(null);
+    var order = [];
+    cards.forEach(function (c) {
+      var name = groupNameOf(c);
+      if (!groups[name]) { groups[name] = []; order.push(name); }
+      groups[name].push(c);
+    });
+    order.sort(function (a, b) {
+      if (a === "未分组") return 1;
+      if (b === "未分组") return -1;
+      return 0;
+    });
+    var seriesByName = Object.create(null);
+    (d.series || []).forEach(function (s) { if (s && s.name) seriesByName[s.name] = s; });
+    var html = order.map(function (name) {
+      var all = groups[name];
+      var matched = filtering ? all.filter(cardMatches) : all;
+      if (filtering && !matched.length) return "";
+      var row = seriesByName[name];
+      var blocked = (row && typeof row.blocked === "number") ? row.blocked
+        : all.filter(cardIsBlocked).length;
+      var exp = filtering ? true : !!expandedGroups[name];
+      return '<section class="group" data-series="' + esc(name) + '">' +
+        '<button type="button" class="group-head" data-group="' + esc(name) + '" aria-expanded="' + (exp ? "true" : "false") + '">' +
+        '<span class="g-name">' + esc(name) + "</span>" +
+        '<span class="g-meta"><span class="g-count">' + all.length + " 个任务</span> · " +
+        '<span class="g-blocked">阻塞 ' + blocked + "</span></span>" +
+        '<span class="g-caret" aria-hidden="true">' + (exp ? "▾" : "▸") + "</span></button>" +
+        '<div class="group-body"' + (exp ? "" : " hidden") + '><div class="group-cards">' +
+        matched.slice(0, MAX_PER_COL).map(groupCardHtml).join("") +
+        "</div></div></section>";
+    }).join("");
+    box.innerHTML = html || '<div class="empty"><span class="big">◎</span><span>没有符合条件的卡</span></div>';
+    Array.prototype.forEach.call(box.querySelectorAll(".chip[data-tid]"), function (el) {
+      el._card = cachedCard(el.dataset.tid);
+    });
+  }
+
+  function bindViewSwitch() {
+    var buttons = document.querySelectorAll(".view-btn");
+    Array.prototype.forEach.call(buttons, function (btn) {
+      btn.addEventListener("click", function () {
+        viewMode = btn.getAttribute("data-view") === "group" ? "group" : "flat";
+        Array.prototype.forEach.call(buttons, function (b) {
+          b.setAttribute("aria-pressed", b === btn ? "true" : "false");
+        });
+        if (data) renderPipeline(data);
+      });
+    });
+    var gv = $("groupView");
+    if (gv) {
+      gv.addEventListener("click", function (ev) {
+        var head = ev.target.closest ? ev.target.closest(".group-head") : null;
+        if (!head) return;
+        var name = head.getAttribute("data-group") || "未分组";
+        expandedGroups[name] = !expandedGroups[name];
+        if (data) renderPipeline(data);
+      });
+    }
   }
 
   function renderColumn(colEl, cards, state) {
@@ -1622,7 +1794,7 @@
         el.tabIndex = 0; // 键盘用户也能看到标题气泡
         el.setAttribute("role", "button");
         el.setAttribute("aria-haspopup", "dialog");
-        el.innerHTML = '<i class="pr"></i><span class="tid"></span><span class="ttl"></span><span class="who"></span>';
+        el.innerHTML = '<i class="pr"></i><span class="tid"></span><span class="ttl"></span><span class="who"></span><span class="disc-badge" hidden></span>';
       }
       el.dataset.state = c.state;
       el.querySelector(".tid").textContent = c.id || "?";
@@ -1631,6 +1803,7 @@
       var pr = el.querySelector(".pr");
       pr.dataset.p = c.priority || "";
       el.querySelector(".who").textContent = c.owner || "";
+      applyDiscoveryBadge(el.querySelector(".disc-badge"), c);
       el.title = "";
       el.setAttribute("aria-label", (c.id || "") + " " + (c.title || "") + " " + (STATE_LABEL[c.state] || ""));
       el._card = c;
@@ -3126,6 +3299,7 @@
     bindTooltip();
     bindCardDetail();
     bindSearch();
+    bindViewSwitch();
     bindGuide();
     bindSandbox();
     bindHash();

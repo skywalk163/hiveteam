@@ -97,6 +97,13 @@ data: {"summary": { …与 /api/summary 相同的完整快照… }}
 
 埋点：`window.EventSource` 不存在（极老浏览器）时直接走轮询，不报错。
 
+## 视图切换与 Discovery 徽章（T-1381）
+
+- **平铺 / 按组**：流水线工具栏右侧「平铺 / 按组」切换；默认「平铺」保持原来的五列流水线不变。
+- **按组视图**：按卡片 `series` 分组（没有 `series` 的归「未分组」），组头显示「组名 + 任务数 + 阻塞数」，组内卡片默认折叠，点组头展开/收起；没有带 `series` 的卡时显示空态提示。阻塞数优先取 `/api/summary` 的 `series[].blocked`，缺省回退按卡片 `blocked_reason` 非空 或 `state == "blocked"` 计数。按组视图下搜索/筛选照常可用，命中时自动展开对应组。
+- **Discovery 小徽章**（不新增卡片、不改变卡片数量）：卡面 `discovery_status == "signed"` 显示 `✓ Discovery`；`pending` / `expired` 显示 `待 Discovery`；无 `discovery_status` 或 `unreferenced` 不显示。
+- 卡片可选 FDE 字段（来自 `/api/summary` 白名单投影）：`discovery_status`、`business_outcome`、`demo_ref`、`blocked_reason`。
+
 ## 视觉约束
 
 - 深色高对比、大字号（KPI 54px），保证投影仪上看得清；
