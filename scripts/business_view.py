@@ -1,0 +1,657 @@
+# -*- coding: utf-8 -*-
+"""T-1382 业务视图数据层（只读、纯函数、stdlib）。
+
+把工程侧的状态（卡片 / Discovery / 轻量计划）翻译成业务方能直接看懂的三问：
+  * 正在验证什么（validating）
+  * 已经能用什么（ready；必须 done + 有 demo）
+  * 卡在等谁（blocked；需业务方动作的标 needs_you + 「需要您确认」）
+外加：本阶段明确不做（out_of_scope）、最近调整（changes）。
+
+设计约束：
+  * 状态文案全部来自 config/business-status-map.json（可用 BUSINESS_STATUS_MAP
+    环境变量或 `--business-map` 覆盖），不在代码里写死业务话术；
+  * 所有自由文本先过 public_projection.sanitize_text()，绝不让内网路径/机器名
+    漏到业务视图；
+  * 只读：只读协调仓 discovery/ 与 plans/ 的 markdown，不写任何文件；
+  * 缺失文档/字段如实返回 null / 空数组，不编造内容，不抛 500。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from pathlib import Path
+
+try:
+    from public_projection import sanitize_text
+except ImportError:  # pragma: no cover - 包方式导入兜底
+    from .public_projection import sanitize_text
+
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
+DEFAULT_STATUS_MAP_PATH = ROOT_DIR / "config" / "business-status-map.json"
+
+# 兼容极简兜底：正常情况下全部文案来自配置文件；仅当配置文件丢失时用这份最小表。
+_FALLBACK_STATUS_MAP = {
+    "discovery_status": {
+        "待访谈": "正在了解问题",
+        "假设待验证": "正在验证假设",
+        "已签字": "问题已确认",
+        "已转 Build": "问题已确认",
+        "pending": "正在验证假设",
+        "signed": "问题已确认",
+    },
+    "card_states": {
+        "running": "正在搭建",
+        "assigned": "正在搭建",
+        "done": "已验证可用",
+        "closed": "已交付业务能力",
+        "merged": "已交付业务能力",
+        "blocked": "等待处理",
+    },
+    "blocked_reasons": {
+        "等待 Discovery 签字": {"text": "等待业务负责人确认问题", "needs_you": True},
+        "等待业务方确认规则": {"text": "等待业务方确认规则", "needs_you": True},
+        "依赖未满足": {"text": "等待外部系统", "needs_you": False},
+        "外部阻塞": {"text": "等待 IT 支持", "needs_you": False},
+    },
+    "blocked_default": {"text": "状态待确认", "needs_you": False},
+    "labels": {
+        "verified": "已验证可用",
+        "pending_demo": "待补 demo",
+        "unknown": "状态待确认",
+        "needs_you": "需要您确认",
+        "out_of_scope": "本阶段明确不做",
+        "changes": "最近调整",
+        "acceptance": "验收人",
+    },
+}
+
+DISCOVERY_FIELDS = (
+    "客户原始诉求",
+    "真实问题假设",
+    "伪需求 / 排除项",
+    "最小验证实验",
+    "成功标准",
+    "业务负责人签字",
+    "当前状态",
+    "关联任务组",
+)
+
+# 文档里同一字段的常见写法 → 标准字段名
+_DISCOVERY_ALIASES = {
+    "客户原始诉求": "客户原始诉求",
+    "真实问题假设": "真实问题假设",
+    "伪需求/排除项": "伪需求 / 排除项",
+    "伪需求·排除项": "伪需求 / 排除项",
+    "伪需求／排除项": "伪需求 / 排除项",
+    "排除项": "伪需求 / 排除项",
+    "伪需求": "伪需求 / 排除项",
+    "最小验证实验": "最小验证实验",
+    "成功标准": "成功标准",
+    "业务负责人签字": "业务负责人签字",
+    "当前状态": "当前状态",
+    "关联任务组": "关联任务组",
+}
+
+_STATUS_NORMALIZE = {
+    "待访谈": "pending",
+    "假设待验证": "pending",
+    "已签字": "signed",
+    "已转 Build": "signed",
+    "已转build": "signed",
+    "已转BUILD": "signed",
+    "未引用": "unreferenced",
+    "已过期": "expired",
+    "pending": "pending",
+    "signed": "signed",
+    "expired": "expired",
+    "unreferenced": "unreferenced",
+}
+
+_DELIVERED_STATES = {"done", "verified", "closed", "merged"}
+_BLOCKING_STATES = {"blocked"}
+
+
+# --------------------------------------------------------------------------- #
+# 配置加载
+# --------------------------------------------------------------------------- #
+def load_status_map(path=None) -> dict:
+    """读取状态映射表。
+
+    优先级：显式 path 参数 > 环境变量 BUSINESS_STATUS_MAP > 仓库默认
+    `config/business-status-map.json`。配置文件内容整体生效（改文案即可覆盖）。
+    """
+    candidates = []
+    if path:
+        candidates.append(path)
+    env = os.environ.get("BUSINESS_STATUS_MAP")
+    if env:
+        candidates.append(env)
+    candidates.append(DEFAULT_STATUS_MAP_PATH)
+    for cand in candidates:
+        p = Path(cand)
+        if p.is_file():
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict):
+                return data
+    return dict(_FALLBACK_STATUS_MAP)
+
+
+def _map_value(status_map, section, key, default=""):
+    table = (status_map or {}).get(section) or {}
+    val = table.get(key)
+    if val is None:
+        return default
+    return str(val)
+
+
+def _label(status_map, key, default=""):
+    table = (status_map or {}).get("labels") or {}
+    return str(table.get(key) or default)
+
+
+def normalize_discovery_status(raw) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    if text in _STATUS_NORMALIZE:
+        return _STATUS_NORMALIZE[text]
+    low = text.lower()
+    if "签字" in text or "已转" in text:
+        return "signed"
+    if "访谈" in text or "验证" in text or low in ("pending",):
+        return "pending"
+    if "过期" in text:
+        return "expired"
+    return text
+
+
+# --------------------------------------------------------------------------- #
+# Markdown 解析（纯函数，便于单测）
+# --------------------------------------------------------------------------- #
+def _table_cells(line: str):
+    s = line.strip()
+    if not (s.startswith("|") and s.endswith("|")):
+        return None
+    cells = [c.strip() for c in s.strip("|").split("|")]
+    return cells if len(cells) >= 2 else None
+
+
+def _is_separator(cells) -> bool:
+    return all(re.fullmatch(r":?-{2,}:?", (c or "").strip() or "-") for c in cells)
+
+
+def _strip_md(text: str) -> str:
+    """去掉单元格两端的反引号/加粗标记，保留内容。"""
+    s = (text or "").strip()
+    s = re.sub(r"^`+|`+$", "", s)
+    s = re.sub(r"^\*\*|\*\*$", "", s)
+    return s.strip()
+
+
+def parse_discovery_doc(text: str) -> dict:
+    """解析 Discovery 文档：8 个字段 + 机读行，缺失字段留空字符串。"""
+    doc = {k: "" for k in DISCOVERY_FIELDS}
+    machine = {}
+    for line in (text or "").splitlines():
+        # 机读行：> 当前状态：已签字
+        m = re.match(r"^\s*>\s*([^：:]{1,40}?)\s*[：:]\s*(.*?)\s*$", line)
+        if m:
+            key = re.sub(r"\s+", "", m.group(1))
+            std = _DISCOVERY_ALIASES.get(key, key if key in doc else "")
+            if std:
+                machine[std] = _strip_md(m.group(2))
+            continue
+        cells = _table_cells(line)
+        if not cells:
+            continue
+        raw_key = re.sub(r"\s+", "", cells[0])
+        key = _DISCOVERY_ALIASES.get(raw_key)
+        if not key:
+            # 模板里是「伪需求 / 排除项」：去掉空白后再比对
+            key = _DISCOVERY_ALIASES.get(raw_key.replace(" ", ""))
+        if not key:
+            continue
+        if not doc[key]:
+            doc[key] = _strip_md(cells[1])
+
+    # 机读行优先于表格单元格（T-1377 约定）；机读行缺省时保留表格值
+    for key, val in machine.items():
+        if val:
+            doc[key] = val
+
+    doc["伪需求 / 排除项"] = doc.get("伪需求 / 排除项", "").strip()
+    doc["status_raw"] = doc["当前状态"]
+    doc["status"] = normalize_discovery_status(doc["当前状态"])
+    doc["series"] = doc["关联任务组"].strip()
+    doc["owner_sign"] = doc["业务负责人签字"]
+    doc["hypothesis"] = doc["真实问题假设"]
+    doc["experiment"] = doc["最小验证实验"]
+    doc["success_criteria"] = doc["成功标准"]
+    doc["exclusions"] = split_list_items(doc["伪需求 / 排除项"])
+    return doc
+
+
+def _parse_sections(text: str) -> dict:
+    """把 `## 标题` 切成 {标题: 正文}（只取二级标题）。"""
+    sections = {}
+    current = None
+    buf = []
+    for line in (text or "").splitlines():
+        m = re.match(r"^\s*##\s+(.+?)\s*$", line)
+        if m:
+            if current is not None:
+                sections[current] = "\n".join(buf).strip()
+            current = m.group(1).strip()
+            buf = []
+        elif current is not None:
+            buf.append(line)
+    if current is not None:
+        sections[current] = "\n".join(buf).strip()
+    return sections
+
+
+def _find_section(sections: dict, *names):
+    for name in names:
+        if name in sections:
+            return sections[name]
+        for key, val in sections.items():
+            if key.replace(" ", "") == name.replace(" ", ""):
+                return val
+    return ""
+
+
+def split_list_items(text: str) -> list:
+    """把「1. xx；2. yy」或 markdown 列表拆成条目（纯字符串列表）。"""
+    raw = str(text or "").strip()
+    if not raw:
+        return []
+    items = []
+    lines = raw.splitlines()
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        # 先按中文/英文分号拆，再处理行内编号前缀
+        parts = re.split(r"[；;]+", line)
+        for part in parts:
+            part = part.strip()
+            part = re.sub(r"^(?:[-*+•]\s*|\d+\s*[.、)]\s*)", "", part).strip()
+            if part:
+                items.append(part)
+    # 去重保序
+    seen = set()
+    out = []
+    for it in items:
+        if it not in seen:
+            seen.add(it)
+            out.append(it)
+    return out
+
+
+def _parse_change_rows(text: str) -> list:
+    rows = []
+    for line in (text or "").splitlines():
+        cells = _table_cells(line)
+        if not cells or len(cells) < 4:
+            continue
+        if _is_separator(cells):
+            continue
+        if cells[0].strip() in ("日期", "date"):
+            continue
+        rows.append({
+            "日期": _strip_md(cells[0]),
+            "变化": _strip_md(cells[1]),
+            "原因": _strip_md(cells[2]),
+            "影响": _strip_md(cells[3]),
+        })
+    return rows
+
+
+def parse_plan_doc(text: str) -> dict:
+    """解析轻量计划：当前假设 / 本阶段目标 / 验证路径 / 明确不做 / 变更记录。"""
+    sections = _parse_sections(text or "")
+    hypothesis = _find_section(sections, "当前假设").strip()
+    goals = _find_section(sections, "本阶段目标").strip()
+    validation = _find_section(sections, "验证路径").strip()
+    out_of_scope_raw = _find_section(sections, "明确不做")
+    out_of_scope = split_list_items(out_of_scope_raw)
+    changes = _parse_change_rows(_find_section(sections, "变更记录"))
+    doc = {
+        "当前假设": hypothesis,
+        "本阶段目标": goals,
+        "验证路径": validation,
+        "明确不做": out_of_scope,
+        "变更记录": changes,
+        "hypothesis": hypothesis,
+        "goals": goals,
+        "validation_path": validation,
+        "out_of_scope": out_of_scope,
+        "changes": changes,
+    }
+    return doc
+
+
+def _read_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+# --------------------------------------------------------------------------- #
+# 映射：状态、阻塞原因
+# --------------------------------------------------------------------------- #
+def map_discovery_label(raw_status, status_map) -> str:
+    raw = str(raw_status or "").strip()
+    if not raw:
+        return ""
+    table = (status_map or {}).get("discovery_status") or {}
+    if raw in table:
+        return sanitize_text(str(table[raw]))
+    norm = normalize_discovery_status(raw)
+    if norm in table:
+        return sanitize_text(str(table[norm]))
+    return sanitize_text(_label(status_map, "unknown", "状态待确认"))
+
+
+def map_card_state_label(state, status_map) -> str:
+    st = str(state or "").strip().lower()
+    table = (status_map or {}).get("card_states") or {}
+    if st in table:
+        return sanitize_text(str(table[st]))
+    return sanitize_text(_label(status_map, "unknown", "状态待确认"))
+
+
+def map_blocked_reason(reason, status_map) -> tuple:
+    """返回 (业务文案, needs_you)。映射表来自配置；未知原因走 blocked_default。"""
+    text = str(reason or "").strip()
+    reasons = (status_map or {}).get("blocked_reasons") or {}
+    hit = None
+    if text and text in reasons:
+        hit = reasons[text]
+    elif text:
+        # 最长的键优先，避免短键把长键吃掉
+        for key in sorted(reasons, key=len, reverse=True):
+            if key and (key in text or text in key):
+                hit = reasons[key]
+                break
+    if hit is None and text:
+        if "Discovery" in text or "签字" in text:
+            hit = reasons.get("等待 Discovery 签字")
+        elif "规则" in text and ("业务" in text or "确认" in text):
+            hit = reasons.get("等待业务方确认规则")
+        elif "依赖" in text:
+            hit = reasons.get("依赖未满足")
+        elif "外部" in text:
+            hit = reasons.get("外部阻塞")
+        elif "IT" in text or "it" in text:
+            hit = reasons.get("等待 IT 支持")
+    if hit is None:
+        hit = (status_map or {}).get("blocked_default") or {"text": "状态待确认", "needs_you": False}
+    biz_text = sanitize_text(str(hit.get("text") or "状态待确认"))
+    return biz_text, bool(hit.get("needs_you"))
+
+
+def _is_blocked(card: dict) -> bool:
+    return bool(str(card.get("blocked_reason") or "").strip()
+                or str(card.get("state") or "").lower() in _BLOCKING_STATES)
+
+
+# --------------------------------------------------------------------------- #
+# 聚合
+# --------------------------------------------------------------------------- #
+def aggregate_groups(cards) -> list:
+    """按卡片 series 聚合：组名 / 任务数 / 已完成 / 进行中 / 阻塞数。"""
+    by_name = {}
+    order = []
+    for card in cards or []:
+        if not isinstance(card, dict):
+            continue
+        name = str(card.get("series") or "").strip()
+        if not name:
+            continue
+        row = by_name.get(name)
+        if row is None:
+            row = by_name[name] = {"name": name, "total": 0, "done": 0,
+                                   "running": 0, "blocked": 0}
+            order.append(name)
+        state = str(card.get("state") or "").lower()
+        row["total"] += 1
+        if state in ("done", "verified"):
+            row["done"] += 1
+        if state in ("assigned", "running"):
+            row["running"] += 1
+        if _is_blocked(card):
+            row["blocked"] += 1
+    return [by_name[n] for n in order]
+
+
+def _safe(text) -> str:
+    """自由文本统一脱敏；空值返回空串。"""
+    if text is None:
+        return ""
+    return sanitize_text(str(text)).strip()
+
+
+def _none_if_empty(text) -> str:
+    s = _safe(text)
+    return s if s else None
+
+
+def _load_documents(hive_dir, series):
+    base = Path(hive_dir) if hive_dir else ROOT_DIR
+    disc_rel = f"discovery/{series}.md"
+    plan_rel = f"plans/{series}-plan.md"
+    disc_path = base / disc_rel
+    plan_path = base / plan_rel
+    if not plan_path.is_file():
+        alt = base / "plans" / f"{series}.md"
+        if alt.is_file():
+            plan_path = alt
+            plan_rel = f"plans/{series}.md"
+    missing = []
+    disc_text = _read_text(disc_path) if disc_path.is_file() else ""
+    if not disc_path.is_file():
+        missing.append(disc_rel)
+    plan_text = _read_text(plan_path) if plan_path.is_file() else ""
+    if not plan_text:
+        missing.append(f"plans/{series}-plan.md")
+    return disc_text, plan_text, disc_rel if disc_text else "", plan_rel if plan_text else "", missing
+
+
+def _build_ready_item(card, status_map, state_label=None):
+    business_title = _safe(card.get("business_outcome") or card.get("title"))
+    demo_ref = _safe(card.get("demo_ref"))
+    acceptor_raw = card.get("result_agent") or card.get("acceptor") or card.get("owner") or ""
+    label = state_label or map_card_state_label(card.get("state"), status_map)
+    item = {
+        "id": _safe(card.get("id")),
+        "title": business_title,
+        "business_title": business_title,
+        "card_title": _safe(card.get("title")),
+        "business_outcome": _safe(card.get("business_outcome")),
+        "status": label,
+        "status_label": label,
+        "demo_ref": demo_ref,
+        "acceptor": _safe(acceptor_raw),
+        "owner": _safe(card.get("owner")),
+        "state": str(card.get("state") or "").lower(),
+    }
+    return item
+
+
+def _build_blocked_item(card, status_map):
+    raw_reason = str(card.get("blocked_reason") or "").strip()
+    if not raw_reason and str(card.get("state") or "").lower() in _BLOCKING_STATES:
+        raw_reason = ""
+    biz_text, needs_you = map_blocked_reason(raw_reason, status_map)
+    needs_label = _label(status_map, "needs_you", "需要您确认")
+    return {
+        "id": _safe(card.get("id")),
+        "title": _safe(card.get("title")),
+        "biz_title": _safe(card.get("business_outcome") or card.get("title")),
+        "business_reason": biz_text,
+        "reason_text": biz_text,
+        "needs_you": bool(needs_you),
+        "needs_you_label": (needs_label if needs_you else ""),
+        "blocked_reason": _safe(raw_reason),
+        "state": str(card.get("state") or "").lower(),
+    }
+
+
+def build_business_view(cards, hive_dir, status_map=None, series=None) -> dict:
+    """业务视图数据层主入口。
+
+    参数：
+      cards       card dict 列表（hive status 或 /api/summary 投影后的卡）
+      hive_dir    协调仓根目录（读 discovery/ 与 plans/）
+      status_map  映射表 dict 或路径；None 时按 env/默认配置加载
+      series      任务组名；None 时只回 {"group": None, "groups": [...]}
+
+    返回结构化 JSON-ready dict；只读、不抛业务异常。
+    """
+    cards = [c for c in (cards or []) if isinstance(c, dict)]
+    if not isinstance(status_map, dict):
+        status_map = load_status_map(status_map)
+    groups = aggregate_groups(cards)
+
+    group_name = str(series or "").strip()
+    if not group_name:
+        # 未指定 series：只回组列表（供 ?view=business 无参数时选组）
+        return {"group": None, "groups": groups}
+
+    series_cards = [c for c in cards
+                    if str(c.get("series") or "").strip() == group_name]
+
+    disc_text, plan_text, disc_rel, plan_rel, missing = _load_documents(hive_dir, group_name)
+    disc = parse_discovery_doc(disc_text) if disc_text else {k: "" for k in DISCOVERY_FIELDS}
+    plan = parse_plan_doc(plan_text) if plan_text else {
+        "当前假设": "", "本阶段目标": "", "验证路径": "",
+        "明确不做": [], "变更记录": [],
+        "hypothesis": "", "goals": "", "validation_path": "",
+        "out_of_scope": [], "changes": [],
+    }
+    has_discovery = bool(disc_text)
+    has_plan = bool(plan_text)
+
+    # ---- 正在验证什么 ----
+    disc_status_label = map_discovery_label(disc.get("status_raw") or disc.get("status"), status_map) if has_discovery else ""
+    validating = {
+        "hypothesis": _none_if_empty(disc.get("真实问题假设") or plan.get("phenomenon") or plan.get("hypothesis")),
+        "experiment": _none_if_empty(disc.get("最小验证实验") or plan.get("validation_path")),
+        "expected": _none_if_empty(disc.get("成功标准")),
+        "success_criteria": _none_if_empty(disc.get("成功标准")),
+        "stage": disc_status_label or None,
+        "status_raw": _none_if_empty(disc.get("当前状态")) if has_discovery else None,
+        "goal": _none_if_empty(plan.get("本阶段目标")),
+        "plan_hypothesis": _none_if_empty(plan.get("当前假设")),
+        "validation_path": _none_if_empty(plan.get("验证路径")),
+        "discovery_present": has_discovery,
+        "plan_present": has_plan,
+    }
+
+    # ---- 已经能用什么 / 待补 demo / 卡在等谁 ----
+    ready = []
+    pending_demo = []
+    blocked = []
+    for card in series_cards:
+        state = str(card.get("state") or "").lower()
+        if _is_blocked(card):
+            blocked.append(_build_blocked_item(card, status_map))
+        if state in _DELIVERED_STATES:
+            demo_ref = str(card.get("demo_ref") or "").strip()
+            if demo_ref:
+                ready.append(_build_ready_item(card, status_map))
+            else:
+                label = _label(status_map, "pending_demo", "待补 demo")
+                item = _build_ready_item(card, status_map, state_label=label)
+                item["status"] = label
+                item["status_label"] = label
+                item["message"] = label
+                pending_demo.append(item)
+
+    # 阻塞置顶：需要您确认的排前面，其次按 id 稳定排序
+    blocked.sort(key=lambda x: (0 if x.get("needs_you") else 1, x.get("id", "")))
+    ready.sort(key=lambda x: x.get("id", ""))
+    pending_demo.sort(key=lambda x: x.get("id", ""))
+
+    # ---- 本阶段明确不做（Discovery 排除项 + 计划明确不做） ----
+    out_of_scope = []
+    seen = set()
+    for item in list(disc.get("exclusions") or []) + list(plan.get("out_of_scope") or []):
+        clean = _safe(item)
+        if clean and clean not in seen:
+            seen.add(clean)
+            out_of_scope.append(clean)
+
+    # ---- 最近调整（最近 5 条变更记录） ----
+    changes = []
+    for row in list(plan.get("changes") or [])[-5:]:
+        changes.append({
+            "日期": _safe(row.get("日期")),
+            "变化": _safe(row.get("变化")),
+            "原因": _safe(row.get("原因")),
+            "影响": _safe(row.get("影响")),
+            "date": _safe(row.get("日期")),
+            "change": _safe(row.get("变化")),
+            "reason": _safe(row.get("原因")),
+            "impact": _safe(row.get("影响")),
+        })
+
+    out = {
+        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "series": group_name,
+        "group": group_name,
+        "groups": groups,
+        "task_count": len(series_cards),
+        "discovery": {
+            "present": has_discovery,
+            "ref": disc_rel or None,
+            "status": normalize_discovery_status(disc.get("当前状态")) if has_discovery else "",
+            "status_raw": disc.get("当前状态") if has_discovery else "",
+            "status_label": disc_status_label or None,
+            "owner_sign": _none_if_empty(disc.get("业务负责人签字")) if has_discovery else None,
+        },
+        "validating": validating,
+        "ready": ready,
+        "pending_demo": pending_demo,
+        "blocked": blocked,
+        "out_of_scope": out_of_scope,
+        "out_of_scope_label": _label(status_map, "out_of_scope", "本阶段明确不做"),
+        "changes": changes,
+        "changes_label": _label(status_map, "changes", "最近调整"),
+        "missing_documents": missing,
+        "empty": not (has_discovery or has_plan or series_cards),
+    }
+
+    # 顶层也扁平静态文案，便于页面直接消费；缺文档时如实为空/null，不编造
+    out["what_validating"] = validating["hypothesis"] or validating["experiment"]
+    out["what_ready"] = [r["title"] for r in ready]
+    out["what_blocked"] = [
+        {"text": b["business_reason"], "needs_you": b["needs_you"],
+         "needs_you_label": b["needs_you_label"]}
+        for b in blocked
+    ]
+    return out
+
+
+__all__ = [
+    "DEFAULT_STATUS_MAP_PATH",
+    "load_status_map",
+    "normalize_discovery_status",
+    "parse_discovery_doc",
+    "parse_plan_doc",
+    "split_list_items",
+    "map_discovery_label",
+    "map_card_state_label",
+    "map_blocked_reason",
+    "aggregate_groups",
+    "build_business_view",
+]

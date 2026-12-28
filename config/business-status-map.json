@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "_comment": "T-1382 工程状态 → 业务语言的固定映射表；改这里就能改文案（也可用 BUSINESS_STATUS_MAP 环境变量或 --business-map 指向覆盖文件）。",
+  "discovery_status": {
+    "待访谈": "正在了解问题",
+    "假设待验证": "正在验证假设",
+    "已签字": "问题已确认",
+    "已转 Build": "问题已确认",
+    "pending": "正在验证假设",
+    "signed": "问题已确认",
+    "expired": "需要重新确认",
+    "unreferenced": "尚未关联问题确认"
+  },
+  "card_states": {
+    "ready": "待开始",
+    "assigned": "正在搭建",
+    "running": "正在搭建",
+    "submitted": "正在搭建",
+    "pending": "正在搭建",
+    "in_progress": "正在搭建",
+    "done": "已验证可用",
+    "verified": "已验证可用",
+    "submitted_done": "已验证可用",
+    "closed": "已交付业务能力",
+    "merged": "已交付业务能力",
+    "blocked": "等待处理",
+    "shelved": "暂缓",
+    "unknown": "状态待确认"
+  },
+  "blocked_reasons": {
+    "等待 Discovery 签字": {
+      "text": "等待业务负责人确认问题",
+      "needs_you": true
+    },
+    "等待业务方确认规则": {
+      "text": "等待业务方确认规则",
+      "needs_you": true
+    },
+    "依赖未满足": {
+      "text": "等待外部系统",
+      "needs_you": false
+    },
+    "外部阻塞": {
+      "text": "等待 IT 支持",
+      "needs_you": false
+    },
+    "等待外部系统": {
+      "text": "等待外部系统",
+      "needs_you": false
+    },
+    "等待 IT 支持": {
+      "text": "等待 IT 支持",
+      "needs_you": false
+    }
+  },
+  "blocked_default": {
+    "text": "状态待确认",
+    "needs_you": false
+  },
+  "labels": {
+    "verified": "已验证可用",
+    "pending_demo": "待补 demo",
+    "unknown": "状态待确认",
+    "needs_you": "需要您确认",
+    "out_of_scope": "本阶段明确不做",
+    "changes": "最近调整",
+    "acceptance": "验收人"
+  }
+}

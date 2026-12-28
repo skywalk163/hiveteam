@@ -2124,7 +2124,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json({"service": "hive-dashboard", "endpoints": [
                 "/api/summary", "/api/tasks.json", "/api/stream",
                 "/api/card/<tid>", "/api/leaderboard.json", "/api/proposals",
-                "/api/healthz", "/api/version", "/api/metrics"]})
+                "/api/business", "/api/healthz", "/api/version",
+                "/api/metrics"]})
             return
         if path == "/api/healthz":
             snap = self.server.dashboard.cached()
@@ -2186,6 +2187,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/proposals":
             self._handle_proposals_list(parsed.query)
             return
+        if path == "/api/business":
+            self._handle_business(parsed.query)
+            return
         if path.startswith("/api/proposals/"):
             self._handle_proposal(path[len("/api/proposals/"):])
             return
@@ -2196,10 +2200,43 @@ class DashboardHandler(BaseHTTPRequestHandler):
                               endpoints=["/api/summary", "/api/tasks.json",
                                          "/api/stream", "/api/card/<tid>",
                                          "/api/leaderboard.json", "/api/proposals",
-                                         "/api/healthz", "/api/version",
-                                         "/api/metrics"])
+                                         "/api/business", "/api/healthz",
+                                         "/api/version", "/api/metrics"])
 
     # -- 具体接口 ---------------------------------------------------------
+    def _handle_business(self, query=""):
+        """T-1382：只读业务视图数据层（?series=<组名>）。
+
+        只读快照里的卡片详情 + 协调仓 discovery/ 与 plans/，不写任何文件、不接 POST。
+        未带 series 时返回组列表；非法 series 返回 400；缺文档返回结构化空态。
+        """
+        qs = parse_qs(query or "", keep_blank_values=True)
+        raw_series = (qs.get("series") or [""])[0].strip()
+        if raw_series and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", raw_series):
+            self._send_error_json(400, "bad_series",
+                                  "series 参数不合法（小写字母/数字/连字符，1-32 位）")
+            return
+        dashboard = self.server.dashboard
+        snap = dashboard.peek(wait=getattr(self.server, "first_wait", 0.0))
+        if snap is None:
+            self._send_error_json(503, "warming", dashboard.last_error() or "首份快照还没取到",
+                                  hint="稍后重试；/api/healthz 可看取数状态")
+            return
+        import business_view as _business_view
+        cards = []
+        for c in (getattr(snap, "cards_by_id", {}) or {}).values():
+            if isinstance(c, dict):
+                cards.append(c)
+        hive_dir = getattr(self.server, "hive_dir", "") or ""
+        map_path = getattr(self.server, "business_map", "") or ""
+        status_map = _business_view.load_status_map(map_path or None)
+        payload = _business_view.build_business_view(cards, hive_dir, status_map,
+                                                     series=raw_series or None)
+        meta = payload.setdefault("meta", {})
+        meta["data_generated_at"] = snap.data_generated_at or None
+        meta["task_count"] = len(cards)
+        self._send_json(payload)
+
     def _handle_summary(self):
         dashboard = self.server.dashboard
         snap = dashboard.peek(wait=getattr(self.server, "first_wait", 0.0))
@@ -2812,7 +2849,7 @@ def make_server(dashboard, *, host=DEFAULT_HOST, port=DEFAULT_PORT,
                 max_tasks=DEFAULT_MAX_TASKS, tasks_mode=DEFAULT_TASKS_MODE,
                 leaderboard=None, proposals_file="", proposals_repo="", results_dir="",
                 repo_root=None, agent_state_dir="", agent_secret=None,
-                agent_quota=None, sandbox=None):
+                agent_quota=None, sandbox=None, hive_dir=None, business_map=""):
     server = _ThreadingServer((host, int(port)), DashboardHandler)
     server.daemon_threads = True
     server.dashboard = dashboard
@@ -2838,6 +2875,11 @@ def make_server(dashboard, *, host=DEFAULT_HOST, port=DEFAULT_PORT,
         server.proposal_limiter = _proposals_api.RateLimiter()
     server.results_dir = str(results_dir or "")
     server.repo_root = Path(repo_root).resolve() if repo_root else None
+    # T-1382：业务视图只读协调仓 discovery/ plans/；未显式给就尝试取数据源的 hive_dir
+    if hive_dir is None:
+        hive_dir = getattr(getattr(dashboard, "_source", None), "hive_dir", "") or ""
+    server.hive_dir = str(hive_dir or "")
+    server.business_map = str(business_map or os.environ.get("BUSINESS_STATUS_MAP", "") or "")
     # agent 写入口（T-0905）：状态目录为空 = 关闭，接口回 503，读路径完全不变
     server.agent_state_dir = str(agent_state_dir or "")
     server.agent_secret = agent_secret
@@ -2921,6 +2963,9 @@ def build_parser(argv=None):
     parser.add_argument("--host", default=os.environ.get("DASHBOARD_API_HOST", DEFAULT_HOST))
     parser.add_argument("--port", type=int,
                         default=int(os.environ.get("DASHBOARD_API_PORT", DEFAULT_PORT)))
+    parser.add_argument("--business-map",
+                        default=os.environ.get("BUSINESS_STATUS_MAP", ""),
+                        help="业务视图状态映射表 JSON（默认 config/business-status-map.json）")
     parser.add_argument("--hive-dir", default=str(_default_hive_dir()),
                         help="协调仓路径（默认 $HIVE_DIR 或仓库同级的 hive/）")
     parser.add_argument("--python", default=os.environ.get("DASHBOARD_PYTHON") or sys.executable,
@@ -3071,6 +3116,8 @@ def main(argv=None) -> int:
         results_dir=args.results_dir,
         agent_state_dir=args.agent_state_dir,
         agent_secret=(load_agent_secret() if args.agent_state_dir else None),
+        hive_dir=args.hive_dir,
+        business_map=args.business_map,
     )
     refresher = Refresher(dashboard, interval=args.refresh, log=log)
     refresher.start()
