@@ -14,12 +14,18 @@
          [--out bundle.json] [--now ISO]
   python scripts/evidence_bundle.py fetch --base-url https://hiveteam.example --tid T-0001
          [--instance NAME] [--events-file events.json] [--out bundle.json] [--now ISO]
-  python scripts/evidence_bundle.py verify bundle.json [--json]
+  python scripts/evidence_bundle.py verify bundle.json [--pubkey HEX] [--json]
+  python scripts/evidence_bundle.py verify --bundle bundle.json [--pubkey HEX] [--json]
+
+`--pubkey <hex>`：钉住期望的签名者/实例公钥（64 位 hex x-only）。
+  * 证据包含签名事件时：额外要求每条事件 `pubkey` 与钉住公钥一致，且事件 id 重算 + BIP340 验签通过；
+    公钥不符 → 退出码 2（pubkey_ok=false）；
+  * 证据包没有签名事件时：只输出「仅快照哈希，无签名事件」；此时已钉公钥也无法验证来源 → 退出码 2。
 
 退出码约定（verify）：
-  0 = 通过（schema/必需字段合法 + 快照与整包哈希匹配 + 若有签名事件则全部验签通过）
-  2 = 哈希不匹配 / 签名事件验签失败
-  3 = 契约/schema 不合法（未知 schema 或未知 major、缺必需字段、类型不对、含禁止内容）
+  0 = 通过（schema/必需字段合法 + 快照与整包哈希匹配 + 若有签名事件则全部验签通过且公钥匹配钉住值）
+  2 = 哈希不匹配 / 签名事件验签失败 / 事件公钥与钉住公钥不匹配 / 钉了公钥但无签名事件
+  3 = 契约/schema 不合法（未知 schema 或未知 major、缺必需字段、类型不对、含禁止内容、--pubkey 格式不对）
 export / fetch：
   0 = 成功；1 = IO / 网络 / HTTP 非 200 等运行错误；3 = 输入不合契约或含禁止内容（拒绝写入）
 """
@@ -429,8 +435,13 @@ def verify_signed_event(ev: dict) -> tuple[bool, str]:
     return (True, "") if ok else (False, "BIP340 验签失败")
 
 
-def verify_bundle(bundle, *, label: str = "<bundle>") -> dict:
-    """离线校验证据包；返回结构化结果（含 exit_code：0/2/3）。不打印、不写文件。"""
+def verify_bundle(bundle, *, label: str = "<bundle>", pubkey: str = "") -> dict:
+    """离线校验证据包；返回结构化结果（含 exit_code：0/2/3）。不打印、不写文件。
+
+    `pubkey` 非空时钉住期望的事件公钥：有签名事件时要求每条事件 pubkey 一致且验签通过；
+    没有签名事件时如实报「仅快照哈希，无签名事件」并判不通过（无法归因来源）。
+    """
+    pinned = str(pubkey or "").strip().lower()
     res: dict = {
         "bundle": label,
         "schema": "",
@@ -441,6 +452,8 @@ def verify_bundle(bundle, *, label: str = "<bundle>") -> dict:
         "snapshot_hash_ok": False,
         "bundle_hash_ok": False,
         "hash_ok": False,
+        "pinned_pubkey": pinned,
+        "pubkey_ok": None,
         "events_present": False,
         "events_total": 0,
         "events_verified": 0,
@@ -476,6 +489,11 @@ def verify_bundle(bundle, *, label: str = "<bundle>") -> dict:
         res["boundary"] = "契约不合法，未做任何哈希或验签。"
         return res
     res["schema_ok"] = True
+
+    if pinned and not _HEX64_RE.match(pinned):
+        res["errors"].append("--pubkey 必须是 64 位 hex 公钥（x-only）")
+        res["boundary"] = "契约不合法（钉住公钥格式不对），未做任何哈希或验签。"
+        return res
 
     errs: list[str] = []
     missing = [k for k in REQUIRED_TOP if k not in bundle]
@@ -573,27 +591,66 @@ def verify_bundle(bundle, *, label: str = "<bundle>") -> dict:
     else:
         res["events_present"] = False
 
+    # 钉住公钥：有签名事件时要求每条事件 pubkey 与钉住公钥一致；
+    # 没有签名事件时无法归因来源（pubkey_ok=False，不通过）。
+    if pinned:
+        if not res["events_present"]:
+            res["pubkey_ok"] = False
+            res["errors"].append(
+                "已钉公钥（--pubkey）但证据包没有签名事件：仅快照哈希，无签名事件，无法验证来源")
+        else:
+            mismatched = [
+                i for i, ev in enumerate(events)
+                if str(ev.get("pubkey") or "").lower() != pinned
+            ]
+            res["pubkey_ok"] = len(mismatched) == 0
+            if mismatched:
+                res["errors"].append(
+                    "事件公钥与钉住公钥不匹配：events[" + ",".join(str(i) for i in mismatched) + "]")
+    else:
+        res["pubkey_ok"] = None
+
     if not res["events_present"]:
+        if pinned:
+            res["boundary"] = (
+                "仅快照哈希，无签名事件：已钉公钥但包内没有签名事件，无法验证来源；"
+                "快照哈希只证明该 JSON 与本包一致，不证明链上事件或签名可信。"
+            )
+        else:
+            res["boundary"] = (
+                "仅快照哈希，无签名事件：只校验了快照的规范化哈希是否与本包一致，"
+                "不证明链上事件或签名可信。"
+            )
+    elif res["events_failed"] > 0:
         res["boundary"] = (
-            "仅快照哈希，无签名事件：只校验了快照的规范化哈希是否与本包一致，"
-            "不证明链上事件或签名可信。"
+            f"快照哈希{'匹配' if res['hash_ok'] else '不匹配'}；"
+            f"签名事件验签失败 {res['events_failed']}/{res['events_total']}。"
         )
-    elif res["events_failed"] == 0:
+    elif pinned and res["pubkey_ok"] is False:
+        res["boundary"] = (
+            f"快照哈希{'匹配' if res['hash_ok'] else '不匹配'}；"
+            f"签名事件验签 {res['events_verified']}/{res['events_total']}，"
+            "但事件公钥与钉住公钥不一致：来源不可归因到该公钥。"
+        )
+    elif pinned:
+        res["boundary"] = (
+            f"快照哈希{'匹配' if res['hash_ok'] else '不匹配'}；"
+            f"{res['events_total']} 条签名事件已通过 BIP340 验签，"
+            "且事件公钥与钉住公钥一致（来源可归因到该公钥）；仍不证明链上已锚定。"
+        )
+    else:
         res["boundary"] = (
             f"快照哈希{'匹配' if res['hash_ok'] else '不匹配'}；"
             f"{res['events_total']} 条签名事件已通过 BIP340 验签（事件 id 按 Nostr 规则重算一致）。"
             "验签只证明持有对应公钥私钥者签过该事件，未钉公钥时不证明发布者身份，也不证明链上已锚定。"
         )
-    else:
-        res["boundary"] = (
-            f"快照哈希{'匹配' if res['hash_ok'] else '不匹配'}；"
-            f"签名事件验签失败 {res['events_failed']}/{res['events_total']}。"
-        )
 
-    if res["hash_ok"] and (not res["events_present"] or res["events_failed"] == 0):
-        res["exit_code"] = 0
-    else:
-        res["exit_code"] = 2
+    passed = (
+        res["hash_ok"]
+        and (not res["events_present"] or res["events_failed"] == 0)
+        and res["pubkey_ok"] is not False
+    )
+    res["exit_code"] = 0 if passed else 2
     res["ok"] = res["exit_code"] == 0
     return res
 
@@ -613,6 +670,10 @@ def format_verify_text(res: dict) -> str:
             lines.append(f"禁止字段扫描（路径/内部名/令牌）: {mark(res['forbidden_ok'])}")
             lines.append("快照哈希（snapshot_sha256）: " + ("匹配" if res["snapshot_hash_ok"] else "不匹配"))
             lines.append("整包哈希（bundle_sha256）: " + ("匹配" if res["bundle_hash_ok"] else "不匹配"))
+            if res.get("pinned_pubkey"):
+                pk_ok = res.get("pubkey_ok")
+                pk_word = "匹配" if pk_ok is True else ("不匹配" if pk_ok is False else "未检查")
+                lines.append(f"钉住公钥（--pubkey）: {res['pinned_pubkey']} {pk_word}")
             if not res["events_present"]:
                 lines.append("签名事件: 无签名事件——仅快照哈希，无签名事件")
             else:
@@ -691,7 +752,11 @@ def _cmd_fetch(args) -> int:
 
 
 def _cmd_verify(args) -> int:
-    path = args.bundle
+    path = args.bundle or getattr(args, "bundle_opt", "") or ""
+    if not path:
+        print("verify 需要证据包路径：位置参数 <bundle> 或 --bundle <path>", file=sys.stderr)
+        return 3
+    pinned = str(getattr(args, "pubkey", "") or "").strip().lower()
     try:
         text = Path(path).read_text(encoding="utf-8")
     except OSError as exc:
@@ -705,6 +770,7 @@ def _cmd_verify(args) -> int:
             print(json.dumps({"bundle": path, "schema_ok": False, "required_ok": False,
                               "forbidden_ok": False, "snapshot_hash_ok": False,
                               "bundle_hash_ok": False, "hash_ok": False,
+                              "pinned_pubkey": pinned, "pubkey_ok": None,
                               "events_present": False, "events_total": 0,
                               "events_verified": 0, "events_failed": 0,
                               "boundary": "契约不合法，未做任何哈希或验签。",
@@ -713,7 +779,7 @@ def _cmd_verify(args) -> int:
         else:
             print(f"证据包校验：{path}\nschema: (无法解析)\n错误：\n  - {msg}\n结论: 契约不合法 (exit 3)")
         return 3
-    res = verify_bundle(bundle, label=path)
+    res = verify_bundle(bundle, label=path, pubkey=pinned)
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:
@@ -748,8 +814,12 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--timeout", type=float, default=15.0, help="HTTP 超时秒数（默认 15）")
     f.set_defaults(func=_cmd_fetch)
 
-    v = sub.add_parser("verify", help="离线校验证据包：schema/必需字段/哈希/签名事件")
-    v.add_argument("bundle", help="证据包 JSON 文件路径")
+    v = sub.add_parser("verify", help="离线校验证据包：schema/必需字段/哈希/签名事件（可选 --pubkey 钉公钥）")
+    v.add_argument("bundle", nargs="?", default="", help="证据包 JSON 文件路径")
+    v.add_argument("--bundle", dest="bundle_opt", default="",
+                   help="证据包 JSON 文件路径（等价于位置参数，便于复制命令行）")
+    v.add_argument("--pubkey", default="",
+                   help="钉住期望的签名者/实例公钥（64 位 hex x-only；公钥不符或无签名事件退出 2）")
     v.add_argument("--json", action="store_true", help="输出 JSON 结果")
     v.set_defaults(func=_cmd_verify)
     return p

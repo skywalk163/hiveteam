@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import json
 import re
@@ -408,3 +409,131 @@ def test_bundle_built_in_browser_passes_python_verify(proof_text, tmp_path):
     assert degraded["hashes"]["snapshot_sha256"] == ""
     assert degraded["hashes"]["bundle_sha256"] == ""
     assert mod.verify_bundle(degraded)["exit_code"] == 3
+
+
+# ---------------- T-1370：跨实例证据包导入与验签指引 ----------------
+
+
+def check_cross_instance_import(text: str) -> list[str]:
+    issues: list[str] = []
+    low = text.lower()
+    for kw in ('id="bundleFile"', 'type="file"', "FileReader", "readAsText",
+               "导入本地证据包", "导入失败", "未知版本", "哈希不符",
+               "仅快照哈希，无签名事件", "不做 BIP340 验签",
+               "python scripts/evidence_bundle.py verify --bundle", "--pubkey",
+               "不上传", "不冒充链上可信"):
+        if kw not in text:
+            issues.append(f"缺跨实例导入判据：{kw}")
+    if "已验签" in text:
+        issues.append("页面出现假验签文案：已验签")
+    if "验签通过" in text:
+        issues.append("页面出现假验签文案：验签通过")
+    for api in ("FormData", "XMLHttpRequest", "sendBeacon"):
+        if api in text:
+            issues.append(f"导入部分出现上传/网络请求 API（应为纯本地 FileReader）：{api}")
+    if "http://" in low or "https://" in low:
+        issues.append("页面导入了外部地址")
+    return issues
+
+
+def test_proof_cross_instance_import_clean(proof_text):
+    assert check_cross_instance_import(proof_text) == []
+
+
+def test_import_honest_wording_removed_is_red(proof_text):
+    for phrase in ("不做 BIP340 验签", "仅快照哈希，无签名事件", "不冒充链上可信", "不上传"):
+        assert phrase in proof_text, f"页面原本就缺关键词：{phrase}"
+        mutated = proof_text.replace(phrase, "已验签")
+        issues = check_cross_instance_import(mutated)
+        assert any("已验签" in i for i in issues), f"把 {phrase!r} 换成假验签文案后判据没红"
+
+
+def test_import_entry_removed_is_red(proof_text):
+    mutated = proof_text.replace('id="bundleFile"', 'id="filePicker"')
+    issues = check_cross_instance_import(mutated)
+    assert any("bundleFile" in i for i in issues), issues
+
+
+def test_import_no_fake_verification_claim(proof_text):
+    # 页面绝不出现「已验签 / 验签通过」类结论；只给命令行指引
+    assert "已验签" not in proof_text
+    assert "验签通过" not in proof_text
+    assert "python scripts/evidence_bundle.py verify --bundle <file> --pubkey <hex>" in proof_text
+    assert "本页不做 BIP340 验签" in proof_text
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="本机没有 node，跳过 JS 行为检查")
+def test_import_inspect_bundle_behaviour(proof_text, tmp_path):
+    """inspectBundle 纯函数行为：v1 通过解析、v2 未知版本拒绝、缺字段不补造、非对象/非本协议导入失败。"""
+    script = _script_of(proof_text)
+    fn = _js_function(script, "inspectBundle")
+    m = re.search(r"var\s+IMPORT_REQUIRED\s*=\s*\[[^\]]*\];", script)
+    assert m, "缺 IMPORT_REQUIRED 常量"
+    sample = json.loads((ROOT / "contracts" / "fixtures" / "evidence-bundle.sample.json").read_text(encoding="utf-8"))
+    v2 = copy.deepcopy(sample)
+    v2["schema"] = "hiveteam.evidence-bundle/v2"
+    missing = copy.deepcopy(sample)
+    missing.pop("hashes")
+    no_id = copy.deepcopy(sample)
+    no_id["card"] = {"state": "done"}
+    with_events = copy.deepcopy(sample)
+    with_events["events"] = [{"id": "x"}]
+    cases = [sample, v2, missing, no_id, None, [], {"schema": "other/v1"}, with_events]
+    harness = (
+        m.group(0) + "\n" + fn + "\n"
+        + "var cases = " + json.dumps(cases, ensure_ascii=False) + ";\n"
+        + "console.log(JSON.stringify(cases.map(function(c){ var r = inspectBundle(c);"
+        + " return {kind: r.kind, message: r.message, hasEvents: r.hasEvents || false, eventCount: r.eventCount || 0}; })));\n"
+    )
+    p = tmp_path / "import_inspect.js"
+    p.write_text(harness, encoding="utf-8")
+    proc = subprocess.run(["node", str(p)], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    got = json.loads(proc.stdout)
+    assert got[0]["kind"] == "ok" and got[0]["hasEvents"] is False
+    assert "导入成功" in got[0]["message"]
+    assert got[1]["kind"] == "version" and "未知版本" in got[1]["message"]
+    assert got[2]["kind"] == "missing" and "hashes" in got[2]["message"] and "不补造" in got[2]["message"]
+    assert got[3]["kind"] == "missing" and "card.id" in got[3]["message"]
+    assert got[4]["kind"] == "invalid" and "导入失败" in got[4]["message"]
+    assert got[5]["kind"] == "invalid"
+    assert got[6]["kind"] == "invalid"
+    assert got[7]["kind"] == "ok" and got[7]["hasEvents"] is True and got[7]["eventCount"] == 1
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="本机没有 node，跳过 JS 行为检查")
+def test_import_hash_check_behaviour(proof_text, tmp_path):
+    """导入后的哈希校验：正确包两哈希匹配；篡改卡后报哈希不符；WebCrypto 缺失时写未计算。"""
+    script = _script_of(proof_text)
+    fns = "\n".join(_js_function(script, n) for n in ("canonical", "inspectBundle"))
+    m = re.search(r"var\s+IMPORT_REQUIRED\s*=\s*\[[^\]]*\];", script)
+    sample = json.loads((ROOT / "contracts" / "fixtures" / "evidence-bundle.sample.json").read_text(encoding="utf-8"))
+    tampered = copy.deepcopy(sample)
+    tampered["card"]["title"] = "被篡改的标题"
+    harness = (
+        'const nodeCrypto = require("crypto");\n'
+        + m.group(0) + "\n" + fns + "\n"
+        + 'function check(obj){\n'
+        + '  var h = obj.hashes;\n'
+        + '  var snap = nodeCrypto.createHash("sha256").update(canonical(obj.card), "utf8").digest("hex");\n'
+        + '  var clone = JSON.parse(JSON.stringify(obj)); clone.hashes.bundle_sha256 = "";\n'
+        + '  var bh = nodeCrypto.createHash("sha256").update(canonical(clone), "utf8").digest("hex");\n'
+        + '  return {snapOk: snap === h.snapshot_sha256, bundleOk: bh === h.bundle_sha256};\n'
+        + '}\n'
+        + "console.log(JSON.stringify({good: check(" + json.dumps(sample, ensure_ascii=False)
+        + "), bad: check(" + json.dumps(tampered, ensure_ascii=False) + ")}));\n"
+    )
+    p = tmp_path / "import_hash.js"
+    p.write_text(harness, encoding="utf-8")
+    proc = subprocess.run(["node", str(p)], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    got = json.loads(proc.stdout)
+    assert got["good"] == {"snapOk": True, "bundleOk": True}
+    assert got["bad"] == {"snapOk": False, "bundleOk": False}
+    # 页面代码里的诚实文案：哈希不符 / 未知版本 / 未计算 / 仅快照哈希，无签名事件
+    for phrase in ("哈希不符：证据包内容与记录哈希不一致（可能被篡改，不要采信）",
+                   "未知版本：schema ", "哈希校验：未计算（当前上下文没有 WebCrypto，或不是安全上下文），不做哈希判定，不声称通过。",
+                   "包内没有签名事件：仅快照哈希，无签名事件（不冒充链上可信）。"):
+        assert phrase in proof_text, f"导入诚实文案缺失：{phrase}"

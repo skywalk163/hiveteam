@@ -63,6 +63,7 @@
   button:hover{border-color:#31547a;background:#16283f}
   .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:10px}
   .hint{color:var(--dim);font-size:13px;margin-top:8px}
+  #importStatus{white-space:pre-line}
   ul.plain{margin:0;padding-left:18px;display:grid;gap:6px;font-size:14px}
   .empty{border:1px dashed #2a4160;border-radius:var(--radius);padding:20px;background:#0c1727}
   footer.fixed{
@@ -159,9 +160,21 @@
         <button type="button" id="downloadBundle">下载证据包 JSON</button>
         <span class="hint" id="bundleHint"></span>
       </div>
-      <p class="hint" id="bundleNote">hashes 用与上方相同的规范化口径（hiveteam.canonical-json/v1：对象键名升序、数组保序、无多余空白、UTF-8）计算 snapshot_sha256 与 bundle_sha256（把 bundle_sha256 置空串后对整包取 SHA-256）。当前上下文没有 WebCrypto 时 hashes 如实留空并标「未计算」，绝不填假哈希。包内不含 events 字段：仅快照哈希，无签名事件，不冒充链上可信；本页不做跨实例导入。</p>
+      <p class="hint" id="bundleNote">hashes 用与上方相同的规范化口径（hiveteam.canonical-json/v1：对象键名升序、数组保序、无多余空白、UTF-8）计算 snapshot_sha256 与 bundle_sha256（把 bundle_sha256 置空串后对整包取 SHA-256）。当前上下文没有 WebCrypto 时 hashes 如实留空并标「未计算」，绝不填假哈希。包内不含 events 字段：仅快照哈希，无签名事件，不冒充链上可信。</p>
     </section>
   </main>
+
+  <section class="panel" id="importPanel">
+    <h2>导入本地证据包（跨实例互验）</h2>
+    <p class="hint">选一个来自其他 hiveteam 实例的证据包 JSON（hiveteam.evidence-bundle/v1）：本页只在<b>本地浏览器</b>内用 FileReader 解析并展示（不上传、不请求外部地址，也不做跨实例在线拉取）。</p>
+    <div class="row">
+      <label class="hint" for="bundleFile">选择本地证据包文件：</label>
+      <input type="file" id="bundleFile" accept=".json,application/json">
+    </div>
+    <pre id="importFacts" hidden></pre>
+    <p class="hint" id="importStatus" aria-live="polite"></p>
+    <p class="hint" id="importNote">导入后本页只做 schema 版本 / 必需字段 / 哈希（snapshot_sha256 与 bundle_sha256）校验；包内若有签名事件，本页不做 BIP340 验签，不给出通过结论，请用命令行验签：python scripts/evidence_bundle.py verify --bundle &lt;file&gt; --pubkey &lt;hex&gt;（--pubkey 换成你信任的来源实例公钥）。没有签名事件时只报「仅快照哈希，无签名事件」，不冒充链上可信。</p>
+  </section>
 </div>
 
 <footer class="fixed">本页不缓存、不改数据，每次打开都现取 /api/card/&lt;tid&gt;。</footer>
@@ -400,6 +413,134 @@
       : "四段（created / claimed / submitted / finished）都有记录，无缺段。";
   }
 
+  // ---- 跨实例证据包导入（T-1370）：纯本地 FileReader，不上传、不请求外部地址 ----
+  // 本页不做 BIP340 验签：包内有签名事件时只做 schema/哈希校验，并给出命令行验签指引。
+  var IMPORT_REQUIRED = ["schema", "generated_at", "source", "card", "timeline", "verify", "delivery", "hashes"];
+
+  function inspectBundle(obj){
+    if (obj === null || typeof obj !== "object" || Array.isArray(obj)) {
+      return { kind: "invalid", message: "导入失败：证据包顶层必须是 JSON 对象。" };
+    }
+    var schema = obj.schema;
+    if (typeof schema !== "string" || schema.indexOf("hiveteam.evidence-bundle/") !== 0) {
+      return { kind: "invalid", message: "导入失败：不是 hiveteam 证据包（缺 hiveteam.evidence-bundle/ 前缀的 schema）。" };
+    }
+    if (schema !== "hiveteam.evidence-bundle/v1") {
+      return { kind: "version", message: "未知版本：schema " + schema + " 不被本页支持（本页只认 hiveteam.evidence-bundle/v1），已拒绝。" };
+    }
+    var missing = [];
+    IMPORT_REQUIRED.forEach(function(k){ if (!(k in obj)) missing.push(k); });
+    if (missing.length) {
+      return { kind: "missing", message: "导入失败：证据包缺必需字段（不补造）：" + missing.join(", ") };
+    }
+    if (!obj.card || typeof obj.card !== "object" || Array.isArray(obj.card)) {
+      return { kind: "missing", message: "导入失败：card 必须是公开快照对象（不补造）。" };
+    }
+    if (!obj.card.id) {
+      return { kind: "missing", message: "导入失败：证据包缺 card.id（不补造）。" };
+    }
+    if (!obj.hashes || typeof obj.hashes !== "object" || Array.isArray(obj.hashes)) {
+      return { kind: "missing", message: "导入失败：hashes 必须是对象。" };
+    }
+    var evs = Array.isArray(obj.events) ? obj.events : [];
+    var src = (obj.source && typeof obj.source === "object") ? obj.source : {};
+    var del = (obj.delivery && typeof obj.delivery === "object") ? obj.delivery : {};
+    var card = obj.card;
+    var facts = [
+      "schema 版本：" + obj.schema,
+      "来源实例：" + (src.instance ? String(src.instance) : "（未标明）"),
+      "生成时间：" + (obj.generated_at ? String(obj.generated_at) : "（未标明）"),
+      "卡号：" + String(card.id) + " · 状态：" + (card.state ? String(card.state) : "未知") +
+        (card.title ? (" · " + String(card.title)) : ""),
+      "交付：commit " + (del.commit ? String(del.commit).slice(0, 12) : "（无）") +
+        " · result " + (del.result ? String(del.result) : "（无）") +
+        " · finished_at " + (del.finished_at ? String(del.finished_at) : "（无）"),
+      "判据：" + (Array.isArray(obj.verify) ? obj.verify.length : 0) + " 条 · 时间线：" +
+        (Array.isArray(obj.timeline) ? obj.timeline.length : 0) + " 段"
+    ];
+    return {
+      kind: "ok",
+      message: "导入成功：已按 hiveteam.evidence-bundle/v1 解析本地证据包（未上传）。",
+      facts: facts,
+      cardId: String(card.id),
+      hasEvents: evs.length > 0,
+      eventCount: evs.length
+    };
+  }
+
+  function setImportStatus(text, bad){
+    var el = $("importStatus");
+    el.textContent = text;
+    el.className = bad ? "hint err" : "hint";
+  }
+
+  function renderImportedBundle(text, fileName){
+    var obj;
+    try {
+      obj = JSON.parse(text);
+    } catch (e) {
+      $("importFacts").hidden = true;
+      setImportStatus("导入失败：不是合法 JSON 文件（" + fileName + "）。", true);
+      return;
+    }
+    var info = inspectBundle(obj);
+    var factsEl = $("importFacts");
+    if (info.kind !== "ok") {
+      factsEl.hidden = true;
+      setImportStatus(info.message + "（" + fileName + "）", true);
+      return;
+    }
+    factsEl.textContent = info.facts.join("\n") + "\n文件：" + fileName;
+    factsEl.hidden = false;
+    var lines = [info.message];
+    var hashEl = obj.hashes || {};
+    sha256(canonical(obj.card)).then(function(snapHash){
+      if (!snapHash || !(window.crypto && window.crypto.subtle)) {
+        lines.push("哈希校验：未计算（当前上下文没有 WebCrypto，或不是安全上下文），不做哈希判定，不声称通过。");
+        finishImport();
+        return;
+      }
+      var clone = JSON.parse(JSON.stringify(obj));
+      clone.hashes = clone.hashes || {};
+      clone.hashes.bundle_sha256 = "";
+      sha256(canonical(clone)).then(function(bundleHash){
+        var snapOk = (snapHash === hashEl.snapshot_sha256);
+        var bundleOk = (bundleHash === hashEl.bundle_sha256);
+        if (snapOk && bundleOk) {
+          lines.push("哈希校验：快照哈希匹配；整包哈希匹配（只证明该 JSON 与本包一致，不证明链上事件或签名）。");
+        } else {
+          lines.push("哈希不符：证据包内容与记录哈希不一致（可能被篡改，不要采信）——快照哈希" +
+            (snapOk ? "匹配" : "不匹配") + "，整包哈希" + (bundleOk ? "匹配" : "不匹配") + "。");
+        }
+        finishImport();
+      });
+    });
+
+    function finishImport(){
+      if (info.hasEvents) {
+        lines.push("包内含 " + info.eventCount + " 条签名事件：本页不做 BIP340 验签，不给出通过结论；请用命令行验签：python scripts/evidence_bundle.py verify --bundle <file> --pubkey <hex>（--pubkey 换成你信任的来源实例公钥）。");
+      } else {
+        lines.push("包内没有签名事件：仅快照哈希，无签名事件（不冒充链上可信）。");
+      }
+      var joined = lines.join("\n");
+      setImportStatus(joined, joined.indexOf("哈希不符") >= 0);
+    }
+  }
+
+  function handleImportFile(file){
+    if (!file) return;
+    $("importFacts").hidden = true;
+    setImportStatus("正在本地读取 " + file.name + " …（只读本地文件，不上传）", false);
+    var reader = new FileReader();
+    reader.onerror = function(){
+      setImportStatus("导入失败：本地文件读取失败（" + file.name + "）。", true);
+    };
+    reader.onload = function(){
+      renderImportedBundle(String(reader.result == null ? "" : reader.result), file.name);
+    };
+    reader.readAsText(file, "utf-8");
+  }
+
   function renderChecks(c){
     var list = verifyList(c);
     var box = $("checks");
@@ -531,6 +672,12 @@
   }
 
   function boot(){
+    var fileEl = $("bundleFile");
+    if (fileEl) {
+      fileEl.addEventListener("change", function(){
+        handleImportFile(fileEl.files && fileEl.files[0]);
+      });
+    }
     var tid = tidFromUrl();
     if (!tid) {
       show($("stateEmpty"), true);

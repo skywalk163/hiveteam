@@ -741,3 +741,136 @@ def test_cli_exit_codes_end_to_end(eb, tmp_path):
                 "events_verified", "events_failed", "boundary", "errors", "exit_code"):
         assert key in data
     assert data["exit_code"] == 0 and data["events_present"] is False
+
+
+# --------------------------------------------------------------------------
+# T-1370：跨实例证据互验最小锚点（--pubkey / --bundle / 两套独立测试密钥）
+# --------------------------------------------------------------------------
+
+
+def _pub(sk: str) -> str:
+    from comms import keys as ck
+    return ck.pubkey_from_secret(sk)
+
+
+def test_two_independent_instances_bundles_verify_each_other(eb):
+    """两套独立测试密钥 + 两实例卡片 bundle：各自钉自己的公钥互验通过；钉错公钥失败。"""
+    pk_a, pk_b = _pub(TEST_SK_A), _pub(TEST_SK_B)
+    assert pk_a != pk_b
+    card_a = _card(title="A 实例的卡")
+    card_b = _card(title="B 实例的卡")  # 同卡号 T-0942、不同实例（跨实例卡号冲突边界）
+    bundle_a = eb.build_bundle(card_a, instance="instance-a.example", base_url="http://a.example",
+                               now="2026-12-28T08:00:00+00:00", events=[_event(TEST_SK_A, "A 事件")])
+    bundle_b = eb.build_bundle(card_b, instance="instance-b.example", base_url="http://b.example",
+                               now="2026-12-28T08:00:00+00:00", events=[_event(TEST_SK_B, "B 事件")])
+    ra = eb.verify_bundle(bundle_a, pubkey=pk_a)
+    rb = eb.verify_bundle(bundle_b, pubkey=pk_b)
+    assert ra["exit_code"] == 0 and ra["pubkey_ok"] is True and ra["events_verified"] == 1
+    assert rb["exit_code"] == 0 and rb["pubkey_ok"] is True and rb["events_verified"] == 1
+    assert ra["pinned_pubkey"] == pk_a and rb["pinned_pubkey"] == pk_b
+    text = eb.format_verify_text(ra)
+    assert "钉住公钥（--pubkey）" in text and pk_a in text and "匹配" in text
+    assert "已通过 BIP340 验签" in ra["boundary"] and "来源可归因" in ra["boundary"]
+    assert bundle_a["source"]["instance"] == "instance-a.example"
+    assert bundle_b["source"]["instance"] == "instance-b.example"
+
+    # 拿 B 的公钥去验 A 的包：事件本身验签通过，但事件公钥与钉住公钥不符 → exit 2
+    wrong = eb.verify_bundle(bundle_a, pubkey=pk_b)
+    assert wrong["exit_code"] == 2
+    assert wrong["pubkey_ok"] is False
+    assert wrong["events_verified"] == 1 and wrong["events_failed"] == 0
+    assert wrong["snapshot_hash_ok"] is True and wrong["hash_ok"] is True
+    assert any("公钥" in e and "不匹配" in e for e in wrong["errors"])
+    assert "不可归因" in wrong["boundary"]
+
+
+def test_pubkey_pin_without_events_fails_honestly(eb):
+    bundle = eb.build_bundle(_card(), now="2026-12-28T08:00:00+00:00")
+    r0 = eb.verify_bundle(bundle)
+    assert r0["exit_code"] == 0 and r0["pubkey_ok"] is None and r0["pinned_pubkey"] == ""
+    assert "仅快照哈希，无签名事件" in r0["boundary"]
+    # 钉了公钥但包内没有签名事件：无法归因来源 → exit 2，仍如实写「仅快照哈希，无签名事件」
+    r1 = eb.verify_bundle(bundle, pubkey=_pub(TEST_SK_A))
+    assert r1["exit_code"] == 2
+    assert r1["pubkey_ok"] is False
+    assert r1["snapshot_hash_ok"] is True and r1["hash_ok"] is True
+    assert r1["events_present"] is False
+    assert "仅快照哈希，无签名事件" in r1["boundary"]
+    assert any("没有签名事件" in e for e in r1["errors"])
+    text = eb.format_verify_text(r1)
+    assert "钉住公钥（--pubkey）" in text and "不匹配" in text
+    assert "签名事件: 无签名事件——仅快照哈希，无签名事件" in text
+
+
+def test_pinned_pubkey_mixed_events_fails(eb):
+    events = [_event(TEST_SK_A, "A"), _event(TEST_SK_B, "B")]
+    bundle = eb.build_bundle(_card(), now="2026-12-28T08:00:00+00:00", events=events)
+    res = eb.verify_bundle(bundle, pubkey=_pub(TEST_SK_A))
+    assert res["exit_code"] == 2
+    assert res["events_verified"] == 2 and res["events_failed"] == 0
+    assert res["pubkey_ok"] is False
+    assert any("events[1]" in e for e in res["errors"])
+
+
+@pytest.mark.parametrize("bad", ["not-a-pubkey", "0" * 63, "g" * 64, "npub1abc"])
+def test_pinned_pubkey_rejects_invalid_format(eb, bad):
+    bundle = eb.build_bundle(_card(), now="2026-12-28T08:00:00+00:00")
+    res = eb.verify_bundle(bundle, pubkey=bad)
+    assert res["exit_code"] == 3
+    assert res["schema_ok"] is True
+    assert any("--pubkey" in e for e in res["errors"])
+
+
+def test_pinned_pubkey_case_insensitive(eb):
+    pk = _pub(TEST_SK_A)
+    bundle = eb.build_bundle(_card(), now="2026-12-28T08:00:00+00:00", events=[_event(TEST_SK_A)])
+    res = eb.verify_bundle(bundle, pubkey=pk.upper())
+    assert res["exit_code"] == 0
+    assert res["pinned_pubkey"] == pk and res["pubkey_ok"] is True
+
+
+def test_pinned_pubkey_still_catches_tampered_event(eb):
+    pk = _pub(TEST_SK_A)
+    bundle = eb.build_bundle(_card(), now="2026-12-28T08:00:00+00:00", events=[_event(TEST_SK_A)])
+    tampered = copy.deepcopy(bundle)
+    tampered["events"][0]["content"] = "被篡改"
+    res = eb.verify_bundle(tampered, pubkey=pk)
+    assert res["exit_code"] == 2
+    assert res["events_failed"] == 1 and res["pubkey_ok"] is True
+    assert res["bundle_hash_ok"] is False and res["snapshot_hash_ok"] is True
+
+
+def test_verify_cli_bundle_flag_and_pubkey(eb, tmp_path):
+    pk = _pub(TEST_SK_A)
+    bundle = eb.build_bundle(_card(), now="2026-12-28T08:00:00+00:00", events=[_event(TEST_SK_A)])
+    p = tmp_path / "b.json"
+    p.write_text(json.dumps(bundle, ensure_ascii=False), encoding="utf-8")
+    # 页面指引的命令行形式：verify --bundle <file> --pubkey <hex>
+    proc = _run_sub(["verify", "--bundle", str(p), "--pubkey", pk, "--json"])
+    assert proc.returncode == 0, proc.stdout.decode("utf-8", "replace")
+    data = json.loads(proc.stdout.decode("utf-8"))
+    assert data["pubkey_ok"] is True and data["pinned_pubkey"] == pk
+    assert data["events_verified"] == 1 and data["events_failed"] == 0
+    for key in ("schema_ok", "hash_ok", "events_verified", "events_failed", "pubkey_ok",
+                "pinned_pubkey", "boundary", "exit_code"):
+        assert key in data
+    # 错公钥 → exit 2
+    proc2 = _run_sub(["verify", str(p), "--pubkey", _pub(TEST_SK_B)])
+    assert proc2.returncode == 2
+    assert "不匹配" in proc2.stdout.decode("utf-8")
+    # 无事件 + --pubkey → exit 2，且仍写明「仅快照哈希，无签名事件」
+    no_ev = eb.build_bundle(_card(), now="2026-12-28T08:00:00+00:00")
+    p2 = tmp_path / "noev.json"
+    p2.write_text(json.dumps(no_ev, ensure_ascii=False), encoding="utf-8")
+    proc3 = _run_sub(["verify", "--bundle", str(p2), "--pubkey", pk])
+    assert proc3.returncode == 2
+    assert "仅快照哈希，无签名事件" in proc3.stdout.decode("utf-8")
+    # 非法 --pubkey → exit 3
+    proc4 = _run_sub(["verify", "--bundle", str(p), "--pubkey", "zz"])
+    assert proc4.returncode == 3
+
+
+def test_verify_cli_missing_bundle_arg_is_contract_error(eb):
+    rc, out, err = _run(["verify"])
+    assert rc == 3
+    assert "bundle" in err
