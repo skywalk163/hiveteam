@@ -41,6 +41,9 @@ BACKUP_ROOT="${BACKUP_ROOT:-$API_DIR/.deploy-backups}"
 # G6 三页 + OPC 价值页 + 外部接入页（try/proof/report/value/agents）与 dashboard.html 一样有两处副本：Caddy 的 /srv/dashboard
 # 与 API 容器的 --web-dir，漏一处就会出现「Caddy 新、API 旧」的观感分裂。
 FILES=(scripts/dashboard_api.py scripts/agent_inbox.py scripts/agent_token.py scripts/agent_quota.py
+       scripts/public_projection.py scripts/business_view.py scripts/proposals_api.py
+       scripts/proposal_intake.py scripts/validate_contract.py config/business-status-map.json
+       contracts/proposal.schema.json
        web/dashboard.html web/try.html web/proof.html web/report.html web/value.html web/agents.html
        web/build-info.json deploy/proposals.seed.json)
 # T-1161：/agents.html 同样有两处副本（Caddy / API --web-dir），必须一起发。
@@ -48,6 +51,11 @@ FILES=(scripts/dashboard_api.py scripts/agent_inbox.py scripts/agent_token.py sc
 # 只告警不自动改容器启动参数（重建容器需按既有发布流程人工确认）。
 # web/build-info.json 不入库（.gitignore 忽略），由 stage_release() 现生成；"/api/version" 读它。
 # T-1024：必须列进 FILES，否则 targets_for/ src_path 写了也永远不落盘，/api/version 恒 unknown。
+# T-1404：dashboard_api.py 的本地模块依赖一起发，否则增量部署后 ImportError 或缺配置：
+#   public_projection（顶层 import）、business_view（/api/business lazy import，默认读
+#   config/business-status-map.json）、proposals_api（--proposals-file 启动时 import）→
+#   proposal_intake（顶层 import，运行期读 contracts/proposal.schema.json）→
+#   validate_contract（NIP-98 验签 lazy import）。全部为运行时必需，未列可选项。
 
 SRC=""
 STAGE=""
@@ -190,6 +198,14 @@ targets_for() {
     scripts/agent_inbox.py)   printf '%s\n' "$API_DIR/scripts/agent_inbox.py" ;;
     scripts/agent_token.py)   printf '%s\n' "$API_DIR/scripts/agent_token.py" ;;
     scripts/agent_quota.py)   printf '%s\n' "$API_DIR/scripts/agent_quota.py" ;;
+    # T-1404：dashboard_api 的本地模块依赖与业务视图配置，落点与容器内目录结构一致。
+    scripts/public_projection.py) printf '%s\n' "$API_DIR/scripts/public_projection.py" ;;
+    scripts/business_view.py)     printf '%s\n' "$API_DIR/scripts/business_view.py" ;;
+    scripts/proposals_api.py)     printf '%s\n' "$API_DIR/scripts/proposals_api.py" ;;
+    scripts/proposal_intake.py)   printf '%s\n' "$API_DIR/scripts/proposal_intake.py" ;;
+    scripts/validate_contract.py) printf '%s\n' "$API_DIR/scripts/validate_contract.py" ;;
+    config/business-status-map.json) printf '%s\n' "$API_DIR/config/business-status-map.json" ;;
+    contracts/proposal.schema.json) printf '%s\n' "$API_DIR/contracts/proposal.schema.json" ;;
     web/dashboard.html)       printf '%s\n' "$WEB_DIR/dashboard.html" "$API_WEB_DIR/dashboard.html" ;;
     web/try.html)             printf '%s\n' "$WEB_DIR/try.html" "$API_WEB_DIR/try.html" ;;
     web/proof.html)           printf '%s\n' "$WEB_DIR/proof.html" "$API_WEB_DIR/proof.html" ;;
@@ -369,6 +385,8 @@ do_rollback() {
   for rel in "${FILES[@]}"; do
     while read -r dst; do
       [ -f "$dir/$dst" ] || { warn "备份里没有 $dst，保持现状"; continue; }
+      # T-1404：config/ contracts/ 等新目录可能还没建，还原前先补 mkdir -p。
+      mkdir -p "$(dirname "$dst")"
       install -m 644 "$dir/$dst" "$dst"
       log "还原 $dst  $(sha256sum "$dst" | cut -c1-12)"
     done < <(targets_for "$rel")
