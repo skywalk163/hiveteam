@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -91,17 +93,37 @@ def _parse_iso(value):
 # --------------------------------------------------------------------------- #
 # 两项判据
 # --------------------------------------------------------------------------- #
+def _shell_command(script: str, *args) -> list[str]:
+    """定位 POSIX sh：非 Windows 直接 sh；Windows 优先 Git for Windows 的 sh.exe。"""
+    if os.name == "nt":
+        for cand in (r"C:\Program Files\Git\bin\sh.exe",
+                     r"C:\Program Files\Git\usr\bin\sh.exe"):
+            if Path(cand).is_file():
+                return [cand, script, *args]
+        found = shutil.which("sh")
+        if found:
+            if found.lower().endswith((".cmd", ".bat")):
+                return ["cmd", "/c", found, script, *args]
+            return [found, script, *args]
+    return ["sh", script, *args]
+
+
 def run_release_verify(base: str, expect: str, tid: str) -> tuple[bool, str, list[str]]:
     """子进程调用 release_verify.sh（保持 7 项检查的单一来源）。"""
     if not RELEASE_VERIFY.is_file():
         return False, "缺 %s" % RELEASE_VERIFY, []
-    cmd = ["sh", str(RELEASE_VERIFY), "--base", base,
-           "--expect-commit", expect, "--tid", tid]
+    cmd = _shell_command(str(RELEASE_VERIFY), "--base", base,
+                         "--expect-commit", expect, "--tid", tid)
+    env = dict(os.environ)
+    if os.name == "nt":
+        # release_verify.sh 默认找 python3；Windows 上通常是 python
+        env["PYTHON"] = "python" if shutil.which("python") else sys.executable
     # 落临时文件而不是 PIPE：release_verify.sh --selftest 会留一个后台 stub，
     # 用 PIPE 时 capture_output 要等 fd 全关，可能被后台进程拖到超时。
     try:
         with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as fh:
-            proc = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, timeout=180)
+            proc = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, timeout=180,
+                                  env=env)
             fh.seek(0)
             output = fh.read()
     except Exception as exc:  # noqa: BLE001
@@ -149,14 +171,59 @@ def check_freshness(base: str, max_age_min: float) -> tuple[dict, dict]:
     return {"name": name, "ok": True, "detail": detail}, info
 
 
+def check_business_api(base: str) -> dict:
+    """T-1406：GET /api/business → 200 且 JSON 含 groups(list) 与 group 键。"""
+    url = base.rstrip("/") + "/api/business"
+    name = "business_api"
+    status, body = http_get(url, accept="application/json")
+    if status != 200:
+        return {"name": name, "ok": False,
+                "detail": "/api/business 返回 %s（期望 200）" % status}
+    try:
+        data = json.loads(body)
+    except Exception as exc:  # noqa: BLE001
+        return {"name": name, "ok": False,
+                "detail": "/api/business 不是 JSON：%s" % exc}
+    if not isinstance(data, dict):
+        return {"name": name, "ok": False, "detail": "/api/business 顶层不是对象"}
+    groups = data.get("groups")
+    if not isinstance(groups, list):
+        return {"name": name, "ok": False,
+                "detail": "/api/business 缺少 groups 列表（实际：%r）" % (groups,)}
+    if "group" not in data:
+        return {"name": name, "ok": False, "detail": "/api/business 缺少 group 键"}
+    return {"name": name, "ok": True,
+            "detail": "/api/business 200：groups=%d 条，group=%r" % (
+                len(groups), data.get("group"))}
+
+
+def check_business_page(base: str) -> dict:
+    """T-1406：GET /dashboard?view=business → 200 且 HTML 含业务视图标识。"""
+    url = base.rstrip("/") + "/dashboard?view=business"
+    name = "business_page"
+    status, body = http_get(url, accept="text/html")
+    if status != 200:
+        return {"name": name, "ok": False,
+                "detail": "/dashboard?view=business 返回 %s（期望 200）" % status}
+    missing = [mark for mark in ("businessApp", "bizQValidating") if mark not in body]
+    if missing:
+        return {"name": name, "ok": False,
+                "detail": "业务视图页面缺少标识：%s" % ", ".join(missing)}
+    return {"name": name, "ok": True, "detail": "业务视图页面 200，含 businessApp / bizQValidating"}
+
+
 def evaluate(base: str, expect: str, tid: str, max_age_min: float) -> dict:
     base = base.rstrip("/")
     rv_ok, rv_detail, rv_lines = run_release_verify(base, expect, tid)
     fresh, info = check_freshness(base, max_age_min)
+    business_api = check_business_api(base)
+    business_page = check_business_page(base)
     checks = [
         {"name": "release_verify", "ok": rv_ok, "detail": rv_detail,
          "lines": rv_lines[-40:]},
         fresh,
+        business_api,
+        business_page,
     ]
     return {
         "schema": SCHEMA,
@@ -179,7 +246,8 @@ def evaluate(base: str, expect: str, tid: str, max_age_min: float) -> dict:
 class StubState:
     def __init__(self, commit="a1b2c3d4e5f6", contract="hive.v0",
                  version_commit=None, gen_offset_s=30.0, level="ok",
-                 generated_at=None, tid=DEFAULT_TID):
+                 generated_at=None, tid=DEFAULT_TID,
+                 business_api=True, business_page=True):
         self.page_commit = commit
         self.contract = contract
         self.version_commit = commit if version_commit is None else version_commit
@@ -187,6 +255,8 @@ class StubState:
         self.level = level
         self.generated_at = generated_at
         self.tid = tid
+        self.business_api = business_api
+        self.business_page = business_page
 
 
 def _make_handler(state: StubState):
@@ -209,10 +279,21 @@ def _make_handler(state: StubState):
             path = self.path.split("?")[0]
             accept = self.headers.get("Accept") or ""
             if path in ("/dashboard", "/dashboard.html"):
+                extra = ""
+                if state.business_page:
+                    extra = '<div id="businessApp"><span id="bizQValidating"></span></div>'
                 html = ('<html><head><meta name="hiveteam-build" content="%s/%s">'
-                        '</head><body>stub</body></html>'
-                        % (state.page_commit, state.contract))
+                        '</head><body>stub%s</body></html>'
+                        % (state.page_commit, state.contract, extra))
                 self._send(200, html, "text/html; charset=utf-8")
+            elif path == "/api/business":
+                if not state.business_api:
+                    self._send(404, json.dumps({"error": "not_found"}), "application/json")
+                else:
+                    self._send(200, json.dumps({
+                        "group": None,
+                        "groups": [{"name": "fde-v02", "total": 1}],
+                    }), "application/json")
             elif path == "/api/version":
                 self._send(200, json.dumps({
                     "commit": state.version_commit,
@@ -279,6 +360,8 @@ def selftest() -> int:
         ("数据过期（2 小时前）", StubState(commit=commit, gen_offset_s=7200, level="critical"), 1),
         ("时间新鲜但 data_level=critical", StubState(commit=commit, gen_offset_s=30, level="critical"), 1),
         ("generated_at 缺失", StubState(commit=commit, generated_at=""), 1),
+        ("/api/business 缺失", StubState(commit=commit, business_api=False), 1),
+        ("业务视图页面缺标识", StubState(commit=commit, business_page=False), 1),
     ]
     failed = 0
     with tempfile.TemporaryDirectory(prefix="prv-selftest-") as tmp:
