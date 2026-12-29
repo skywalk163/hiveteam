@@ -1577,6 +1577,80 @@ def audit_to_csv(items) -> str:
     return buf.getvalue()
 
 
+SHARE_STATS_SCHEMA = "hiveteam.business-share-stats/v1"
+SHARE_STATS_MAX_JTI = 20
+
+
+def share_stats_series(series, audit_path=None) -> dict:
+    """T-1464：按 series 聚合分享访问审计（只读、纯函数）。
+
+    返回 schema hiveteam.business-share-stats/v1：
+      {"series","total","ok","failed","by_reason":{reason:count},
+       "by_jti":[{"jti","count","ok","failed","last_at"}],"last_at":ISO|null}
+    规则：
+      * 缺文件/无记录 → 全 0 / null / 空数组（200）；坏行由 read_audit 跳过；
+      * by_reason 仅统计失败条目（reason 缺失记 "unknown"）；
+      * by_jti 忽略空 jti，按 count 倒序（并列按 jti 升序），最多返回前 20 条；
+      * last_at 取可解析 `at` 中最新一条的原始字符串。
+    """
+    name = str(series or "").strip()
+    records = read_audit(audit_path)
+    total = 0
+    ok_n = 0
+    failed_n = 0
+    by_reason = {}
+    by_jti = {}
+    last_dt = None
+    last_at = None
+    for rec in records:
+        if str(rec.get("series") or "") != name:
+            continue
+        total += 1
+        is_ok = rec.get("ok") is True
+        at_raw = str(rec.get("at") or "").strip() or None
+        at_dt = parse_audit_time(at_raw) if at_raw else None
+        if at_dt is not None and (last_dt is None or at_dt > last_dt):
+            last_dt = at_dt
+            last_at = at_raw
+        if is_ok:
+            ok_n += 1
+        else:
+            failed_n += 1
+            reason = str(rec.get("reason") or "").strip() or "unknown"
+            by_reason[reason] = by_reason.get(reason, 0) + 1
+        jti = str(rec.get("jti") or "").strip()
+        if jti:
+            slot = by_jti.get(jti)
+            if slot is None:
+                slot = {"jti": jti, "count": 0, "ok": 0, "failed": 0,
+                        "last_at": None, "_last_dt": None}
+                by_jti[jti] = slot
+            slot["count"] += 1
+            if is_ok:
+                slot["ok"] += 1
+            else:
+                slot["failed"] += 1
+            if at_dt is not None and (slot["_last_dt"] is None or at_dt > slot["_last_dt"]):
+                slot["_last_dt"] = at_dt
+                slot["last_at"] = at_raw
+    jti_list = []
+    for slot in sorted(by_jti.values(), key=lambda x: (-x["count"], x["jti"]))[:SHARE_STATS_MAX_JTI]:
+        jti_list.append({
+            "jti": slot["jti"], "count": slot["count"], "ok": slot["ok"],
+            "failed": slot["failed"], "last_at": slot["last_at"],
+        })
+    return {
+        "schema": SHARE_STATS_SCHEMA,
+        "series": name,
+        "total": total,
+        "ok": ok_n,
+        "failed": failed_n,
+        "by_reason": dict(sorted(by_reason.items())),
+        "by_jti": jti_list,
+        "last_at": last_at,
+    }
+
+
 # --------------------------------------------------------------------------- #
 # T-1429：业务健康度指标（纯只读、分母 0/字段缺失一律 null，不造数）
 # --------------------------------------------------------------------------- #
@@ -2020,6 +2094,8 @@ __all__ = [
     "parse_audit_time_range",
     "export_audit",
     "audit_to_csv",
+    "SHARE_STATS_SCHEMA",
+    "share_stats_series",
     "METRICS_SCHEMA",
     "load_signed_at",
     "compute_metrics",

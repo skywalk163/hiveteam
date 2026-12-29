@@ -736,6 +736,9 @@
   .biz-detail-list{display:grid;grid-template-columns:88px 1fr;gap:8px 10px;margin:0;font-size:13px}
   .biz-detail-list dt{color:#666}
   .biz-detail-list dd{margin:0;word-break:break-word}
+  .biz-share-stats{display:flex;flex-wrap:wrap;gap:14px;padding:6px 10px;margin:0 0 8px;border-radius:8px;background:#f6f8fa;border:1px solid #e5e7eb;font-size:12px;color:#333}
+  .biz-share-stats strong{font-weight:600}
+  .biz-stats-item{white-space:nowrap}
   .biz-metric{flex:1 1 120px;min-width:110px;border:1px solid var(--line-soft);border-radius:10px;padding:8px 12px;background:var(--panel-2)}
   .biz-metric-label{display:block;font-size:12px;color:var(--muted)}
   .biz-metric-value{display:block;font-size:17px;font-weight:600;color:var(--text);margin-top:2px}
@@ -4155,14 +4158,31 @@
     });
   }
 
-  function renderBusinessAudit(data) {
+  var bizAuditState = {series: "", audit: null, stats: null};
+
+  function renderBusinessAuditCombined() {
     var wrap = $("bizAuditWrap");
     if (!wrap) return;
     if (bizShareValue) { wrap.hidden = true; wrap.innerHTML = ""; return; }
-    var d = data || {};
+    var hasAudit = bizAuditState.audit !== null;
+    var hasStats = bizAuditState.stats !== null;
+    if (!hasAudit && !hasStats) { wrap.hidden = true; wrap.innerHTML = ""; return; }
+    var html = "";
+    if (hasStats) {
+      var st = bizAuditState.stats || {};
+      html += '<div class="biz-share-stats" id="bizShareStats">' +
+        '<span class="biz-stats-item">总访问：<strong>' + esc(String(st.total || 0)) + '</strong></span>' +
+        '<span class="biz-stats-item">成功：<strong>' + esc(String(st.ok || 0)) + '</strong></span>' +
+        '<span class="biz-stats-item">失败：<strong>' + esc(String(st.failed || 0)) + '</strong></span>' +
+        '<span class="biz-stats-item">最近访问：<strong>' + esc(String(st.last_at || "暂无")) + '</strong></span>' +
+        '</div>';
+    }
+    var d = bizAuditState.audit || {};
     var items = Array.isArray(d.items) ? d.items : [];
-    var html = '<details class="biz-changes" id="bizAudit"><summary>访问审计</summary><div>';
-    if (!items.length) {
+    html += '<details class="biz-changes" id="bizAudit"><summary>访问审计</summary><div>';
+    if (!hasAudit) {
+      html += '<p class="biz-empty">正在加载访问记录…</p>';
+    } else if (!items.length) {
       html += '<p class="biz-empty">暂无访问记录</p>';
     } else {
       html += '<table class="biz-audit-table"><thead><tr><th>时间</th><th>任务组</th><th>会话</th><th>结果</th><th>原因</th></tr></thead><tbody>';
@@ -4180,15 +4200,43 @@
     wrap.hidden = false;
   }
 
-  function loadBusinessAudit() {
+  function renderBusinessAudit(data) {
+    bizAuditState.audit = data || {};
+    renderBusinessAuditCombined();
+  }
+
+  function renderBusinessShareStats(data) {
+    bizAuditState.stats = data || {};
+    renderBusinessAuditCombined();
+  }
+
+  function loadBusinessShareStats(series) {
+    if (bizShareValue || !series) return Promise.resolve();
+    return bizFetch(bizWithTenant("/api/business/share/stats?series=" + encodeURIComponent(series)))
+      .then(renderBusinessShareStats).catch(function () {
+        bizAuditState.stats = null;
+        renderBusinessAuditCombined();
+      });
+  }
+
+  function loadBusinessAudit(series) {
     var wrap = $("bizAuditWrap");
     if (bizShareValue) {
       if (wrap) { wrap.hidden = true; wrap.innerHTML = ""; }
       return Promise.resolve();
     }
-    return bizFetch(bizWithTenant("/api/business/audit?limit=50")).then(renderBusinessAudit).catch(function () {
-      if (wrap) { wrap.hidden = true; wrap.innerHTML = ""; }
+    var s = series || bizSeriesValue || bizSeriesFromUrl() || "";
+    if (s !== bizAuditState.series) {
+      bizAuditState.series = s;
+      bizAuditState.audit = null;
+      bizAuditState.stats = null;
+    }
+    var pAudit = bizFetch(bizWithTenant("/api/business/audit?limit=50")).then(renderBusinessAudit).catch(function () {
+      bizAuditState.audit = null;
+      renderBusinessAuditCombined();
     });
+    var pStats = loadBusinessShareStats(s);
+    return Promise.all([pAudit, pStats]);
   }
 
   function bizCopySummaryText() {
@@ -4285,7 +4333,7 @@
       var auditHidden = $("bizAuditWrap");
       if (auditHidden) { auditHidden.hidden = true; auditHidden.innerHTML = ""; }
     } else {
-      loadBusinessAudit();
+      loadBusinessAudit(groupName);
     }
     bizUpdateExportLink(groupName);
     var head = $("bizGroupHead"), content = $("bizContent");
