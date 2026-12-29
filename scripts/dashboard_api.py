@@ -2260,6 +2260,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/business/health":
             self._handle_business_health(parsed.query)
             return
+        if path == "/api/business/health/history":
+            self._handle_business_health_history(parsed.query)
+            return
         if path == "/api/business/card":
             self._handle_business_card(parsed.query)
             return
@@ -2608,6 +2611,86 @@ class DashboardHandler(BaseHTTPRequestHandler):
             })
             return
         self._send_json(_series_metrics(effective_series))
+
+    def _handle_business_health_history(self, query=""):
+        """T-1508：健康历史趋势 GET /api/business/health/history?series=<组>[&limit=12][&tenant=]。
+
+        返回 {"schema":"hiveteam.business-health-history/v1","series":"…",
+        "points":[{"at","status","failed":["snapshot_recent"]}]}（按时间倒序截断；
+        缺文件空列表）。缺 series → 400 series_required；非法 series → 400 bad_series；
+        limit 非法 → 400 bad_limit；任何带 share → 403 audit_forbidden；
+        可选 tenant 沿用 v0.4 语义。
+        """
+        qs = parse_qs(query or "", keep_blank_values=True)
+        if "share" in qs:
+            self._send_json({"error": "audit_forbidden"}, code=403)
+            return
+        import business_view as _business_view
+        series = (qs.get("series") or [""])[0].strip()
+        if not series:
+            self._send_json({"error": "series_required"}, code=400)
+            return
+        if not _business_view.REPORT_SERIES_RE.fullmatch(series):
+            self._send_error_json(400, "bad_series",
+                                  "series 参数不合法（小写字母/数字/连字符，1-32 位）")
+            return
+        raw_limit = (qs.get("limit") or ["12"])[0].strip()
+        try:
+            limit_val = int(raw_limit)
+        except ValueError:
+            self._send_json({"error": "bad_limit"}, code=400)
+            return
+        if limit_val <= 0 or limit_val > 100:
+            self._send_json({"error": "bad_limit"}, code=400)
+            return
+        tenant_id = (qs.get("tenant") or [""])[0].strip()
+        if tenant_id:
+            scope = _business_view.resolve_tenant_scope(tenant_id, series)
+            if not scope.get("ok"):
+                if scope.get("error") == "tenant_not_found":
+                    self._send_json({"error": "tenant_not_found"}, code=404)
+                else:
+                    self._send_json({"error": "tenant_scope_denied"}, code=403)
+                return
+        self._send_json(_business_view.read_health_history(series, limit=limit_val))
+
+    def _handle_business_health_record_post(self, query=""):
+        """T-1508：显式记一条健康台账 POST /api/business/health/record?series=<组>[&tenant=]。
+
+        任何带 share → 403 audit_forbidden；缺 series 400 series_required；
+        非法 series 400 bad_series；tenant 同口径；成功后返回 {"ok":true,"record":{...}}。
+        """
+        qs = parse_qs(query or "", keep_blank_values=True)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            if 0 < length <= MAX_BODY_BYTES:
+                self.rfile.read(length)
+        except (ValueError, OSError):
+            pass
+        if "share" in qs:
+            self._send_json({"error": "audit_forbidden"}, code=403)
+            return
+        import business_view as _business_view
+        series = (qs.get("series") or [""])[0].strip()
+        if not series:
+            self._send_json({"error": "series_required"}, code=400)
+            return
+        if not _business_view.REPORT_SERIES_RE.fullmatch(series):
+            self._send_error_json(400, "bad_series",
+                                  "series 参数不合法（小写字母/数字/连字符，1-32 位）")
+            return
+        tenant_id = (qs.get("tenant") or [""])[0].strip()
+        if tenant_id:
+            scope = _business_view.resolve_tenant_scope(tenant_id, series)
+            if not scope.get("ok"):
+                if scope.get("error") == "tenant_not_found":
+                    self._send_json({"error": "tenant_not_found"}, code=404)
+                else:
+                    self._send_json({"error": "tenant_scope_denied"}, code=403)
+                return
+        hive_dir = getattr(self.server, "hive_dir", "") or ""
+        entry = _business_view.record_health_ledger(series, hive_dir=hive_dir)
+        self._send_json({"ok": True, "record": entry})
 
     def _handle_business_health(self, query=""):
         """T-1461：业务健康检查 GET /api/business/health?series=<组>[&tenant=][&share=]。
@@ -3523,6 +3606,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/sandbox/submit":
             self._handle_sandbox_submit_post()
+            return
+        if path == "/api/business/health/record":
+            self._handle_business_health_record_post(parsed.query)
             return
         if path != "/api/proposals":
             self._send_error_json(404, "not_found", "只有 POST /api/proposals 可写")

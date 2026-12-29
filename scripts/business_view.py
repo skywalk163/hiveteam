@@ -592,6 +592,94 @@ def check_business_health(series, hive_dir=None, now=None, tenants=None,
     }
 
 
+HEALTH_LEDGER_ENV = "HIVE_BUSINESS_HEALTH_LEDGER"
+DEFAULT_HEALTH_LEDGER_PATH = Path.home() / ".hive" / "business_health.jsonl"
+HEALTH_HISTORY_SCHEMA = "hiveteam.business-health-history/v1"
+
+
+def resolve_health_ledger_path(ledger_path=None) -> Path:
+    """T-1508：健康台账路径：显式 > HIVE_BUSINESS_HEALTH_LEDGER > ~/.hive/business_health.jsonl。"""
+    if ledger_path:
+        return Path(ledger_path)
+    env = (os.environ.get(HEALTH_LEDGER_ENV) or "").strip()
+    if env:
+        return Path(env)
+    return DEFAULT_HEALTH_LEDGER_PATH
+
+
+def record_health_ledger(series, hive_dir=None, now=None, ledger_path=None,
+                         tenants=None, signed_at=None) -> dict:
+    """T-1508：执行一次健康检查并把精简结果追加到健康台账（jsonl，一行一次）。
+
+    行结构：{"at","series","status","checks":[{"name","ok"}]}；写失败不抛异常。
+    """
+    name = str(series or "").strip()
+    now_dt = _health_now(now)
+    health = check_business_health(name, hive_dir=hive_dir, now=now_dt,
+                                   tenants=tenants, signed_at=signed_at)
+    entry = {
+        "at": now_dt.astimezone().isoformat(timespec="seconds"),
+        "series": name,
+        "status": str(health.get("status") or ""),
+        "checks": [{"name": c.get("name"), "ok": bool(c.get("ok"))}
+                   for c in (health.get("checks") or [])],
+    }
+    p = resolve_health_ledger_path(ledger_path)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n")
+    except OSError:
+        pass
+    return entry
+
+
+def read_health_history(series, limit=12, ledger_path=None) -> dict:
+    """T-1508：读健康台账 → {"schema":"hiveteam.business-health-history/v1",
+    "series":"…","points":[{"at","status","failed":[未通过检查名]}]}（按时间倒序截断）。"""
+    name = str(series or "").strip()
+    try:
+        limit_i = int(limit)
+    except (TypeError, ValueError):
+        limit_i = 12
+    if limit_i <= 0:
+        limit_i = 12
+    limit_i = min(limit_i, 100)
+    p = resolve_health_ledger_path(ledger_path)
+    points = []
+    if p.is_file():
+        try:
+            text = p.read_text(encoding="utf-8")
+        except OSError:
+            text = ""
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            if str(rec.get("series") or "").strip() != name:
+                continue
+            checks = rec.get("checks") if isinstance(rec.get("checks"), list) else []
+            failed = []
+            for c in checks:
+                if isinstance(c, dict) and c.get("ok") is False:
+                    failed.append(str(c.get("name") or ""))
+            points.append({
+                "at": str(rec.get("at") or ""),
+                "status": str(rec.get("status") or ""),
+                "failed": failed,
+            })
+    points.sort(key=lambda x: _metric_parse_dt(x["at"]) or datetime.datetime.min.replace(
+        tzinfo=datetime.timezone.utc), reverse=True)
+    points = points[:limit_i]
+    return {"schema": HEALTH_HISTORY_SCHEMA, "series": name, "points": points}
+
+
 def _map_value(status_map, section, key, default=""):
     table = (status_map or {}).get(section) or {}
     val = table.get(key)

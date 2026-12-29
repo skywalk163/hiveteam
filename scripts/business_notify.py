@@ -390,6 +390,19 @@ def run_week(week, series=None, hive_dir=None, dry_run=False, subs_path=None,
         })
     if not dry_run and new_entries:
         write_outbox(existing + new_entries, outbox_path)
+    # T-1508：执行周报时按已检查/指定 series 自动记健康台账
+    health_series = []
+    for r in results:
+        sname = str(r.get("series") or "")
+        if sname and r.get("status") != "inactive" and sname not in health_series:
+            health_series.append(sname)
+    if series_filter and series_filter not in health_series:
+        health_series.append(series_filter)
+    for sname in health_series:
+        try:
+            _business_view.record_health_ledger(sname, hive_dir=hive_dir)
+        except Exception:  # noqa: BLE001 - 健康台账写失败不影响周报生成
+            pass
     return {
         "schema": RUN_SCHEMA,
         "week": wk,
@@ -398,6 +411,7 @@ def run_week(week, series=None, hive_dir=None, dry_run=False, subs_path=None,
         "written": len(new_entries) if not dry_run else 0,
         "duplicates": sum(1 for r in results if r["status"] == "duplicate"),
         "previews": new_entries if dry_run else [],
+        "health_recorded": health_series,
     }
 
 

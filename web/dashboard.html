@@ -1071,6 +1071,7 @@
 
   <div class="biz-content" id="bizContent" hidden>
     <div class="biz-health-bar" id="bizHealthBar" hidden role="status" aria-live="polite"></div>
+    <div class="biz-health-trend" id="bizHealthTrend" hidden></div>
     <section class="biz-metrics" id="bizMetricsBar" hidden aria-label="交付健康度">
       <div class="biz-metric"><span class="biz-metric-label">完成</span><span class="biz-metric-value" id="bizMetricDone">–</span></div>
       <div class="biz-metric"><span class="biz-metric-label">阻塞</span><span class="biz-metric-value" id="bizMetricBlocked">–</span></div>
@@ -4150,6 +4151,42 @@
       .catch(function () { wrap.hidden = true; wrap.innerHTML = ""; });
   }
 
+  function renderBusinessHealthTrend(series, data) {
+    var el = $("bizHealthTrend");
+    if (!el) return;
+    if (bizShareValue) { el.hidden = true; el.textContent = ""; return; }
+    var pts = (data && Array.isArray(data.points)) ? data.points : [];
+    if (!pts.length) {
+      el.textContent = "健康趋势：暂无历史";
+      el.hidden = false;
+      return;
+    }
+    var okCount = 0;
+    pts.forEach(function (p) { if (p && p.status === "ok") okCount += 1; });
+    var summary = "健康趋势（最近 " + pts.length + " 次）：正常 " + okCount +
+      " · 提醒 " + (pts.length - okCount);
+    var latest = pts[0] || {};
+    if (latest.status !== "ok" && Array.isArray(latest.failed) && latest.failed.length) {
+      summary += "；最近告警：" + latest.failed.join("、");
+    }
+    el.textContent = summary;
+    el.hidden = false;
+  }
+
+  function loadBusinessHealthHistory(series) {
+    var el = $("bizHealthTrend");
+    if (!el) return Promise.resolve();
+    if (bizShareValue || !series) {
+      el.hidden = true;
+      el.textContent = "";
+      return Promise.resolve();
+    }
+    return bizFetch(bizWithTenant("/api/business/health/history?series=" +
+      encodeURIComponent(series) + "&limit=12"))
+      .then(function (data) { renderBusinessHealthTrend(series, data); })
+      .catch(function () { el.hidden = true; el.textContent = ""; });
+  }
+
   function bizHistoryUrl(series) {
     var base = "/api/business/history?series=" + encodeURIComponent(series);
     if (bizShareValue) base += "&share=" + encodeURIComponent(bizShareValue);
@@ -4396,6 +4433,7 @@
     loadBusinessMetrics(groupName);
     loadBusinessHistory(groupName);
     loadBusinessHealth(groupName);
+    loadBusinessHealthHistory(groupName);
     loadBusinessSubscriptions(groupName);
     var empty = d.empty === true &&
       !(d.ready || []).length && !(d.blocked || []).length && !(d.out_of_scope || []).length;
@@ -4409,7 +4447,7 @@
     if (content) content.hidden = false;
     var head = $("bizGroupHead");
     if (head) head.hidden = true;
-    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizSubscriptionsWrap", "bizHealthBar", "bizMetricsBar"].forEach(function (id) {
+    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizHealthBar", "bizMetricsBar", "bizSubscriptionsWrap", "bizHealthTrend"].forEach(function (id) {
       var el = $(id);
       if (el) el.hidden = true;
     });
@@ -4426,7 +4464,7 @@
     if (content) content.hidden = false;
     var head = $("bizGroupHead");
     if (head) head.hidden = true;
-    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizSubscriptionsWrap", "bizHealthBar", "bizMetricsBar"].forEach(function (id) {
+    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizHealthBar", "bizMetricsBar", "bizSubscriptionsWrap", "bizHealthTrend"].forEach(function (id) {
       var el = $(id);
       if (el) el.hidden = true;
     });
@@ -4452,7 +4490,7 @@
       bizSetStatus("数据暂时读不到");
       var content = $("bizContent");
       if (content) content.hidden = false;
-      ["bizGroupHead", "bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizSubscriptionsWrap", "bizHealthBar", "bizMetricsBar"].forEach(function (id) {
+      ["bizGroupHead", "bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizHealthBar", "bizMetricsBar", "bizSubscriptionsWrap", "bizHealthTrend"].forEach(function (id) {
         var el = $(id);
         if (el) el.hidden = true;
       });
