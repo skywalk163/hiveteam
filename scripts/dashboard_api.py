@@ -2212,17 +2212,36 @@ class DashboardHandler(BaseHTTPRequestHandler):
         """
         qs = parse_qs(query or "", keep_blank_values=True)
         raw_series = (qs.get("series") or [""])[0].strip()
-        if raw_series and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", raw_series):
-            self._send_error_json(400, "bad_series",
-                                  "series 参数不合法（小写字母/数字/连字符，1-32 位）")
-            return
+        has_share = "share" in qs
+        share_token = (qs.get("share") or [""])[0].strip() if has_share else ""
+        import business_view as _business_view
+
+        if has_share:
+            # T-1397：外部分享令牌校验 + 范围锁组 + 外部投影裁剪
+            import business_share as _business_share
+            try:
+                token_payload = _business_share.verify(share_token)
+            except Exception:  # noqa: BLE001 - 任何失败统一 401，不细说原因
+                self._send_json({"error": "share_invalid"}, code=401)
+                return
+            token_series = str(token_payload.get("series") or "")
+            if raw_series and raw_series != token_series:
+                self._send_json({"error": "share_scope_denied"}, code=403)
+                return
+            effective_series = token_series
+        else:
+            if raw_series and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", raw_series):
+                self._send_error_json(400, "bad_series",
+                                      "series 参数不合法（小写字母/数字/连字符，1-32 位）")
+                return
+            effective_series = raw_series or None
+
         dashboard = self.server.dashboard
         snap = dashboard.peek(wait=getattr(self.server, "first_wait", 0.0))
         if snap is None:
             self._send_error_json(503, "warming", dashboard.last_error() or "首份快照还没取到",
                                   hint="稍后重试；/api/healthz 可看取数状态")
             return
-        import business_view as _business_view
         cards = []
         for c in (getattr(snap, "cards_by_id", {}) or {}).values():
             if isinstance(c, dict):
@@ -2231,10 +2250,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
         map_path = getattr(self.server, "business_map", "") or ""
         status_map = _business_view.load_status_map(map_path or None)
         payload = _business_view.build_business_view(cards, hive_dir, status_map,
-                                                     series=raw_series or None)
+                                                     series=effective_series)
         meta = payload.setdefault("meta", {})
         meta["data_generated_at"] = snap.data_generated_at or None
         meta["task_count"] = len(cards)
+        if has_share:
+            payload = _business_view.external_projection(payload)
         self._send_json(payload)
 
     def _handle_summary(self):

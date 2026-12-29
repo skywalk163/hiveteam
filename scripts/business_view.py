@@ -642,6 +642,90 @@ def build_business_view(cards, hive_dir, status_map=None, series=None) -> dict:
     return out
 
 
+# --------------------------------------------------------------------------- #
+# 外部投影（T-1397）：外部分享只留业务语言，不暴露工程字段
+# --------------------------------------------------------------------------- #
+def _external_ready_item(item: dict) -> dict:
+    out = {
+        "id": _safe(item.get("id")),
+        "title": _safe(item.get("title")),
+        "status": _safe(item.get("status")),
+        "status_label": _safe(item.get("status_label")),
+        "demo_ref": _safe(item.get("demo_ref")),
+        "acceptor": _safe(item.get("acceptor")),
+    }
+    # 后续卡扩展的业务字段（有则保留，均为业务语言 / 已脱敏）
+    for key in ("message", "demo_status", "demo_ref_invalid"):
+        if key in item:
+            out[key] = item.get(key)
+    return out
+
+
+def _external_blocked_item(item: dict) -> dict:
+    return {
+        "id": _safe(item.get("id")),
+        "title": _safe(item.get("title")),
+        "business_reason": _safe(item.get("business_reason")),
+        "reason_text": _safe(item.get("reason_text")),
+        "needs_you": bool(item.get("needs_you")),
+        "needs_you_label": _safe(item.get("needs_you_label")),
+    }
+
+
+def external_projection(payload: dict) -> dict:
+    """T-1397：把 build_business_view 的输出裁剪成外部可见投影（纯函数）。
+
+    只保留业务语言字段：去掉 ready / pending_demo 的 state、card_title、owner 等
+    工程字段，去掉 blocked 的 state、blocked_reason 原文，以及 discovery.ref 等
+    内部路径；其余已脱敏的业务结构（validating / out_of_scope / changes /
+    groups / pending_demo 等）保留，并标记 share.mode=external。
+    """
+    if not isinstance(payload, dict):
+        return {}
+    disc = payload.get("discovery") if isinstance(payload.get("discovery"), dict) else {}
+    external_disc = {
+        "present": bool(disc.get("present")),
+        "status": disc.get("status") or "",
+        "status_raw": _safe(disc.get("status_raw")),
+        "status_label": disc.get("status_label"),
+        "owner_sign": disc.get("owner_sign"),
+    }
+
+    out = {
+        "generated_at": payload.get("generated_at"),
+        "series": payload.get("series"),
+        "group": payload.get("group"),
+        "groups": payload.get("groups") or [],
+        "task_count": payload.get("task_count"),
+        "discovery": external_disc,
+        "validating": payload.get("validating") or {},
+        "ready": [_external_ready_item(x) for x in (payload.get("ready") or [])
+                  if isinstance(x, dict)],
+        "pending_demo": [_external_ready_item(x) for x in (payload.get("pending_demo") or [])
+                         if isinstance(x, dict)],
+        "blocked": [_external_blocked_item(x) for x in (payload.get("blocked") or [])
+                    if isinstance(x, dict)],
+        "out_of_scope": list(payload.get("out_of_scope") or []),
+        "out_of_scope_label": payload.get("out_of_scope_label"),
+        "changes": payload.get("changes") or [],
+        "changes_label": payload.get("changes_label"),
+        "what_validating": payload.get("what_validating"),
+        "what_ready": payload.get("what_ready") or [],
+        "what_blocked": payload.get("what_blocked") or [],
+        "missing_documents": [],  # 内部文档路径不外泄
+        "empty": bool(payload.get("empty")),
+    }
+    # 后续卡新增的业务友好字段（有则透传）
+    for key in ("freshness", "glossary", "stakeholders", "compliance_redlines",
+                "data_quirks", "memory_ignored"):
+        if key in payload:
+            out[key] = payload.get(key)
+    meta_in = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+    out["meta"] = {"data_generated_at": meta_in.get("data_generated_at")}
+    out["share"] = {"mode": "external", "series": out.get("series") or out.get("group") or ""}
+    return out
+
+
 __all__ = [
     "DEFAULT_STATUS_MAP_PATH",
     "load_status_map",
@@ -654,4 +738,5 @@ __all__ = [
     "map_blocked_reason",
     "aggregate_groups",
     "build_business_view",
+    "external_projection",
 ]
