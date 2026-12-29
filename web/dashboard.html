@@ -713,6 +713,9 @@
   .biz-audit-table th,.biz-audit-table td{border-top:1px solid var(--line-soft);padding:5px 8px;text-align:left;vertical-align:top}
   .biz-audit-ok{color:#9fefff}
   .biz-audit-fail{color:#ffb3b3}
+  .biz-diff-row{display:flex;gap:10px;padding:4px 0;font-size:13px;line-height:1.5}
+  .biz-diff-label{flex:none;width:92px;color:var(--muted)}
+  .biz-diff-value{color:var(--text)}
 </style>
 </head>
 <body>
@@ -1071,6 +1074,8 @@
     </details>
 
     <div class="biz-glossary-wrap" id="bizAuditWrap" hidden></div>
+
+    <div class="biz-glossary-wrap" id="bizDiffWrap" hidden></div>
 
     <div class="biz-empty" id="bizEmptyState" hidden>暂无业务数据</div>
   </div>
@@ -3752,6 +3757,53 @@
     wrap.hidden = false;
   }
 
+  function renderBusinessDiff(series, data) {
+    var wrap = $("bizDiffWrap");
+    if (!wrap) return;
+    if (!series) { wrap.hidden = true; wrap.innerHTML = ""; return; }
+    var d = data || {};
+    var html = '<details class="biz-changes" id="bizDiff" open><summary>本周变化</summary><div>';
+    if (!d.available) {
+      html += '<p class="biz-empty">快照不足，暂无周对比</p>';
+    } else {
+      var rows = [
+        ["新增任务", d.cards_added],
+        ["本周完成", d.cards_done],
+        ["新增阻塞", d.newly_blocked],
+        ["新增 demo", d.demo_added],
+        ["减少 demo", d.demo_removed]
+      ];
+      html += '<p class="biz-hint">对比区间：' + esc(d.from || "暂无") + ' → ' + esc(d.to || "暂无") + '</p>';
+      rows.forEach(function (row) {
+        var arr = Array.isArray(row[1]) ? row[1] : [];
+        html += '<div class="biz-diff-row"><span class="biz-diff-label">' + esc(row[0]) + '</span>' +
+          '<span class="biz-diff-value">' + (arr.length ? esc(arr.join("、")) : "暂无") + '</span></div>';
+      });
+    }
+    html += '</div></details>';
+    wrap.innerHTML = html;
+    wrap.hidden = false;
+  }
+
+  function loadBusinessDiff(series) {
+    var wrap = $("bizDiffWrap");
+    if (!series) {
+      if (wrap) { wrap.hidden = true; wrap.innerHTML = ""; }
+      return Promise.resolve();
+    }
+    var path;
+    if (bizShareValue) {
+      path = "/api/business/diff?share=" + encodeURIComponent(bizShareValue) + "&series=" + encodeURIComponent(series);
+    } else {
+      path = "/api/business/diff?series=" + encodeURIComponent(series);
+    }
+    return bizFetch(bizWithTenant(path)).then(function (data) {
+      renderBusinessDiff(series, data);
+    }).catch(function () {
+      if (wrap) { wrap.hidden = true; wrap.innerHTML = ""; }
+    });
+  }
+
   function renderBusinessAudit(data) {
     var wrap = $("bizAuditWrap");
     if (!wrap) return;
@@ -3820,6 +3872,7 @@
     renderBusinessOutOfScope(d.out_of_scope || []);
     renderBusinessChanges(d.changes || []);
     renderBusinessGlossary(d);
+    loadBusinessDiff(groupName);
     var empty = d.empty === true &&
       !(d.ready || []).length && !(d.blocked || []).length && !(d.out_of_scope || []).length;
     if ($("bizEmptyState")) $("bizEmptyState").hidden = !empty;
@@ -3832,7 +3885,7 @@
     if (content) content.hidden = false;
     var head = $("bizGroupHead");
     if (head) head.hidden = true;
-    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap"].forEach(function (id) {
+    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap"].forEach(function (id) {
       var el = $(id);
       if (el) el.hidden = true;
     });
@@ -3849,7 +3902,7 @@
     if (content) content.hidden = false;
     var head = $("bizGroupHead");
     if (head) head.hidden = true;
-    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap"].forEach(function (id) {
+    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap"].forEach(function (id) {
       var el = $(id);
       if (el) el.hidden = true;
     });
@@ -3875,7 +3928,7 @@
       bizSetStatus("数据暂时读不到");
       var content = $("bizContent");
       if (content) content.hidden = false;
-      ["bizGroupHead", "bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap"].forEach(function (id) {
+      ["bizGroupHead", "bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap"].forEach(function (id) {
         var el = $(id);
         if (el) el.hidden = true;
       });

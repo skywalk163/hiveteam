@@ -2140,7 +2140,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "/api/summary", "/api/tasks.json", "/api/stream",
                 "/api/card/<tid>", "/api/leaderboard.json", "/api/proposals",
                 "/api/business", "/api/business/report", "/api/business/audit",
-                "/api/healthz", "/api/version", "/api/metrics"]})
+                "/api/business/diff", "/api/healthz", "/api/version", "/api/metrics"]})
             return
         if path == "/api/healthz":
             snap = self.server.dashboard.cached()
@@ -2207,6 +2207,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/business/audit":
             self._handle_business_audit(parsed.query)
+            return
+        if path == "/api/business/diff":
+            self._handle_business_diff(parsed.query)
             return
         if path == "/api/business":
             self._handle_business(parsed.query)
@@ -2336,6 +2339,56 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if payload is None:
             return
         self._send_json(payload)
+
+    def _handle_business_diff(self, query=""):
+        """T-1426：业务周对比 GET /api/business/diff?series=<组>。
+
+        从快照台账取该组最近两条快照：不足两条 → 200 {"available":false,
+        "reason":"insufficient_snapshots"}；可用 → diff_snapshots 结果。
+        无 series → 400 series_required；share 模式锁 token 所属组（只读、无工程字段）。
+        """
+        qs = parse_qs(query or "", keep_blank_values=True)
+        raw_series = (qs.get("series") or [""])[0].strip()
+        tenant_id = (qs.get("tenant") or [""])[0].strip()
+        has_share = "share" in qs
+        share_token = (qs.get("share") or [""])[0].strip() if has_share else ""
+        effective_series = raw_series
+        if has_share:
+            import business_share as _business_share
+            try:
+                token_payload = _business_share.verify(share_token)
+            except Exception:  # noqa: BLE001 - 统一 401
+                self._send_json({"error": "share_invalid"}, code=401)
+                return
+            token_series = str(token_payload.get("series") or "")
+            if raw_series and raw_series != token_series:
+                self._send_json({"error": "share_scope_denied"}, code=403)
+                return
+            effective_series = token_series
+        if not effective_series:
+            self._send_json({"error": "series_required"}, code=400)
+            return
+        if not has_share and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", effective_series):
+            self._send_error_json(400, "bad_series",
+                                  "series 参数不合法（小写字母/数字/连字符，1-32 位）")
+            return
+        if tenant_id:
+            import business_view as _business_view
+            tenants = _business_view.load_tenants()
+            tenant_cfg = _business_view.find_tenant(tenants, tenant_id)
+            if tenant_cfg is None:
+                self._send_json({"error": "tenant_not_found"}, code=404)
+                return
+            if effective_series not in (tenant_cfg.get("series") or []):
+                err = "share_scope_denied" if has_share else "tenant_scope_denied"
+                self._send_json({"error": err}, code=403)
+                return
+        import business_snapshot as _business_snapshot
+        pairs = _business_snapshot.latest_two(effective_series)
+        if len(pairs) < 2:
+            self._send_json({"available": False, "reason": "insufficient_snapshots"})
+            return
+        self._send_json(_business_snapshot.diff_snapshots(pairs[0], pairs[1]))
 
     def _handle_business_audit(self, query=""):
         """T-1425：内部只读访问审计查询 GET /api/business/audit。
