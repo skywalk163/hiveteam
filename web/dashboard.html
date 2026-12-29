@@ -3439,6 +3439,9 @@
   }
 
   /* ======================= T-1383：业务视图 ?view=business（只读） ======================= */
+  var bizShareValue = "";
+  var BIZ_SHARE_EXPIRED_TEXT = "链接已失效或已撤销，请联系您的对接人";
+
   function isBusinessView() {
     return /(?:^|[?&])view=business(?:&|$)/.test(String(location.search || ""));
   }
@@ -3450,9 +3453,20 @@
     try { return decodeURIComponent(raw).trim(); } catch (e) { return raw.trim(); }
   }
 
+  function bizShareFromUrl() {
+    var m = String(location.search || "").match(/(?:^|[?&])share=([^&]*)/);
+    if (!m) return "";
+    var raw = m[1];
+    try { return decodeURIComponent(raw).trim(); } catch (e) { return raw.trim(); }
+  }
+
   function bizFetch(path) {
     return fetch(path, {cache: "no-store"}).then(function (resp) {
-      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      if (!resp.ok) {
+        var err = new Error("HTTP " + resp.status);
+        err.status = resp.status;
+        throw err;
+      }
       return resp.json();
     });
   }
@@ -3609,7 +3623,7 @@
   function renderBusiness(d) {
     d = d || {};
     var groupName = d.group || d.series || "";
-    renderBizGroupList(d.groups || [], groupName);
+    if (!bizShareValue) renderBizGroupList(d.groups || [], groupName);
     var head = $("bizGroupHead"), content = $("bizContent");
     if (!groupName) {
       if (head) head.hidden = true;
@@ -3664,6 +3678,41 @@
     });
   }
 
+  function showBusinessShareError(message) {
+    bizSetStatus("暂时无法查看");
+    var content = $("bizContent");
+    if (content) content.hidden = false;
+    var head = $("bizGroupHead");
+    if (head) head.hidden = true;
+    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges"].forEach(function (id) {
+      var el = $(id);
+      if (el) el.hidden = true;
+    });
+    var emptyEl = $("bizEmptyState");
+    if (emptyEl) {
+      emptyEl.hidden = false;
+      emptyEl.textContent = message;
+    }
+  }
+
+  function loadSharedBusiness(shareVal) {
+    bizSetStatus("正在加载…");
+    return bizFetch("/api/business?share=" + encodeURIComponent(shareVal)).then(renderBusiness).catch(function (err) {
+      var st = err && err.status;
+      if (st === 401) showBusinessShareError(BIZ_SHARE_EXPIRED_TEXT);
+      else if (st === 403) showBusinessShareError("该链接无权查看此内容，请确认链接是否完整");
+      else showBusinessShareError("业务数据暂时读不到，请稍后刷新页面");
+    });
+  }
+
+  function enterBusinessShareMode() {
+    var picker = $("bizGroupPicker");
+    if (picker) { picker.hidden = true; picker.style.display = "none"; }
+    var back = $("bizBackLink");
+    if (back) { back.hidden = true; back.style.display = "none"; }
+    document.title = "业务进展 · 只读";
+  }
+
   function initBusinessView() {
     var wrap = document.querySelector(".wrap");
     if (wrap) wrap.style.display = "none";
@@ -3671,6 +3720,12 @@
     if (app) app.hidden = false;
     document.title = "业务视图 · 蜂巢任务看板";
     bindBusinessEvents();
+    bizShareValue = bizShareFromUrl();
+    if (bizShareValue) {
+      enterBusinessShareMode();
+      loadSharedBusiness(bizShareValue);
+      return;
+    }
     var series = bizSeriesFromUrl();
     if (series) loadBusiness(series);
     else loadBusinessGroups();
