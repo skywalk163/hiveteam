@@ -997,6 +997,7 @@
       <span class="biz-pill" id="bizStatus" role="status" aria-live="polite">正在加载…</span>
       <span class="biz-pill" id="bizDataTime">数据时刻：–</span>
       <span class="biz-pill" id="bizStaleHint" hidden>数据可能过时</span>
+      <span class="biz-pill" id="bizTenantHint" hidden></span>
       <button type="button" class="biz-link" id="bizRefreshBtn">刷新</button>
       <a class="biz-link" id="bizExportLink" href="/api/business/report" target="_blank" rel="noopener noreferrer" hidden>导出周报</a>
       <a class="biz-link" id="bizBackLink" href="/dashboard">看工程看板 →</a>
@@ -3450,6 +3451,7 @@
 
   /* ======================= T-1383：业务视图 ?view=business（只读） ======================= */
   var bizShareValue = "";
+  var bizTenantValue = "";
   var BIZ_SHARE_EXPIRED_TEXT = "链接已失效或已撤销，请联系您的对接人";
 
   function isBusinessView() {
@@ -3470,12 +3472,27 @@
     try { return decodeURIComponent(raw).trim(); } catch (e) { return raw.trim(); }
   }
 
+  function bizTenantFromUrl() {
+    var m = String(location.search || "").match(/(?:^|[?&])tenant=([^&]*)/);
+    if (!m) return "";
+    var raw = m[1].replace(/\+/g, " ");
+    try { return decodeURIComponent(raw).trim(); } catch (e) { return raw.trim(); }
+  }
+
+  function bizWithTenant(path) {
+    if (!bizTenantValue) return path;
+    return path + (path.indexOf("?") >= 0 ? "&" : "?") + "tenant=" + encodeURIComponent(bizTenantValue);
+  }
+
   function bizFetch(path) {
     return fetch(path, {cache: "no-store"}).then(function (resp) {
       if (!resp.ok) {
         var err = new Error("HTTP " + resp.status);
         err.status = resp.status;
-        throw err;
+        return resp.json().catch(function () { return {}; }).then(function (body) {
+          err.code = (body && body.error) ? String(body.error) : "";
+          throw err;
+        });
       }
       return resp.json();
     });
@@ -3506,7 +3523,10 @@
         var name = btn.getAttribute("data-series") || "";
         if (!name) return;
         try {
-          history.replaceState(null, "", location.pathname + "?view=business&series=" + encodeURIComponent(name));
+          var bizUrl = location.pathname + "?view=business&series=" + encodeURIComponent(name);
+          if (bizTenantValue) bizUrl += "&tenant=" + encodeURIComponent(bizTenantValue);
+          if (bizShareValue) bizUrl += "&share=" + encodeURIComponent(bizShareValue);
+          history.replaceState(null, "", bizUrl);
         } catch (e) { /* 忽略不支持 replaceState 的环境 */ }
         loadBusiness(name);
       });
@@ -3538,9 +3558,26 @@
     if (!name) { link.hidden = true; return; }
     link.hidden = false;
     if (bizShareValue) {
-      link.href = "/api/business/report?share=" + encodeURIComponent(bizShareValue) + "&format=md";
+      link.href = bizWithTenant("/api/business/report?share=" + encodeURIComponent(bizShareValue) + "&format=md");
     } else {
-      link.href = "/api/business/report?series=" + encodeURIComponent(name) + "&format=md";
+      link.href = bizWithTenant("/api/business/report?series=" + encodeURIComponent(name) + "&format=md");
+    }
+  }
+
+  function renderBizTenant(d) {
+    var el = $("bizTenantHint");
+    if (!el) return;
+    var t = d && d.tenant;
+    if (t && (t.name || t.id)) {
+      el.textContent = "租户：" + String(t.name || t.id);
+      el.setAttribute("data-tenant", String(t.id || ""));
+      el.hidden = false;
+    } else if (bizTenantValue) {
+      el.textContent = "租户：" + bizTenantValue;
+      el.setAttribute("data-tenant", bizTenantValue);
+      el.hidden = false;
+    } else {
+      el.hidden = true;
     }
   }
 
@@ -3713,6 +3750,7 @@
     d = d || {};
     var groupName = d.group || d.series || "";
     if (!bizShareValue) renderBizGroupList(d.groups || [], groupName);
+    renderBizTenant(d);
     renderBizFreshness(d);
     bizUpdateExportLink(groupName);
     var head = $("bizGroupHead"), content = $("bizContent");
@@ -3740,37 +3778,21 @@
     bizSetStatus((d.missing_documents || []).length ? "部分业务说明文档尚未准备" : "只读 · 最新快照");
   }
 
-  function loadBusiness(series) {
-    bizSetStatus("正在加载…");
-    return bizFetch("/api/business?series=" + encodeURIComponent(series)).then(renderBusiness).catch(function (err) {
-      bizSetStatus("数据暂时读不到");
-      var content = $("bizContent");
-      if (content) content.hidden = false;
-      ["bizGroupHead", "bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap"].forEach(function (id) {
-        var el = $(id);
-        if (el) el.hidden = true;
-      });
-      var emptyEl = $("bizEmptyState");
-      if (emptyEl) {
-        emptyEl.hidden = false;
-        emptyEl.textContent = "业务数据暂时读不到（" + (err && err.message ? err.message : "网络错误") + "），请稍后刷新页面";
-      }
+  function showBusinessNotice(message, statusText) {
+    bizSetStatus(statusText || "暂时无法查看");
+    var content = $("bizContent");
+    if (content) content.hidden = false;
+    var head = $("bizGroupHead");
+    if (head) head.hidden = true;
+    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap"].forEach(function (id) {
+      var el = $(id);
+      if (el) el.hidden = true;
     });
-  }
-
-  function loadBusinessGroups() {
-    bizSetStatus("正在加载…");
-    var base = "/api/business";
-    return bizFetch(base + "?overview=1").then(function (data) {
-      var rows = (data && data.overview) ? data.overview : ((data && data.groups) || []);
-      renderBizGroupList(rows, "");
-      renderBizFreshness(data || {});
-      bizSetStatus(rows.length ? "请选择任务组" : "暂无业务数据");
-    }).catch(function () {
-      bizSetStatus("数据暂时读不到");
-      var list = $("bizGroupList");
-      if (list) list.innerHTML = '<span class="biz-empty">业务数据暂时读不到，请稍后刷新页面</span>';
-    });
+    var emptyEl = $("bizEmptyState");
+    if (emptyEl) {
+      emptyEl.hidden = false;
+      emptyEl.textContent = message;
+    }
   }
 
   function showBusinessShareError(message) {
@@ -3790,12 +3812,65 @@
     }
   }
 
+  function loadBusiness(series) {
+    bizSetStatus("正在加载…");
+    var bizPath = "/api/business?series=" + encodeURIComponent(series);
+    return bizFetch(bizWithTenant(bizPath)).then(renderBusiness).catch(function (err) {
+      if (err && err.code === "tenant_not_found") {
+        showBusinessNotice("租户不存在或未配置，请检查租户参数", "租户不存在");
+        return;
+      }
+      if (err && err.code === "tenant_scope_denied") {
+        showBusinessNotice("该租户无权查看此任务组，请选择本租户下的任务组", "无权查看该组");
+        return;
+      }
+      bizSetStatus("数据暂时读不到");
+      var content = $("bizContent");
+      if (content) content.hidden = false;
+      ["bizGroupHead", "bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap"].forEach(function (id) {
+        var el = $(id);
+        if (el) el.hidden = true;
+      });
+      var emptyEl = $("bizEmptyState");
+      if (emptyEl) {
+        emptyEl.hidden = false;
+        emptyEl.textContent = "业务数据暂时读不到（" + (err && err.message ? err.message : "网络错误") + "），请稍后刷新页面";
+      }
+    });
+  }
+
+  function loadBusinessGroups() {
+    bizSetStatus("正在加载…");
+    var base = "/api/business";
+    return bizFetch(bizWithTenant(base + "?overview=1")).then(function (data) {
+      var rows = (data && data.overview) ? data.overview : ((data && data.groups) || []);
+      renderBizGroupList(rows, "");
+      renderBizTenant(data || {});
+      renderBizFreshness(data || {});
+      bizSetStatus(rows.length ? "请选择任务组" : "暂无业务数据");
+    }).catch(function (err) {
+      if (err && err.code === "tenant_not_found") {
+        bizSetStatus("租户不存在");
+        var listErr = $("bizGroupList");
+        if (listErr) listErr.innerHTML = '<span class="biz-empty">租户不存在或未配置，请检查租户参数</span>';
+        return;
+      }
+      bizSetStatus("数据暂时读不到");
+      var list = $("bizGroupList");
+      if (list) list.innerHTML = '<span class="biz-empty">业务数据暂时读不到，请稍后刷新页面</span>';
+    });
+  }
+
   function loadSharedBusiness(shareVal) {
     bizSetStatus("正在加载…");
-    return bizFetch("/api/business?share=" + encodeURIComponent(shareVal)).then(renderBusiness).catch(function (err) {
+    var sharedPath = "/api/business?share=" + encodeURIComponent(shareVal);
+    return bizFetch(bizWithTenant(sharedPath)).then(renderBusiness).catch(function (err) {
       var st = err && err.status;
       if (st === 401) showBusinessShareError(BIZ_SHARE_EXPIRED_TEXT);
       else if (st === 403) showBusinessShareError("该链接无权查看此内容，请确认链接是否完整");
+      else if (st === 404 && err && err.code === "tenant_not_found") {
+        showBusinessNotice("租户不存在或未配置，请检查租户参数", "租户不存在");
+      }
       else showBusinessShareError("业务数据暂时读不到，请稍后刷新页面");
     });
   }
@@ -3816,6 +3891,8 @@
     document.title = "业务视图 · 蜂巢任务看板";
     bindBusinessEvents();
     bizShareValue = bizShareFromUrl();
+    bizTenantValue = bizTenantFromUrl();
+    renderBizTenant(null);
     if (bizShareValue) {
       enterBusinessShareMode();
       loadSharedBusiness(bizShareValue);

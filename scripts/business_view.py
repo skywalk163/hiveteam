@@ -143,6 +143,121 @@ def load_status_map(path=None) -> dict:
     return dict(_FALLBACK_STATUS_MAP)
 
 
+# --------------------------------------------------------------------------- #
+# T-1424：多租户过滤（config/tenants.json，hiveteam.tenants/v1）
+# --------------------------------------------------------------------------- #
+DEFAULT_TENANTS_PATH = ROOT_DIR / "config" / "tenants.json"
+TENANTS_ENV = "HIVE_BUSINESS_TENANTS"
+TENANTS_SCHEMA = "hiveteam.tenants/v1"
+
+
+def load_tenants(path=None) -> list:
+    """T-1424：加载租户配置，返回规范化列表 [{tenant, name, series}]。
+
+    优先级：显式 path > 环境变量 HIVE_BUSINESS_TENANTS > 仓库默认
+    `config/tenants.json`（显式指定时不再回落默认，避免测试/部署串配置）。
+    缺失 / 坏 JSON / schema 不符 → 返回 []（不抛异常、不编造租户）。
+    """
+    if path:
+        candidates = [path]
+    else:
+        env = os.environ.get(TENANTS_ENV, "").strip()
+        candidates = [env] if env else [DEFAULT_TENANTS_PATH]
+    for cand in candidates:
+        p = Path(cand)
+        if not p.is_file():
+            continue
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict) or data.get("schema") != TENANTS_SCHEMA:
+            continue
+        tenants = []
+        for item in data.get("tenants") or []:
+            if not isinstance(item, dict):
+                continue
+            tid = str(item.get("tenant") or "").strip()
+            if not tid:
+                continue
+            series = []
+            for s in item.get("series") or []:
+                name = str(s or "").strip()
+                if name and name not in series:
+                    series.append(name)
+            tenants.append({
+                "tenant": tid,
+                "name": str(item.get("name") or tid).strip() or tid,
+                "series": series,
+            })
+        return tenants
+    return []
+
+
+def find_tenant(tenants, tenant_id):
+    """T-1424：按租户 id 查找租户配置；找不到返回 None。"""
+    tid = str(tenant_id or "").strip()
+    if not tid:
+        return None
+    for item in tenants or []:
+        if isinstance(item, dict) and str(item.get("tenant") or "") == tid:
+            return item
+    return None
+
+
+def tenant_for_series(series, tenants=None) -> str | None:
+    """T-1424：反查某个 series 所属租户 id；无归属返回 None。"""
+    name = str(series or "").strip()
+    if not name:
+        return None
+    if tenants is None:
+        tenants = load_tenants()
+    for item in tenants or []:
+        if isinstance(item, dict) and name in (item.get("series") or []):
+            return str(item.get("tenant") or "")
+    return None
+
+
+def filter_by_tenant(payload, tenant, tenants=None) -> dict:
+    """T-1424：按租户裁剪业务视图 payload（纯函数）。
+
+      * tenant 为空 → 原样返回副本（v0.2 行为不变）；
+      * 未知租户 → {"error": "tenant_not_found", "tenant": ...}；
+      * 已选 group/series 不在该租户名下 → {"error": "tenant_scope_denied", ...}；
+      * 其余：groups / overview 只保留该租户 series，并附 tenant 元信息。
+    """
+    if not isinstance(payload, dict):
+        return {}
+    tid = str(tenant or "").strip()
+    if not tid:
+        return dict(payload)
+    if tenants is None:
+        tenants = load_tenants()
+    hit = find_tenant(tenants, tid)
+    if hit is None:
+        return {"error": "tenant_not_found", "tenant": tid}
+    allowed = list(hit.get("series") or [])
+    allowed_set = set(allowed)
+    out = dict(payload)
+    out["tenant"] = {"id": hit["tenant"], "name": hit["name"], "series": allowed}
+    if isinstance(out.get("groups"), list):
+        out["groups"] = [
+            g for g in out["groups"]
+            if isinstance(g, dict)
+            and str(g.get("name") or g.get("series") or "") in allowed_set
+        ]
+    if isinstance(out.get("overview"), list):
+        out["overview"] = [
+            g for g in out["overview"]
+            if isinstance(g, dict)
+            and str(g.get("name") or g.get("series") or "") in allowed_set
+        ]
+    selected = str(out.get("group") or out.get("series") or "").strip()
+    if selected and selected not in allowed_set:
+        return {"error": "tenant_scope_denied", "tenant": out["tenant"], "series": selected}
+    return out
+
+
 def _map_value(status_map, section, key, default=""):
     table = (status_map or {}).get(section) or {}
     val = table.get(key)
@@ -1078,4 +1193,9 @@ __all__ = [
     "external_projection",
     "render_report_markdown",
     "classify_demo_ref",
+    "DEFAULT_TENANTS_PATH",
+    "load_tenants",
+    "find_tenant",
+    "tenant_for_series",
+    "filter_by_tenant",
 ]

@@ -1,0 +1,10 @@
+{
+  "schema": "hiveteam.tenants/v1",
+  "tenants": [
+    {
+      "tenant": "default",
+      "name": "默认租户",
+      "series": ["internal-light"]
+    }
+  ]
+}

@@ -2224,18 +2224,23 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     # -- 具体接口 ---------------------------------------------------------
     def _handle_business(self, query=""):
-        """T-1382：只读业务视图数据层（?series=<组名>）。
+        """T-1382/T-1424：只读业务视图数据层（?series=<组名>&tenant=<租户>）。
 
         只读快照里的卡片详情 + 协调仓 discovery/ 与 plans/，不写任何文件、不接 POST。
         未带 series 时返回组列表；非法 series 返回 400；缺文档返回结构化空态。
+        T-1424：tenant 按 config/tenants.json（HIVE_BUSINESS_TENANTS 可覆盖）过滤，
+        未知租户 404 tenant_not_found；share+tenant 越权 403 share_scope_denied；
+        不带 tenant 时行为与 v0.2 完全一致。
         """
         qs = parse_qs(query or "", keep_blank_values=True)
         raw_series = (qs.get("series") or [""])[0].strip()
         overview_flag = (qs.get("overview") or [""])[0].strip().lower() in ("1", "true", "yes")
+        tenant_id = (qs.get("tenant") or [""])[0].strip()
         has_share = "share" in qs
         share_token = (qs.get("share") or [""])[0].strip() if has_share else ""
         import business_view as _business_view
 
+        token_series = ""
         if has_share:
             # T-1397：外部分享令牌校验 + 范围锁组 + 外部投影裁剪
             import business_share as _business_share
@@ -2245,6 +2250,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "share_invalid"}, code=401)
                 return
             token_series = str(token_payload.get("series") or "")
+
+        tenant_cfg = None
+        tenants_cfg = None
+        if tenant_id:
+            tenants_cfg = _business_view.load_tenants()
+            tenant_cfg = _business_view.find_tenant(tenants_cfg, tenant_id)
+            if tenant_cfg is None:
+                self._send_json({"error": "tenant_not_found"}, code=404)
+                return
+
+        if has_share:
+            if tenant_cfg is not None and token_series not in (tenant_cfg.get("series") or []):
+                self._send_json({"error": "share_scope_denied"}, code=403)
+                return
             if raw_series and raw_series != token_series:
                 self._send_json({"error": "share_scope_denied"}, code=403)
                 return
@@ -2253,6 +2272,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if raw_series and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", raw_series):
                 self._send_error_json(400, "bad_series",
                                       "series 参数不合法（小写字母/数字/连字符，1-32 位）")
+                return
+            if tenant_cfg is not None and raw_series and raw_series not in (tenant_cfg.get("series") or []):
+                self._send_json({"error": "tenant_scope_denied"}, code=403)
                 return
             effective_series = raw_series or None
 
@@ -2269,6 +2291,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
         hive_dir = getattr(self.server, "hive_dir", "") or ""
         map_path = getattr(self.server, "business_map", "") or ""
         status_map = _business_view.load_status_map(map_path or None)
+
+        def _apply_tenant(payload):
+            if tenant_cfg is None:
+                return payload
+            filtered = _business_view.filter_by_tenant(payload, tenant_id, tenants_cfg)
+            if filtered.get("error"):
+                self._send_json({"error": filtered["error"]}, code=403)
+                return None
+            if has_share and isinstance(filtered.get("tenant"), dict):
+                # 外部分享不暴露同租户下其他 series 名
+                filtered["tenant"] = {
+                    "id": filtered["tenant"].get("id"),
+                    "name": filtered["tenant"].get("name"),
+                }
+            return filtered
+
         if overview_flag:
             # T-1399：多组总览（share 模式下只返回令牌所属组，不泄露其他组）
             payload = _business_view.build_overview(cards, hive_dir, status_map)
@@ -2276,6 +2314,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 payload["overview"] = [r for r in (payload.get("overview") or [])
                                        if r.get("name") == effective_series]
                 payload["share"] = {"mode": "external", "series": effective_series}
+            payload = _apply_tenant(payload)
+            if payload is None:
+                return
             payload["freshness"] = _business_view.build_freshness(
                 getattr(snap, "data_generated_at", None) or None)
             self._send_json(payload)
@@ -2288,6 +2329,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         meta["task_count"] = len(cards)
         if has_share:
             payload = _business_view.external_projection(payload)
+        payload = _apply_tenant(payload)
+        if payload is None:
+            return
         self._send_json(payload)
 
     def _handle_business_report(self, query=""):
