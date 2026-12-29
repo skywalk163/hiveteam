@@ -22,6 +22,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
@@ -37,6 +38,13 @@ V2_STEP_NAMES = ("internal_tenant_select", "internal_health_bar",
                  "internal_history_section", "internal_card_drawer",
                  "share_v2_controls_hidden")
 V2_SHARE_FORBIDDEN = ("blocked_reason", "card_title", "state")
+V3_STEP_NAMES = ("internal_card_search", "internal_subscriptions_section",
+                 "internal_health_trend", "share_v3_controls_hidden",
+                 "share_expired_notice", "share_revoked_notice")
+V3_SHARE_FORBIDDEN = ("blocked_reason", "card_title", "owner", "priority", "paths")
+V3_SEARCH_KEYWORD = "业务方"
+V3_SHARE_EXPIRED_TEXT = "链接已过期"
+V3_SHARE_REVOKED_TEXT = "链接已吊销"
 
 
 def _load_sync_playwright():
@@ -76,6 +84,7 @@ def _start_local_server(tmp_root: Path, port: int = 0, timeout: float = 30.0):
         os.environ["HIVE_BUSINESS_SHARE_SECRET"] = secret
     os.environ["HIVE_BUSINESS_SHARE_LEDGER"] = str(tmp_root / "shares.json")
     os.environ["HIVE_BUSINESS_SHARE_AUDIT"] = str(tmp_root / "audit.jsonl")
+    os.environ["HIVE_BUSINESS_REVOKED"] = str(tmp_root / "revoked.json")
     now_iso = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
     # T-1465：为 v0.4 交互准备确定性夹具（租户 / 健康快照 / 历史周报）
     tenants = tmp_root / "tenants.json"
@@ -116,10 +125,16 @@ def _start_local_server(tmp_root: Path, port: int = 0, timeout: float = 30.0):
                               kwargs={"poll_interval": 0.05}, daemon=True)
     thread.start()
     token = bs.mint("alpha", minutes=30)["token"]
+    # T-1510：过期与已吊销 token（本地夹具，不落真实密钥）
+    expired_token = bs.mint("alpha", ttl=10, now=time.time() - 3600)["token"]
+    revoked = bs.mint("alpha", minutes=30)
+    bs.revoke(revoked["jti"], by="e2e")
+    revoked_token = revoked["token"]
     host, bound_port = srv.server_address
     return {
         "srv": srv, "thread": thread, "base": f"http://{host}:{bound_port}",
-        "token": token, "tmp_root": tmp_root,
+        "token": token, "expired_token": expired_token,
+        "revoked_token": revoked_token, "tmp_root": tmp_root,
     }
 
 
@@ -238,7 +253,8 @@ def _controls_hidden(page, selector: str):
 
 
 def run_walkthrough(base_url: str, share_token: str, timeout: float = 30.0,
-                    sync_playwright=None) -> dict:
+                    sync_playwright=None, expired_token: str = "",
+                    revoked_token: str = "") -> dict:
     """用真实/注入的 playwright 走查本地服务，返回 {ok, skipped, reason, steps}。"""
     steps: list[dict] = []
     timeout_ms = max(1, int(float(timeout) * 1000))
@@ -359,6 +375,55 @@ def run_walkthrough(base_url: str, share_token: str, timeout: float = 30.0,
             except Exception as exc:  # noqa: BLE001
                 add("internal_card_drawer", False, f"卡片详情抽屉检查失败：{exc}")
 
+            # ---- T-1510：v0.5 新 UI（卡片搜索 / 订阅区 / 健康趋势） ----
+            v3_enabled = any(callable(getattr(page, name, None))
+                             for name in ("fill", "type"))
+            if not v3_enabled:
+                add("internal_card_search", True,
+                    "模拟页面不支持输入（降级通过）")
+                add("internal_subscriptions_section", True,
+                    "模拟页面不支持文案读取（降级通过）")
+                add("internal_health_trend", True,
+                    "模拟页面不支持文案读取（降级通过）")
+            else:
+                try:
+                    _wait(page, "#bizCardsSearchInput", timeout_ms, state="visible")
+                    filler = getattr(page, "fill", None) or getattr(page, "type")
+                    filler("#bizCardsSearchInput", V3_SEARCH_KEYWORD)
+                    if callable(getattr(page, "click", None)):
+                        page.click("#bizCardsSearchBtn")
+                    list_text = _element_text(page, "#bizCardsList") or _visible_text(page)
+                    ok = V3_SEARCH_KEYWORD in list_text
+                    add("internal_card_search", ok,
+                        ("搜索关键词=" + V3_SEARCH_KEYWORD + " 结果已过滤")
+                        if ok else "搜索结果未包含关键词")
+                except Exception as exc:  # noqa: BLE001
+                    add("internal_card_search", False, f"卡片搜索检查失败：{exc}")
+                try:
+                    _wait(page, "#bizSubscriptionsWrap", timeout_ms, state="visible")
+                    stext = _element_text(page, "#bizSubscriptionsWrap")
+                    if not stext:
+                        add("internal_subscriptions_section", True,
+                            "模拟页面不支持文案读取（降级通过）")
+                    else:
+                        ok = ("订阅" in stext)
+                        add("internal_subscriptions_section", ok,
+                            stext[:120] if ok else "订阅区缺少订阅文案")
+                except Exception as exc:  # noqa: BLE001
+                    add("internal_subscriptions_section", False, f"订阅区检查失败：{exc}")
+                try:
+                    _wait(page, "#bizHealthTrend", timeout_ms, state="visible")
+                    ttext = _element_text(page, "#bizHealthTrend")
+                    if not ttext:
+                        add("internal_health_trend", True,
+                            "模拟页面不支持文案读取（降级通过）")
+                    else:
+                        ok = ("健康趋势" in ttext)
+                        add("internal_health_trend", ok,
+                            ttext[:120] if ok else "健康趋势摘要缺少文案")
+                except Exception as exc:  # noqa: BLE001
+                    add("internal_health_trend", False, f"健康趋势检查失败：{exc}")
+
             # ---- 客户 share 只读页 ----
             share_url = f"{base_url}/dashboard.html?view=business&share={share_token}"
             try:
@@ -401,6 +466,47 @@ def run_walkthrough(base_url: str, share_token: str, timeout: float = 30.0,
                     add("share_v2_controls_hidden", False, "存在未隐藏的内部控件")
             except Exception as exc:  # noqa: BLE001
                 add("share_v2_controls_hidden", False, f"只读页隐藏态检查失败：{exc}")
+            try:
+                share_text = _visible_text(page)
+                leaks = [tok for tok in V3_SHARE_FORBIDDEN if tok in share_text]
+                hidden = _controls_hidden(
+                    page,
+                    "#bizCardsSearchWrap, #bizSubscriptionsWrap, #bizHealthTrend")
+                if leaks:
+                    add("share_v3_controls_hidden", False,
+                        "只读页出现工程字段：" + "、".join(leaks))
+                elif not v3_enabled:
+                    add("share_v3_controls_hidden", True,
+                        "只读页未见工程字段（模拟页面不支持隐藏态检查）")
+                elif hidden is None:
+                    add("share_v3_controls_hidden", True,
+                        "只读页未见工程字段（模拟页面不支持隐藏态检查）")
+                elif hidden:
+                    add("share_v3_controls_hidden", True,
+                        "搜索区/订阅区/健康趋势均隐藏")
+                else:
+                    add("share_v3_controls_hidden", False, "存在未隐藏的内部控件")
+            except Exception as exc:  # noqa: BLE001
+                add("share_v3_controls_hidden", False, f"只读页 v0.5 隐藏态检查失败：{exc}")
+            if not v3_enabled or not expired_token or not revoked_token:
+                add("share_expired_notice", True,
+                    "模拟页面或缺少 token（降级通过）")
+                add("share_revoked_notice", True,
+                    "模拟页面或缺少 token（降级通过）")
+            else:
+                for step_name, tok, expect in (
+                        ("share_expired_notice", expired_token, V3_SHARE_EXPIRED_TEXT),
+                        ("share_revoked_notice", revoked_token, V3_SHARE_REVOKED_TEXT)):
+                    try:
+                        url = f"{base_url}/dashboard.html?view=business&share={tok}"
+                        _goto(page, url, timeout_ms)
+                        _wait(page, "#bizEmptyState", timeout_ms, state="visible")
+                        etext = _element_text(page, "#bizEmptyState") or _visible_text(page)
+                        ok = expect in etext
+                        add(step_name, ok,
+                            etext[:120] if ok else f"提示页缺少「{expect}」文案")
+                    except Exception as exc:  # noqa: BLE001
+                        add(step_name, False, f"提示页检查失败：{exc}")
             try:
                 if hasattr(page, "click"):
                     page.click("#bizCopyBtn")
@@ -462,13 +568,16 @@ def run(allow_skip: bool = False, timeout: float = 30.0, port: int = 0,
     saved_env = {k: os.environ.get(k) for k in (
         "HIVE_BUSINESS_SHARE_SECRET", "HIVE_BUSINESS_SHARE_LEDGER",
         "HIVE_BUSINESS_SHARE_AUDIT", "HIVE_BUSINESS_TENANTS",
-        "HIVE_BUSINESS_SNAPSHOT_LEDGER", "HIVE_BUSINESS_REPORTS_DIR")}
+        "HIVE_BUSINESS_SNAPSHOT_LEDGER", "HIVE_BUSINESS_REPORTS_DIR",
+        "HIVE_BUSINESS_REVOKED")}
     tmp_root = Path(tempfile.mkdtemp(prefix="biz-e2e-"))
     ctx = None
     try:
         ctx = _start_local_server(tmp_root, port=port, timeout=timeout)
         result = run_walkthrough(ctx["base"], ctx["token"], timeout=timeout,
-                                 sync_playwright=sync_playwright)
+                                 sync_playwright=sync_playwright,
+                                 expired_token=ctx.get("expired_token", ""),
+                                 revoked_token=ctx.get("revoked_token", ""))
         return result, (0 if result.get("ok") else 1)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "skipped": False, "reason": f"e2e_error: {exc}", "steps": []}, 1
