@@ -506,7 +506,8 @@ def _build_blocked_item(card, status_map):
     }
 
 
-def build_business_view(cards, hive_dir, status_map=None, series=None) -> dict:
+def build_business_view(cards, hive_dir, status_map=None, series=None,
+                        data_generated_at=None, now=None) -> dict:
     """业务视图数据层主入口。
 
     参数：
@@ -639,7 +640,144 @@ def build_business_view(cards, hive_dir, status_map=None, series=None) -> dict:
          "needs_you_label": b["needs_you_label"]}
         for b in blocked
     ]
+    out["freshness"] = build_freshness(data_generated_at, now=now)
     return out
+
+
+# --------------------------------------------------------------------------- #
+# T-1399：多组总览 + 数据新鲜度
+# --------------------------------------------------------------------------- #
+DEFAULT_STALE_S = 86400
+_TIME_KEYS = ("created", "created_at", "updated_at", "finished_at")
+
+
+def _parse_iso_ts(value):
+    """把 ISO 时间字符串（支持 Z / ±HH:MM）转成 Unix 秒；解析不了返回 None。"""
+    if not value:
+        return None
+    s = str(value).strip()
+    if not s:
+        return None
+    try:
+        from datetime import datetime
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.fromisoformat(s)
+        return dt.timestamp()
+    except Exception:  # noqa: BLE001 - 时间格式不合法按无时刻处理
+        return None
+
+
+def build_freshness(data_generated_at, now=None, stale_s=None) -> dict:
+    """T-1399：数据新鲜度 {data_generated_at, age_seconds, stale}。"""
+    if stale_s is None:
+        raw = os.environ.get("BUSINESS_VIEW_STALE_S", "").strip()
+        try:
+            stale_s = int(raw) if raw else DEFAULT_STALE_S
+        except ValueError:
+            stale_s = DEFAULT_STALE_S
+    if not data_generated_at:
+        return {"data_generated_at": None, "age_seconds": None, "stale": True}
+    ts = _parse_iso_ts(data_generated_at)
+    if ts is None:
+        return {"data_generated_at": str(data_generated_at), "age_seconds": None, "stale": True}
+    now_ts = float(now) if now is not None else time.time()
+    age = max(0, int(now_ts - ts))
+    return {
+        "data_generated_at": str(data_generated_at),
+        "age_seconds": age,
+        "stale": age > stale_s,
+    }
+
+
+def _last_updated_of(group_cards):
+    values = []
+    for card in group_cards:
+        for key in _TIME_KEYS:
+            val = str(card.get(key) or "").strip()
+            if val:
+                values.append(val)
+    if not values:
+        return None
+    # ISO 时间字符串按字典序即时间序；若混格式再退回时间戳比较
+    try:
+        return max(values, key=lambda v: (_parse_iso_ts(v) if _parse_iso_ts(v) is not None else float("-inf"), v))
+    except Exception:  # noqa: BLE001
+        return max(values)
+
+
+def _group_stage(group_name, group_cards, hive_dir, status_map):
+    base = Path(hive_dir) if hive_dir else ROOT_DIR
+    disc_path = base / "discovery" / f"{group_name}.md"
+    if disc_path.is_file():
+        disc = parse_discovery_doc(_read_text(disc_path))
+        raw_status = disc.get("status_raw") or disc.get("status")
+        if raw_status:
+            label = map_discovery_label(raw_status, status_map)
+            if label:
+                return label
+    # 无文档时用卡片阶段（最近更新的一张卡的状态文案），没有则「状态待确认」
+    latest = None
+    latest_key = None
+    for card in group_cards:
+        ts = None
+        for key in _TIME_KEYS:
+            candidate = card.get(key)
+            parsed = _parse_iso_ts(candidate)
+            if parsed is not None and (ts is None or parsed > ts):
+                ts = parsed
+        if latest is None or (ts is not None and (latest_key is None or ts > latest_key)):
+            latest = card
+            latest_key = ts
+    if latest is not None:
+        state = str(latest.get("state") or "").strip()
+        if state:
+            label = map_card_state_label(state, status_map)
+            if label:
+                return label
+    return _label(status_map, "unknown", "状态待确认")
+
+
+def build_overview(cards, hive_dir, status_map=None, now=None) -> dict:
+    """T-1399：多组总览（按组聚合阶段 / 阻塞 / 需要您确认 / 最近更新）。"""
+    if not isinstance(status_map, dict):
+        status_map = load_status_map(status_map)
+    cards = [c for c in (cards or []) if isinstance(c, dict)]
+    groups = aggregate_groups(cards)
+    by_name = {}
+    for card in cards:
+        name = str(card.get("series") or "").strip()
+        if not name:
+            continue
+        by_name.setdefault(name, []).append(card)
+
+    rows = []
+    for g in groups:
+        name = g["name"]
+        group_cards = by_name.get(name, [])
+        needs_you = 0
+        for card in group_cards:
+            if not _is_blocked(card):
+                continue
+            raw_reason = str(card.get("blocked_reason") or "").strip()
+            _, nu = map_blocked_reason(raw_reason, status_map)
+            if nu:
+                needs_you += 1
+        rows.append({
+            "name": name,
+            "total": g["total"],
+            "done": g["done"],
+            "running": g["running"],
+            "blocked": g["blocked"],
+            "needs_you": needs_you,
+            "stage": _group_stage(name, group_cards, hive_dir, status_map),
+            "last_updated": _last_updated_of(group_cards),
+        })
+    rows.sort(key=lambda r: (-r["needs_you"], -r["blocked"], r["name"]))
+    return {
+        "overview": rows,
+        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -738,5 +876,7 @@ __all__ = [
     "map_blocked_reason",
     "aggregate_groups",
     "build_business_view",
+    "build_overview",
+    "build_freshness",
     "external_projection",
 ]

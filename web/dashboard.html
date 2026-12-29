@@ -650,6 +650,7 @@
   .biz-pill{font-size:12.5px;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:5px 10px;white-space:nowrap}
   .biz-link{color:#9fefff;text-decoration:none;font-size:13px;border:1px solid var(--line);border-radius:9px;padding:7px 10px}
   .biz-link:hover{border-color:var(--cyan)}
+  button.biz-link{background:transparent;font-family:inherit;cursor:pointer;line-height:1.2}
   .biz-panel,.biz-q,.biz-persistent,.biz-changes,.biz-group-head{
     border:1px solid var(--line-soft);border-radius:12px;background:rgba(13,24,40,.6);
   }
@@ -991,6 +992,9 @@
     </div>
     <div class="biz-top-right">
       <span class="biz-pill" id="bizStatus" role="status" aria-live="polite">正在加载…</span>
+      <span class="biz-pill" id="bizDataTime">数据时刻：–</span>
+      <span class="biz-pill" id="bizStaleHint" hidden>数据可能过时</span>
+      <button type="button" class="biz-link" id="bizRefreshBtn">刷新</button>
       <a class="biz-link" id="bizBackLink" href="/dashboard">看工程看板 →</a>
     </div>
   </header>
@@ -3489,17 +3493,36 @@
 
   function bindBusinessEvents() {
     var list = $("bizGroupList");
-    if (!list) return;
-    list.addEventListener("click", function (ev) {
-      var btn = ev.target.closest ? ev.target.closest(".biz-group-btn") : null;
-      if (!btn) return;
-      var name = btn.getAttribute("data-series") || "";
-      if (!name) return;
-      try {
-        history.replaceState(null, "", location.pathname + "?view=business&series=" + encodeURIComponent(name));
-      } catch (e) { /* 忽略不支持 replaceState 的环境 */ }
-      loadBusiness(name);
-    });
+    if (list) {
+      list.addEventListener("click", function (ev) {
+        var btn = ev.target.closest ? ev.target.closest(".biz-group-btn") : null;
+        if (!btn) return;
+        var name = btn.getAttribute("data-series") || "";
+        if (!name) return;
+        try {
+          history.replaceState(null, "", location.pathname + "?view=business&series=" + encodeURIComponent(name));
+        } catch (e) { /* 忽略不支持 replaceState 的环境 */ }
+        loadBusiness(name);
+      });
+    }
+    var refresh = $("bizRefreshBtn");
+    if (refresh) refresh.addEventListener("click", function () { refreshBusinessView(); });
+  }
+
+  function refreshBusinessView() {
+    if (bizShareValue) { loadSharedBusiness(bizShareValue); return; }
+    var series = bizSeriesFromUrl();
+    if (series) loadBusiness(series);
+    else loadBusinessGroups();
+  }
+
+  function renderBizFreshness(d) {
+    var f = (d && d.freshness) || {};
+    var dt = f.data_generated_at || (d && d.generated_at) || "";
+    var el = $("bizDataTime");
+    if (el) el.textContent = "数据时刻：" + (dt ? String(dt) : "暂无");
+    var hint = $("bizStaleHint");
+    if (hint) hint.hidden = !(f.stale === true);
   }
 
   function renderBizGroupList(groups, active) {
@@ -3516,7 +3539,11 @@
       return '<button type="button" class="biz-group-btn' + (on ? " active" : "") +
         '" data-series="' + esc(name) + '" aria-pressed="' + (on ? "true" : "false") + '">' +
         '<span class="biz-group-name">' + esc(name || "未命名组") + '</span>' +
-        '<span class="biz-group-meta">任务 ' + num(g.total) + ' · 阻塞 ' + num(g.blocked) + '</span></button>';
+        '<span class="biz-group-meta">任务 ' + num(g.total) + ' · 阻塞 ' + num(g.blocked) +
+        (typeof g.needs_you === "number" ? ' · 需要您确认 ' + num(g.needs_you) : "") +
+        (g.stage ? ' · 阶段 ' + esc(g.stage) : "") +
+        (g.last_updated ? ' · 最近更新 ' + esc(String(g.last_updated)) : "") +
+        '</span></button>';
     }).join("");
   }
 
@@ -3624,6 +3651,7 @@
     d = d || {};
     var groupName = d.group || d.series || "";
     if (!bizShareValue) renderBizGroupList(d.groups || [], groupName);
+    renderBizFreshness(d);
     var head = $("bizGroupHead"), content = $("bizContent");
     if (!groupName) {
       if (head) head.hidden = true;
@@ -3668,9 +3696,12 @@
 
   function loadBusinessGroups() {
     bizSetStatus("正在加载…");
-    return bizFetch("/api/business").then(function (data) {
-      renderBizGroupList((data && data.groups) || [], "");
-      bizSetStatus("请选择任务组");
+    var base = "/api/business";
+    return bizFetch(base + "?overview=1").then(function (data) {
+      var rows = (data && data.overview) ? data.overview : ((data && data.groups) || []);
+      renderBizGroupList(rows, "");
+      renderBizFreshness(data || {});
+      bizSetStatus(rows.length ? "请选择任务组" : "暂无业务数据");
     }).catch(function () {
       bizSetStatus("数据暂时读不到");
       var list = $("bizGroupList");

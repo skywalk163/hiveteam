@@ -170,9 +170,10 @@ def test_group_buttons_show_name_task_count_blocked_count():
     assert "biz-group-name" in fn
     assert "任务 " in fn and "阻塞 " in fn
     assert "aria-pressed" in fn
-    # 未带 series 时先请求组列表
+    # 未带 series 时先请求组列表（T-1399 起走 overview=1 总览接口）
     groups_fn = _func(script, "loadBusinessGroups")
-    assert 'bizFetch("/api/business")' in groups_fn
+    assert '"/api/business' in groups_fn
+    assert "overview=1" in groups_fn
     assert "groups" in groups_fn
 
 

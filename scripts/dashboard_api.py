@@ -2212,6 +2212,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         """
         qs = parse_qs(query or "", keep_blank_values=True)
         raw_series = (qs.get("series") or [""])[0].strip()
+        overview_flag = (qs.get("overview") or [""])[0].strip().lower() in ("1", "true", "yes")
         has_share = "share" in qs
         share_token = (qs.get("share") or [""])[0].strip() if has_share else ""
         import business_view as _business_view
@@ -2249,8 +2250,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
         hive_dir = getattr(self.server, "hive_dir", "") or ""
         map_path = getattr(self.server, "business_map", "") or ""
         status_map = _business_view.load_status_map(map_path or None)
-        payload = _business_view.build_business_view(cards, hive_dir, status_map,
-                                                     series=effective_series)
+        if overview_flag:
+            # T-1399：多组总览（share 模式下只返回令牌所属组，不泄露其他组）
+            payload = _business_view.build_overview(cards, hive_dir, status_map)
+            if has_share:
+                payload["overview"] = [r for r in (payload.get("overview") or [])
+                                       if r.get("name") == effective_series]
+                payload["share"] = {"mode": "external", "series": effective_series}
+            payload["freshness"] = _business_view.build_freshness(
+                getattr(snap, "data_generated_at", None) or None)
+            self._send_json(payload)
+            return
+        payload = _business_view.build_business_view(
+            cards, hive_dir, status_map, series=effective_series,
+            data_generated_at=getattr(snap, "data_generated_at", None) or None)
         meta = payload.setdefault("meta", {})
         meta["data_generated_at"] = snap.data_generated_at or None
         meta["task_count"] = len(cards)
