@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import re
@@ -1131,6 +1132,201 @@ def query_audit(series=None, jti=None, ok=None, limit=50, offset=0, audit_path=N
 
 
 # --------------------------------------------------------------------------- #
+# T-1429：业务健康度指标（纯只读、分母 0/字段缺失一律 null，不造数）
+# --------------------------------------------------------------------------- #
+METRICS_SCHEMA = "hiveteam.business-metrics/v1"
+_METRIC_DURATION_KEYS = ("duration_s", "lead_seconds", "done_seconds")
+
+
+def _metric_number(value):
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    return None
+
+
+def _metric_duration(card):
+    if not isinstance(card, dict):
+        return None
+    for key in _METRIC_DURATION_KEYS:
+        val = _metric_number(card.get(key))
+        if val is not None and val >= 0:
+            return val
+    # 投影后的卡片通常不带 duration_s/lead_seconds，但保留 created/finished_at：
+    # 两者都存在且先后合理时按真实时间差计（仍不估算，缺任一端返回 None）。
+    start_dt = _metric_parse_dt(card.get("created"))
+    end_dt = _metric_parse_dt(card.get("finished_at"))
+    if start_dt is not None and end_dt is not None:
+        delta = (end_dt - start_dt).total_seconds()
+        if delta >= 0:
+            return delta
+    return None
+
+
+def _metric_parse_dt(value):
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt
+
+
+def load_signed_at(hive_dir, series):
+    """T-1429：读 discovery/<series>.sign.json 的签字事件时间（最新 action=sign 的 at）。
+
+    缺文件/坏 JSON/无有效 at → None，不编造。
+    """
+    name = str(series or "").strip()
+    if not name or not hive_dir:
+        return None
+    path = Path(hive_dir) / "discovery" / f"{name}.sign.json"
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    events = data.get("events") if isinstance(data.get("events"), list) else []
+    last_sign = None
+    last_any = None
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        at = ev.get("at")
+        if _metric_parse_dt(at) is None:
+            continue
+        last_any = str(at).strip()
+        if str(ev.get("action") or "").strip().lower() == "sign":
+            last_sign = str(at).strip()
+    return last_sign or last_any
+
+
+def compute_metrics(data) -> dict:
+    """T-1429：按业务视图 payload / 卡片数据计算健康度指标（纯函数）。
+
+    输出 schema hiveteam.business-metrics/v1：
+      series, cards_total, done, blocked, demo_covered_done, demo_coverage,
+      avg_done_seconds, stale_signed_days
+
+    规则：
+      * demo_coverage = demo_covered_done / done（done==0 → None，保留 4 位小数）；
+      * avg_done_seconds 取卡数据已有 duration_s/lead_seconds（无 → None，不估算）；
+      * stale_signed_days 由签字时间 signed_at/discovery.signed_at 与 now（缺省当前时间）
+        计算整天数；签字时间缺失 → None；
+      * 不造数、不改入参。
+
+    data 可为 `build_business_view` 的 payload（含 ready/pending_demo/blocked/task_count，
+    可选 signed_at），也可带 `cards`（list 或 id→card dict）以使用卡片上的时长字段。
+    """
+    data = data if isinstance(data, dict) else {}
+    series = str(data.get("series") or data.get("group") or "").strip() or None
+
+    cards_raw = data.get("cards")
+    cards = None
+    if isinstance(cards_raw, dict):
+        cards = [c for c in cards_raw.values() if isinstance(c, dict)]
+    elif isinstance(cards_raw, list):
+        cards = [c for c in cards_raw if isinstance(c, dict)]
+    if cards is not None and series:
+        cards = [c for c in cards
+                 if not str(c.get("series") or "").strip()
+                 or str(c.get("series") or "").strip() == series]
+
+    if cards is not None:
+        cards_total = len(cards)
+        done_cards = []
+        blocked = 0
+        demo_covered_done = 0
+        for card in cards:
+            state = str(card.get("state") or "").strip().lower()
+            if _is_blocked(card):
+                blocked += 1
+            if state in _DELIVERED_STATES:
+                done_cards.append(card)
+                raw_demo = str(card.get("demo_ref") or "").strip()
+                if raw_demo and classify_demo_ref(raw_demo).get("shape_ok"):
+                    demo_covered_done += 1
+        done = len(done_cards)
+        durations = [d for d in (_metric_duration(c) for c in done_cards) if d is not None]
+    else:
+        ready = data.get("ready") if isinstance(data.get("ready"), list) else None
+        pending = data.get("pending_demo") if isinstance(data.get("pending_demo"), list) else None
+        blocked_list = data.get("blocked") if isinstance(data.get("blocked"), list) else None
+        done_items = []
+        if ready is not None or pending is not None:
+            done_items = [i for i in list(ready or []) + list(pending or []) if isinstance(i, dict)]
+            done = len(done_items)
+            demo_covered_done = sum(1 for i in (ready or []) if isinstance(i, dict))
+        else:
+            done_num = _metric_number(data.get("done"))
+            done = int(done_num) if done_num is not None and done_num >= 0 else 0
+            demo_num = _metric_number(data.get("demo_covered_done"))
+            demo_covered_done = int(demo_num) if demo_num is not None and demo_num >= 0 else 0
+        if blocked_list is not None:
+            blocked = sum(1 for b in blocked_list if isinstance(b, dict))
+        else:
+            blocked_num = _metric_number(data.get("blocked"))
+            blocked = int(blocked_num) if blocked_num is not None and blocked_num >= 0 else 0
+        task_count_num = _metric_number(data.get("task_count"))
+        if task_count_num is not None and task_count_num >= 0:
+            cards_total = int(task_count_num)
+        else:
+            ids = set()
+            for lst in (ready or [], pending or [], blocked_list or []):
+                for it in lst:
+                    if isinstance(it, dict) and it.get("id"):
+                        ids.add(str(it.get("id")))
+            cards_total = len(ids) if ids else max(done, blocked) if (done or blocked) else 0
+        durations = [d for d in (_metric_duration(c) for c in done_items) if d is not None]
+        if not durations and isinstance(data.get("durations"), list):
+            durations = [d for d in (_metric_number(v) for v in data["durations"])
+                         if d is not None and d >= 0]
+
+    demo_coverage = None
+    if done > 0:
+        demo_coverage = round(demo_covered_done / done, 4)
+
+    avg_done_seconds = None
+    if durations:
+        avg_done_seconds = round(sum(durations) / len(durations), 2)
+
+    signed_at = data.get("signed_at")
+    if not signed_at and isinstance(data.get("discovery"), dict):
+        signed_at = data["discovery"].get("signed_at")
+    stale_signed_days = None
+    sign_dt = _metric_parse_dt(signed_at)
+    if sign_dt is not None:
+        now_raw = data.get("now") or data.get("today")
+        now_dt = _metric_parse_dt(now_raw) if now_raw else datetime.datetime.now(datetime.timezone.utc)
+        if now_dt is not None:
+            stale_signed_days = max(0, int((now_dt - sign_dt).total_seconds() // 86400))
+
+    return {
+        "schema": METRICS_SCHEMA,
+        "series": series,
+        "cards_total": cards_total,
+        "done": done,
+        "blocked": blocked,
+        "demo_covered_done": demo_covered_done,
+        "demo_coverage": demo_coverage,
+        "avg_done_seconds": avg_done_seconds,
+        "stale_signed_days": stale_signed_days,
+    }
+
+
+# --------------------------------------------------------------------------- #
 # 外部投影（T-1397）：外部分享只留业务语言，不暴露工程字段
 # --------------------------------------------------------------------------- #
 def _external_ready_item(item: dict) -> dict:
@@ -1310,4 +1506,7 @@ __all__ = [
     "DEFAULT_AUDIT_PATH",
     "read_audit",
     "query_audit",
+    "METRICS_SCHEMA",
+    "load_signed_at",
+    "compute_metrics",
 ]
