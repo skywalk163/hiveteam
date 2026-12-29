@@ -307,7 +307,7 @@ def test_free_text_is_sanitized(tmp_path):
         _card("T-1410", state="done", discovery_status="signed",
               title=r"C:\Users\skywalk\secret\project.xlsx 的报表",
               business_outcome=r"读取 C:\Users\skywalk\secret 与 192.168.1.9 后少做 3 次核对，机器 doubao-win",
-              demo_ref=r"\\192.168.1.9\share\demo.html",
+              demo_ref=r"https://192.168.1.9/share/demo.html",
               result_agent="skywalk"),
         _card("T-1411", state="ready", blocked_reason="等待业务方确认规则（192.168.1.9 上）"),
     ]

@@ -445,6 +445,50 @@ def _none_if_empty(text) -> str:
     return s if s else None
 
 
+# --------------------------------------------------------------------------- #
+# T-1402：demo_ref 形状校验
+# --------------------------------------------------------------------------- #
+_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+
+def classify_demo_ref(ref) -> dict:
+    """T-1402：给 demo_ref 做形状分类。
+
+    返回 {"kind": "url"|"path"|"empty"|"invalid", "shape_ok": bool, "reason": ""}。
+    合法：http(s) URL（host 非空）或仓库内相对路径（无空白/盘符/反斜杠/../
+    协议头/绝对路径）。
+    """
+    s = "" if ref is None else str(ref).strip()
+    if not s:
+        return {"kind": "empty", "shape_ok": False, "reason": "empty"}
+    if any(ch.isspace() for ch in s):
+        return {"kind": "invalid", "shape_ok": False, "reason": "whitespace"}
+    low = s.lower()
+    if low.startswith("http://") or low.startswith("https://"):
+        try:
+            from urllib.parse import urlparse
+            parsed = urlparse(s)
+            host = parsed.hostname
+        except Exception:  # noqa: BLE001
+            host = None
+        if host:
+            return {"kind": "url", "shape_ok": True, "reason": ""}
+        return {"kind": "invalid", "shape_ok": False, "reason": "bad_url"}
+    if _DRIVE_RE.match(s):
+        return {"kind": "invalid", "shape_ok": False, "reason": "drive_letter"}
+    if re.match(r"^[a-z][a-z0-9+.-]*:", low):
+        return {"kind": "invalid", "shape_ok": False, "reason": "bad_scheme"}
+    if s.startswith("\\\\") or s.startswith("//"):
+        return {"kind": "invalid", "shape_ok": False, "reason": "unc_path"}
+    if "\\" in s:
+        return {"kind": "invalid", "shape_ok": False, "reason": "backslash"}
+    if s.startswith("/"):
+        return {"kind": "invalid", "shape_ok": False, "reason": "absolute_path"}
+    if any(part == ".." for part in s.split("/")):
+        return {"kind": "invalid", "shape_ok": False, "reason": "parent_traversal"}
+    return {"kind": "path", "shape_ok": True, "reason": ""}
+
+
 def _load_documents(hive_dir, series):
     base = Path(hive_dir) if hive_dir else ROOT_DIR
     disc_rel = f"discovery/{series}.md"
@@ -567,9 +611,22 @@ def build_business_view(cards, hive_dir, status_map=None, series=None,
         if _is_blocked(card):
             blocked.append(_build_blocked_item(card, status_map))
         if state in _DELIVERED_STATES:
-            demo_ref = str(card.get("demo_ref") or "").strip()
-            if demo_ref:
-                ready.append(_build_ready_item(card, status_map))
+            raw_demo = str(card.get("demo_ref") or "").strip()
+            demo_status = classify_demo_ref(raw_demo)
+            if raw_demo and demo_status["shape_ok"]:
+                item = _build_ready_item(card, status_map)
+                item["demo_status"] = {"kind": demo_status["kind"], "shape_ok": True}
+                ready.append(item)
+            elif raw_demo:
+                # T-1402：形状非法的 demo_ref 绝不进「已能用」，进待补 demo 并标注
+                label = _label(status_map, "pending_demo", "待补 demo")
+                item = _build_ready_item(card, status_map, state_label=label)
+                item["status"] = label
+                item["status_label"] = label
+                item["message"] = label
+                item["demo_status"] = demo_status
+                item["demo_ref_invalid"] = True
+                pending_demo.append(item)
             else:
                 label = _label(status_map, "pending_demo", "待补 demo")
                 item = _build_ready_item(card, status_map, state_label=label)
@@ -950,4 +1007,5 @@ __all__ = [
     "build_freshness",
     "external_projection",
     "render_report_markdown",
+    "classify_demo_ref",
 ]
