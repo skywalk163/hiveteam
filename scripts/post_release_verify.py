@@ -264,6 +264,38 @@ def check_business_metrics(base: str, series: str = DEFAULT_BUSINESS_SERIES) -> 
                 schema, data.get("series"), data.get("done"))}
 
 
+def check_business_health(base: str, series: str = DEFAULT_BUSINESS_SERIES) -> dict:
+    """T-1466：GET /api/business/health?series=<组> → 200 且 schema 匹配 + 含 status 键。
+
+    status=ok/warn 都算通过（健康告警只提示不阻断发布）；HTTP/结构不符才红。
+    """
+    name = "business_health"
+    url = base.rstrip("/") + "/api/business/health?series=" + str(series or "")
+    status, body = http_get(url, accept="application/json")
+    if status != 200:
+        return {"name": name, "ok": False,
+                "detail": "/api/business/health 返回 %s（期望 200）" % status}
+    try:
+        data = json.loads(body)
+    except Exception as exc:  # noqa: BLE001
+        return {"name": name, "ok": False,
+                "detail": "/api/business/health 不是 JSON：%s" % exc}
+    if not isinstance(data, dict):
+        return {"name": name, "ok": False, "detail": "/api/business/health 顶层不是对象"}
+    schema = data.get("schema")
+    if schema != "hiveteam.business-health/v1":
+        return {"name": name, "ok": False,
+                "detail": "/api/business/health schema 不符：%r（期望 hiveteam.business-health/v1）"
+                          % (schema,)}
+    if "status" not in data:
+        return {"name": name, "ok": False,
+                "detail": "/api/business/health 缺少 status 键（实际键：%s）"
+                          % ", ".join(sorted(data.keys())[:8])}
+    return {"name": name, "ok": True,
+            "detail": "/api/business/health 200：schema=%s series=%r status=%r" % (
+                schema, data.get("series", series), data.get("status"))}
+
+
 def evaluate(base: str, expect: str, tid: str, max_age_min: float,
              business_series: str = DEFAULT_BUSINESS_SERIES) -> dict:
     base = base.rstrip("/")
@@ -273,6 +305,7 @@ def evaluate(base: str, expect: str, tid: str, max_age_min: float,
     business_page = check_business_page(base)
     business_diff = check_business_diff(base, business_series)
     business_metrics = check_business_metrics(base, business_series)
+    business_health = check_business_health(base, business_series)
     checks = [
         {"name": "release_verify", "ok": rv_ok, "detail": rv_detail,
          "lines": rv_lines[-40:]},
@@ -281,6 +314,7 @@ def evaluate(base: str, expect: str, tid: str, max_age_min: float,
         business_page,
         business_diff,
         business_metrics,
+        business_health,
     ]
     return {
         "schema": SCHEMA,
@@ -306,7 +340,8 @@ class StubState:
                  version_commit=None, gen_offset_s=30.0, level="ok",
                  generated_at=None, tid=DEFAULT_TID,
                  business_api=True, business_page=True,
-                 business_diff=True, business_metrics=True):
+                 business_diff=True, business_metrics=True,
+                 business_health=True, business_health_status="ok"):
         self.page_commit = commit
         self.contract = contract
         self.version_commit = commit if version_commit is None else version_commit
@@ -318,6 +353,8 @@ class StubState:
         self.business_page = business_page
         self.business_diff = business_diff
         self.business_metrics = business_metrics
+        self.business_health = business_health
+        self.business_health_status = business_health_status
 
 
 def _make_handler(state: StubState):
@@ -374,6 +411,16 @@ def _make_handler(state: StubState):
                         "cards_total": 1, "done": 0, "blocked": 0,
                         "demo_covered_done": 0, "demo_coverage": None,
                         "avg_done_seconds": None, "stale_signed_days": None,
+                    }), "application/json")
+            elif path == "/api/business/health":
+                if not state.business_health:
+                    self._send(404, json.dumps({"error": "not_found"}), "application/json")
+                else:
+                    self._send(200, json.dumps({
+                        "schema": "hiveteam.business-health/v1",
+                        "series": "fde-v03",
+                        "status": state.business_health_status,
+                        "checks": [],
                     }), "application/json")
             elif path == "/api/version":
                 self._send(200, json.dumps({
@@ -445,6 +492,9 @@ def selftest() -> int:
         ("业务视图页面缺标识", StubState(commit=commit, business_page=False), 1),
         ("/api/business/diff 缺失", StubState(commit=commit, business_diff=False), 1),
         ("/api/business/metrics 缺失", StubState(commit=commit, business_metrics=False), 1),
+        ("/api/business/health 缺失", StubState(commit=commit, business_health=False), 1),
+        ("/api/business/health warn 仍算通过",
+         StubState(commit=commit, business_health_status="warn"), 0),
     ]
     failed = 0
     with tempfile.TemporaryDirectory(prefix="prv-selftest-") as tmp:

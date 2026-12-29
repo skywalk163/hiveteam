@@ -52,7 +52,7 @@ def test_green_and_json_report(tmp_path):
     assert data["data_level"] == "ok"
     names = [c["name"] for c in data["checks"]]
     assert names == ["release_verify", "freshness", "business_api", "business_page",
-                    "business_diff", "business_metrics"]
+                    "business_diff", "business_metrics", "business_health"]
     assert all(c["ok"] for c in data["checks"])
 
 

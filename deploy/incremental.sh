@@ -43,6 +43,7 @@ BACKUP_ROOT="${BACKUP_ROOT:-$API_DIR/.deploy-backups}"
 FILES=(scripts/dashboard_api.py scripts/agent_inbox.py scripts/agent_token.py scripts/agent_quota.py
        scripts/public_projection.py scripts/business_view.py scripts/business_share.py
        scripts/business_snapshot.py scripts/business_notify.py
+       scripts/business_audit_prune.py
        scripts/proposals_api.py
        scripts/proposal_intake.py scripts/validate_contract.py
        config/business-status-map.json config/tenants.json
@@ -64,6 +65,12 @@ FILES=(scripts/dashboard_api.py scripts/agent_inbox.py scripts/agent_token.py sc
 #   （/api/business/diff lazy import，读本地快照台账）。business_notify.py 虽不被
 #   dashboard_api import，但它是 v0.3 订阅/outbox/webhook 发送运维工具，一并落盘到
 #   $API_DIR/scripts/ 便于在服务器上执行订阅/发送命令。
+# T-1466（业务视图 v0.4）：
+#   按 dashboard_api 本地 import 闭包核对，v0.4 未新增独立运行时模块（健康检查/历史/
+#   审计导出/租户/卡片详情/分享统计均在 business_view.py 与 dashboard_api.py 内），
+#   既有 business_view / business_share / business_snapshot / business_notify 与
+#   config/tenants.json 继续随发布落盘；新增运维脚本 business_audit_prune.py 用于
+#   服务器上按 --days 清理分享审计（同 business_notify 一并落到 $API_DIR/scripts/）。
 
 SRC=""
 STAGE=""
@@ -215,6 +222,8 @@ targets_for() {
     # 是 v0.3 运维工具脚本；config/tenants.json 是 /api/business* 多租户默认配置。
     scripts/business_snapshot.py) printf '%s\n' "$API_DIR/scripts/business_snapshot.py" ;;
     scripts/business_notify.py)   printf '%s\n' "$API_DIR/scripts/business_notify.py" ;;
+    # T-1466：v0.4 分享审计清理运维工具随看板一起落盘。
+    scripts/business_audit_prune.py) printf '%s\n' "$API_DIR/scripts/business_audit_prune.py" ;;
     config/tenants.json)          printf '%s\n' "$API_DIR/config/tenants.json" ;;
     scripts/proposals_api.py)     printf '%s\n' "$API_DIR/scripts/proposals_api.py" ;;
     scripts/proposal_intake.py)   printf '%s\n' "$API_DIR/scripts/proposal_intake.py" ;;
