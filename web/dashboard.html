@@ -720,6 +720,19 @@
   .biz-metric{flex:1 1 120px;min-width:110px;border:1px solid var(--line-soft);border-radius:10px;padding:8px 12px;background:var(--panel-2)}
   .biz-metric-label{display:block;font-size:12px;color:var(--muted)}
   .biz-metric-value{display:block;font-size:17px;font-weight:600;color:var(--text);margin-top:2px}
+  .biz-copy-status{font-size:12px;color:var(--muted)}
+  .biz-term{border-bottom:1px dotted var(--muted);cursor:help}
+  @media print{
+    body{background:#fff !important;color:#000 !important}
+    .biz-top-right,.biz-pill,.biz-link,button,.biz-groups,#bizGroupPicker,.biz-share-note,#bizShareNote,.biz-hints,.biz-hint,.biz-empty,.biz-copy-status,#bizAuditWrap,#bizChanges,.biz-pending-wrap{display:none !important}
+    .biz-app{background:#fff !important;color:#000 !important;padding:0 !important;margin:0 !important;max-width:none !important}
+    .biz-brand h1,.biz-section-head h2,.biz-field p,.biz-card-title,.biz-blocked-reason,.biz-persistent li{color:#000 !important}
+    .biz-panel,.biz-q,.biz-persistent,.biz-metrics,.biz-card,.biz-blocked-item,.biz-group-head{background:#fff !important;color:#000 !important;border-color:#888 !important;box-shadow:none !important}
+    .biz-q,.biz-persistent,.biz-metrics,.biz-card,.biz-blocked-item,.biz-group-head{break-inside:avoid;page-break-inside:avoid}
+    .biz-content{display:block !important}
+    .biz-metrics{gap:6px}
+    a{color:#000 !important;text-decoration:none !important}
+  }
 </style>
 </head>
 <body>
@@ -1009,6 +1022,8 @@
       <span class="biz-pill" id="bizDataTime">数据时刻：–</span>
       <span class="biz-pill" id="bizStaleHint" hidden>数据可能过时</span>
       <span class="biz-pill" id="bizTenantHint" hidden></span>
+      <button type="button" class="biz-link" id="bizCopyBtn" title="复制三问纯文本摘要">复制摘要</button>
+      <span class="biz-copy-status" id="bizCopyStatus" role="status" aria-live="polite" hidden></span>
       <button type="button" class="biz-link" id="bizRefreshBtn">刷新</button>
       <a class="biz-link" id="bizExportLink" href="/api/business/report" target="_blank" rel="noopener noreferrer" hidden>导出周报</a>
       <a class="biz-link" id="bizBackLink" href="/dashboard">看工程看板 →</a>
@@ -3553,6 +3568,8 @@
         loadBusiness(name);
       });
     }
+    var copyBtn = $("bizCopyBtn");
+    if (copyBtn) copyBtn.addEventListener("click", function () { copyBusinessSummary(); });
     var refresh = $("bizRefreshBtn");
     if (refresh) refresh.addEventListener("click", function () { refreshBusinessView(); });
   }
@@ -3742,7 +3759,9 @@
     if (glossary.length) {
       html += '<table class="biz-glossary-table"><thead><tr><th>术语</th><th>业务含义</th></tr></thead><tbody>';
       glossary.forEach(function (g) {
-        html += '<tr><td>' + esc(g && g.term || "") + '</td><td>' + esc(g && g.meaning || "") + '</td></tr>';
+        var term = esc(g && g.term || "");
+        var meaning = esc(g && g.meaning || "");
+        html += '<tr><td><span class="biz-term" title="' + meaning + '">' + term + '</span></td><td>' + meaning + '</td></tr>';
       });
       html += '</tbody></table>';
     }
@@ -3901,6 +3920,89 @@
     return bizFetch("/api/business/audit?limit=50").then(renderBusinessAudit).catch(function () {
       if (wrap) { wrap.hidden = true; wrap.innerHTML = ""; }
     });
+  }
+
+  function bizCopySummaryText() {
+    function txt(el) { return el ? String(el.textContent || "").replace(/\s+/g, " ").trim() : ""; }
+    function many(sel, root) {
+      var box = (root && root.querySelectorAll) ? root : document;
+      var list = box.querySelectorAll(sel);
+      var out = [];
+      for (var i = 0; i < list.length; i++) { var v = txt(list[i]); if (v) out.push(v); }
+      return out;
+    }
+    var lines = [];
+    var title = txt($("bizGroupTitle"));
+    lines.push("【" + (title || "业务视图") + "】三问摘要");
+    lines.push("");
+    lines.push("正在验证什么：");
+    lines.push("· 假设：" + (txt($("bizHypothesis")) || "暂无"));
+    lines.push("· 最小实验：" + (txt($("bizExperiment")) || "暂无"));
+    lines.push("· 预计结论：" + (txt($("bizExpected")) || "暂无"));
+    lines.push("");
+    lines.push("已经能用什么：");
+    var readyTitles = many("#bizReadyList .biz-card-title");
+    if (readyTitles.length) readyTitles.forEach(function (x) { lines.push("· " + x); });
+    else lines.push("· 暂无已验证可用的结果");
+    var pendingWrap = $("bizPendingWrap");
+    if (pendingWrap && !pendingWrap.hidden) {
+      var pend = many("#bizPendingList .biz-card-title");
+      if (pend.length) lines.push("待补 demo：" + pend.join("、"));
+    }
+    lines.push("");
+    lines.push("卡在等谁：");
+    var blockedTitles = many("#bizBlockedList .biz-card-title");
+    var blockedReasons = many("#bizBlockedList .biz-blocked-reason");
+    if (blockedTitles.length) {
+      blockedTitles.forEach(function (x, i) {
+        lines.push("· " + x + (blockedReasons[i] ? "（" + blockedReasons[i] + "）" : ""));
+      });
+    } else lines.push("· 暂无阻塞");
+    lines.push("");
+    lines.push("本阶段明确不做：");
+    var scope = many("#bizOutOfScopeList li");
+    scope = scope.filter(function (x) { return x && x !== "暂无记录"; });
+    if (scope.length) scope.forEach(function (x) { lines.push("· " + x); });
+    else lines.push("· 暂无记录");
+    return lines.join("\n");
+  }
+
+  function bizLegacyCopy(text) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "readonly");
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    ta.style.top = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  function bizShowCopied(ok) {
+    var hint = $("bizCopyStatus"), btn = $("bizCopyBtn");
+    if (hint) {
+      hint.textContent = ok ? "已复制" : "复制失败，请手动选择文本";
+      hint.hidden = false;
+    }
+    if (btn && ok) btn.textContent = "已复制";
+    if (ok && btn) setTimeout(function () { btn.textContent = "复制摘要"; if (hint) hint.hidden = true; }, 1600);
+  }
+
+  function copyBusinessSummary() {
+    var text = bizCopySummaryText();
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        bizShowCopied(true);
+      }).catch(function () {
+        bizShowCopied(bizLegacyCopy(text));
+      });
+      return;
+    }
+    bizShowCopied(bizLegacyCopy(text));
   }
 
   function renderBusiness(d) {
