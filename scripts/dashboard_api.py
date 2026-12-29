@@ -2139,8 +2139,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json({"service": "hive-dashboard", "endpoints": [
                 "/api/summary", "/api/tasks.json", "/api/stream",
                 "/api/card/<tid>", "/api/leaderboard.json", "/api/proposals",
-                "/api/business", "/api/business/report", "/api/healthz", "/api/version",
-                "/api/metrics"]})
+                "/api/business", "/api/business/report", "/api/business/audit",
+                "/api/healthz", "/api/version", "/api/metrics"]})
             return
         if path == "/api/healthz":
             snap = self.server.dashboard.cached()
@@ -2204,6 +2204,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/business/report":
             self._handle_business_report(parsed.query)
+            return
+        if path == "/api/business/audit":
+            self._handle_business_audit(parsed.query)
             return
         if path == "/api/business":
             self._handle_business(parsed.query)
@@ -2332,6 +2335,46 @@ class DashboardHandler(BaseHTTPRequestHandler):
         payload = _apply_tenant(payload)
         if payload is None:
             return
+        self._send_json(payload)
+
+    def _handle_business_audit(self, query=""):
+        """T-1425：内部只读访问审计查询 GET /api/business/audit。
+
+        参数：series / jti / ok(true|false) / limit(默认50，上限200) / offset。
+        带 share 参数（或任何外部共享上下文）一律 403 audit_forbidden，绝不返回审计内容。
+        """
+        qs = parse_qs(query or "", keep_blank_values=True)
+        if "share" in qs:
+            self._send_json({"error": "audit_forbidden"}, code=403)
+            return
+        import business_view as _business_view
+        series = (qs.get("series") or [""])[0].strip()
+        jti = (qs.get("jti") or [""])[0].strip()
+        ok_raw = (qs.get("ok") or [""])[0].strip()
+        ok_val = None
+        if ok_raw:
+            low = ok_raw.lower()
+            if low in ("true", "1", "yes"):
+                ok_val = True
+            elif low in ("false", "0", "no"):
+                ok_val = False
+            else:
+                self._send_json({"error": "bad_ok"}, code=400)
+                return
+        limit_raw = (qs.get("limit") or [""])[0].strip()
+        offset_raw = (qs.get("offset") or [""])[0].strip()
+        try:
+            limit = int(limit_raw) if limit_raw else 50
+            offset = int(offset_raw) if offset_raw else 0
+            if limit <= 0 or offset < 0:
+                raise ValueError("out_of_range")
+        except ValueError:
+            self._send_json({"error": "bad_pagination"}, code=400)
+            return
+        limit = min(limit, 200)
+        payload = _business_view.query_audit(
+            series=series or None, jti=jti or None, ok=ok_val,
+            limit=limit, offset=offset)
         self._send_json(payload)
 
     def _handle_business_report(self, query=""):

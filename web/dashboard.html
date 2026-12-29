@@ -709,6 +709,10 @@
   .biz-glossary-table th,.biz-glossary-table td{border-top:1px solid var(--line-soft);padding:6px 8px;text-align:left;vertical-align:top}
   .biz-glossary-list{margin:6px 0 10px;padding-left:20px;line-height:1.7;font-size:13px}
   .biz-empty{color:var(--muted);font-size:13.5px}
+  .biz-audit-table{width:100%;border-collapse:collapse;margin:8px 0;font-size:12.5px}
+  .biz-audit-table th,.biz-audit-table td{border-top:1px solid var(--line-soft);padding:5px 8px;text-align:left;vertical-align:top}
+  .biz-audit-ok{color:#9fefff}
+  .biz-audit-fail{color:#ffb3b3}
 </style>
 </head>
 <body>
@@ -1065,6 +1069,8 @@
       <summary>最近调整</summary>
       <div id="bizChangesList"><p class="biz-empty">暂无调整记录</p></div>
     </details>
+
+    <div class="biz-glossary-wrap" id="bizAuditWrap" hidden></div>
 
     <div class="biz-empty" id="bizEmptyState" hidden>暂无业务数据</div>
   </div>
@@ -3746,12 +3752,54 @@
     wrap.hidden = false;
   }
 
+  function renderBusinessAudit(data) {
+    var wrap = $("bizAuditWrap");
+    if (!wrap) return;
+    if (bizShareValue) { wrap.hidden = true; wrap.innerHTML = ""; return; }
+    var d = data || {};
+    var items = Array.isArray(d.items) ? d.items : [];
+    var html = '<details class="biz-changes" id="bizAudit"><summary>访问审计</summary><div>';
+    if (!items.length) {
+      html += '<p class="biz-empty">暂无访问记录</p>';
+    } else {
+      html += '<table class="biz-audit-table"><thead><tr><th>时间</th><th>任务组</th><th>会话</th><th>结果</th><th>原因</th></tr></thead><tbody>';
+      items.forEach(function (it) {
+        var ok = it && it.ok === true;
+        html += '<tr><td>' + esc((it && it.at) || "") + '</td><td>' + esc((it && it.series) || "") + '</td>' +
+          '<td>' + esc((it && it.jti) || "") + '</td>' +
+          '<td class="' + (ok ? "biz-audit-ok" : "biz-audit-fail") + '">' + (ok ? "成功" : "失败") + '</td>' +
+          '<td>' + esc((it && it.reason) || "") + '</td></tr>';
+      });
+      html += '</tbody></table>';
+    }
+    html += '</div></details>';
+    wrap.innerHTML = html;
+    wrap.hidden = false;
+  }
+
+  function loadBusinessAudit() {
+    var wrap = $("bizAuditWrap");
+    if (bizShareValue) {
+      if (wrap) { wrap.hidden = true; wrap.innerHTML = ""; }
+      return Promise.resolve();
+    }
+    return bizFetch("/api/business/audit?limit=50").then(renderBusinessAudit).catch(function () {
+      if (wrap) { wrap.hidden = true; wrap.innerHTML = ""; }
+    });
+  }
+
   function renderBusiness(d) {
     d = d || {};
     var groupName = d.group || d.series || "";
     if (!bizShareValue) renderBizGroupList(d.groups || [], groupName);
     renderBizTenant(d);
     renderBizFreshness(d);
+    if (bizShareValue) {
+      var auditHidden = $("bizAuditWrap");
+      if (auditHidden) { auditHidden.hidden = true; auditHidden.innerHTML = ""; }
+    } else {
+      loadBusinessAudit();
+    }
     bizUpdateExportLink(groupName);
     var head = $("bizGroupHead"), content = $("bizContent");
     if (!groupName) {
@@ -3784,7 +3832,7 @@
     if (content) content.hidden = false;
     var head = $("bizGroupHead");
     if (head) head.hidden = true;
-    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap"].forEach(function (id) {
+    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap"].forEach(function (id) {
       var el = $(id);
       if (el) el.hidden = true;
     });
@@ -3801,7 +3849,7 @@
     if (content) content.hidden = false;
     var head = $("bizGroupHead");
     if (head) head.hidden = true;
-    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap"].forEach(function (id) {
+    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap"].forEach(function (id) {
       var el = $(id);
       if (el) el.hidden = true;
     });
@@ -3827,7 +3875,7 @@
       bizSetStatus("数据暂时读不到");
       var content = $("bizContent");
       if (content) content.hidden = false;
-      ["bizGroupHead", "bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap"].forEach(function (id) {
+      ["bizGroupHead", "bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap"].forEach(function (id) {
         var el = $(id);
         if (el) el.hidden = true;
       });
@@ -3880,6 +3928,8 @@
     if (picker) { picker.hidden = true; picker.style.display = "none"; }
     var back = $("bizBackLink");
     if (back) { back.hidden = true; back.style.display = "none"; }
+    var auditWrap = $("bizAuditWrap");
+    if (auditWrap) { auditWrap.hidden = true; auditWrap.innerHTML = ""; }
     document.title = "业务进展 · 只读";
   }
 

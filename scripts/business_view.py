@@ -1022,6 +1022,115 @@ def build_overview(cards, hive_dir, status_map=None, now=None) -> dict:
 
 
 # --------------------------------------------------------------------------- #
+# T-1425：分享访问审计只读查询（内部专用）
+# --------------------------------------------------------------------------- #
+DEFAULT_AUDIT_PATH = Path.home() / ".hive" / "business_share_audit.jsonl"
+SHARE_AUDIT_ENV = "HIVE_BUSINESS_SHARE_AUDIT"
+AUDIT_VIEW_SCHEMA = "hiveteam.business-audit-view/v1"
+_AUDIT_VIEW_FIELDS = ("at", "jti", "series", "ok", "reason")
+
+
+def _audit_view_path(audit_path=None) -> Path:
+    if audit_path:
+        return Path(audit_path)
+    env = os.environ.get(SHARE_AUDIT_ENV, "").strip()
+    if env:
+        return Path(env)
+    return DEFAULT_AUDIT_PATH
+
+
+def read_audit(audit_path=None) -> list:
+    """T-1425：只读分享审计 jsonl，返回 list[dict]；缺文件返回 []。
+
+    路径优先级：显式 audit_path > HIVE_BUSINESS_SHARE_AUDIT > ~/.hive/business_share_audit.jsonl。
+    坏行/空行跳过，不抛异常（不编造记录）。
+    """
+    p = _audit_view_path(audit_path)
+    if not p.is_file():
+        return []
+    try:
+        text = p.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    items = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict):
+            items.append(rec)
+    return items
+
+
+def _parse_audit_ok(ok):
+    """把 ok 过滤值归一成 True/False/None；非法值抛 ValueError。"""
+    if ok is None or ok == "":
+        return None
+    if isinstance(ok, bool):
+        return ok
+    s = str(ok).strip().lower()
+    if s in ("true", "1", "yes"):
+        return True
+    if s in ("false", "0", "no"):
+        return False
+    raise ValueError("bad_ok")
+
+
+def query_audit(series=None, jti=None, ok=None, limit=50, offset=0, audit_path=None) -> dict:
+    """T-1425：过滤 + 分页后的审计视图。
+
+    返回 {"schema":"hiveteam.business-audit-view/v1","items":[...],"total":N,
+          "limit":L,"offset":O}；items 仅白名单字段（不暴露任何令牌/密钥）。
+    """
+    ok_filter = _parse_audit_ok(ok)
+    series_filter = str(series or "").strip()
+    jti_filter = str(jti or "").strip()
+    try:
+        lim = int(limit) if limit is not None else 50
+    except (TypeError, ValueError):
+        lim = 50
+    try:
+        off = int(offset) if offset is not None else 0
+    except (TypeError, ValueError):
+        off = 0
+    lim = max(1, min(lim, 200))
+    off = max(0, off)
+
+    records = read_audit(audit_path)
+    filtered = []
+    for rec in records:
+        if series_filter and str(rec.get("series") or "") != series_filter:
+            continue
+        if jti_filter and str(rec.get("jti") or "") != jti_filter:
+            continue
+        if ok_filter is not None and (rec.get("ok") is True) != ok_filter:
+            continue
+        filtered.append(rec)
+    total = len(filtered)
+    page = filtered[off:off + lim]
+    items = []
+    for rec in page:
+        item = {}
+        for key in _AUDIT_VIEW_FIELDS:
+            if key in rec:
+                item[key] = rec.get(key)
+        if "ok" in item:
+            item["ok"] = item.get("ok") is True
+        items.append(item)
+    return {
+        "schema": AUDIT_VIEW_SCHEMA,
+        "items": items,
+        "total": total,
+        "limit": lim,
+        "offset": off,
+    }
+
+
+# --------------------------------------------------------------------------- #
 # 外部投影（T-1397）：外部分享只留业务语言，不暴露工程字段
 # --------------------------------------------------------------------------- #
 def _external_ready_item(item: dict) -> dict:
@@ -1198,4 +1307,7 @@ __all__ = [
     "find_tenant",
     "tenant_for_series",
     "filter_by_tenant",
+    "DEFAULT_AUDIT_PATH",
+    "read_audit",
+    "query_audit",
 ]
