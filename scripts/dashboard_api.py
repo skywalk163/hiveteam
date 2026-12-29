@@ -2345,11 +2345,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._send_json(payload)
 
     def _handle_business_diff(self, query=""):
-        """T-1426：业务周对比 GET /api/business/diff?series=<组>。
+        """T-1426/T-1457：业务周对比 GET /api/business/diff?series=<组>[&tenant=<租户>]。
 
-        从快照台账取该组最近两条快照：不足两条 → 200 {"available":false,
-        "reason":"insufficient_snapshots"}；可用 → diff_snapshots 结果。
-        无 series → 400 series_required；share 模式锁 token 所属组（只读、无工程字段）。
+        单组：从快照台账取该组最近两条快照：不足两条 → 200 {"available":false,
+        "reason":"insufficient_snapshots"}；可用 → diff_snapshots 结果（v0.3 结构不变）。
+        T-1457 tenant：未知租户 404 tenant_not_found；series 不属该租户 → 403
+        tenant_scope_denied（share 时 share_scope_denied）；带 tenant 未带 series（仅内部）
+        → 200 {"schema":"hiveteam.business-diff-tenant/v1","tenant":{"id","name"},
+        "series":[...],"results":[{"series":<组>,"diff":<单组 diff 结构>}]}。
         """
         qs = parse_qs(query or "", keep_blank_values=True)
         raw_series = (qs.get("series") or [""])[0].strip()
@@ -2369,25 +2372,43 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "share_scope_denied"}, code=403)
                 return
             effective_series = token_series
+        scope = None
+        if tenant_id:
+            import business_view as _business_view
+            scope = _business_view.resolve_tenant_scope(tenant_id, effective_series or None)
+            if not scope.get("ok"):
+                if scope.get("error") == "tenant_not_found":
+                    self._send_json({"error": "tenant_not_found"}, code=404)
+                else:
+                    self._send_json({
+                        "error": "share_scope_denied" if has_share else "tenant_scope_denied"
+                    }, code=403)
+                return
+        import business_snapshot as _business_snapshot
         if not effective_series:
+            if scope is not None:
+                results = []
+                for s in scope["allowed"]:
+                    pairs = _business_snapshot.latest_two(s)
+                    if len(pairs) < 2:
+                        diff = {"available": False, "reason": "insufficient_snapshots"}
+                    else:
+                        diff = _business_snapshot.diff_snapshots(pairs[0], pairs[1])
+                    results.append({"series": s, "diff": diff})
+                self._send_json({
+                    "schema": "hiveteam.business-diff-tenant/v1",
+                    "tenant": {"id": scope["tenant"]["id"],
+                               "name": scope["tenant"]["name"]},
+                    "series": list(scope["allowed"]),
+                    "results": results,
+                })
+                return
             self._send_json({"error": "series_required"}, code=400)
             return
         if not has_share and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", effective_series):
             self._send_error_json(400, "bad_series",
                                   "series 参数不合法（小写字母/数字/连字符，1-32 位）")
             return
-        if tenant_id:
-            import business_view as _business_view
-            tenants = _business_view.load_tenants()
-            tenant_cfg = _business_view.find_tenant(tenants, tenant_id)
-            if tenant_cfg is None:
-                self._send_json({"error": "tenant_not_found"}, code=404)
-                return
-            if effective_series not in (tenant_cfg.get("series") or []):
-                err = "share_scope_denied" if has_share else "tenant_scope_denied"
-                self._send_json({"error": err}, code=403)
-                return
-        import business_snapshot as _business_snapshot
         pairs = _business_snapshot.latest_two(effective_series)
         if len(pairs) < 2:
             self._send_json({"available": False, "reason": "insufficient_snapshots"})
@@ -2395,13 +2416,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._send_json(_business_snapshot.diff_snapshots(pairs[0], pairs[1]))
 
     def _handle_business_metrics(self, query=""):
-        """T-1429：业务健康度指标 GET /api/business/metrics?series=<组>。
+        """T-1429/T-1457：业务健康度指标 GET /api/business/metrics?series=<组>[&tenant=]。
 
         输出 schema hiveteam.business-metrics/v1（cards_total/done/blocked/
         demo_covered_done/demo_coverage/avg_done_seconds/stale_signed_days）。
-        缺 series → 400 series_required；格式非法 → 400 bad_series；
+        缺 series → 400 series_required（带 tenant 时改为按租户聚合）；格式非法 → 400 bad_series；
         格式合法但无数据 → 200 全零/null（不造数）；
         share 锁 token 所属 series；tenant 校验与 T-1424 一致。
+        T-1457 带 tenant 未带 series（仅内部）→ 200 schema hiveteam.business-metrics-tenant/v1：
+        {"tenant":{"id","name","series":[...]},"series":[...],
+         "items":[{"series":s,"metrics":<单组 metrics>}],
+         "totals":{"cards_total","done","blocked","demo_covered_done",
+                   "demo_coverage","avg_done_seconds"}}；totals 按租户 series 卡片合并计算。
         """
         qs = parse_qs(query or "", keep_blank_values=True)
         raw_series = (qs.get("series") or [""])[0].strip()
@@ -2421,24 +2447,26 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "share_scope_denied"}, code=403)
                 return
             effective_series = token_series
+        import business_view as _business_view
+        scope = None
+        if tenant_id:
+            scope = _business_view.resolve_tenant_scope(tenant_id, effective_series or None)
+            if not scope.get("ok"):
+                if scope.get("error") == "tenant_not_found":
+                    self._send_json({"error": "tenant_not_found"}, code=404)
+                else:
+                    self._send_json({
+                        "error": "share_scope_denied" if has_share else "tenant_scope_denied"
+                    }, code=403)
+                return
         if not effective_series:
-            self._send_json({"error": "series_required"}, code=400)
-            return
-        if not has_share and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", effective_series):
+            if scope is None:
+                self._send_json({"error": "series_required"}, code=400)
+                return
+        elif not has_share and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", effective_series):
             self._send_error_json(400, "bad_series",
                                   "series 参数不合法（小写字母/数字/连字符，1-32 位）")
             return
-        import business_view as _business_view
-        if tenant_id:
-            tenants = _business_view.load_tenants()
-            tenant_cfg = _business_view.find_tenant(tenants, tenant_id)
-            if tenant_cfg is None:
-                self._send_json({"error": "tenant_not_found"}, code=404)
-                return
-            if effective_series not in (tenant_cfg.get("series") or []):
-                err = "share_scope_denied" if has_share else "tenant_scope_denied"
-                self._send_json({"error": err}, code=403)
-                return
         dashboard = self.server.dashboard
         snap = dashboard.peek(wait=getattr(self.server, "first_wait", 0.0))
         if snap is None:
@@ -2450,28 +2478,79 @@ class DashboardHandler(BaseHTTPRequestHandler):
         hive_dir = getattr(self.server, "hive_dir", "") or ""
         map_path = getattr(self.server, "business_map", "") or ""
         status_map = _business_view.load_status_map(map_path or None)
-        view = _business_view.build_business_view(
-            cards, hive_dir, status_map, series=effective_series,
-            data_generated_at=getattr(snap, "data_generated_at", None) or None)
-        series_cards = [c for c in cards
-                        if str(c.get("series") or "").strip() == effective_series]
-        data = dict(view)
-        data["cards"] = series_cards
-        data["signed_at"] = _business_view.load_signed_at(hive_dir, effective_series)
-        self._send_json(_business_view.compute_metrics(data))
+        data_generated_at = getattr(snap, "data_generated_at", None) or None
+
+        def _series_metrics(series_name):
+            view = _business_view.build_business_view(
+                cards, hive_dir, status_map, series=series_name,
+                data_generated_at=data_generated_at)
+            series_cards = [c for c in cards
+                            if str(c.get("series") or "").strip() == series_name]
+            data = dict(view)
+            data["cards"] = series_cards
+            data["signed_at"] = _business_view.load_signed_at(hive_dir, series_name)
+            return _business_view.compute_metrics(data)
+
+        if not effective_series:
+            allowed = list(scope["allowed"])
+            items = [{"series": s, "metrics": _series_metrics(s)} for s in allowed]
+            allowed_set = set(allowed)
+            tenant_cards = [c for c in cards
+                            if str(c.get("series") or "").strip() in allowed_set]
+            agg = _business_view.compute_metrics({"cards": tenant_cards})
+            totals = {k: agg.get(k) for k in (
+                "cards_total", "done", "blocked", "demo_covered_done",
+                "demo_coverage", "avg_done_seconds")}
+            self._send_json({
+                "schema": "hiveteam.business-metrics-tenant/v1",
+                "tenant": {"id": scope["tenant"]["id"],
+                           "name": scope["tenant"]["name"],
+                           "series": allowed},
+                "series": allowed,
+                "items": items,
+                "totals": totals,
+            })
+            return
+        self._send_json(_series_metrics(effective_series))
 
     def _handle_business_audit(self, query=""):
-        """T-1425：内部只读访问审计查询 GET /api/business/audit。
+        """T-1425/T-1457：内部只读访问审计查询 GET /api/business/audit。
 
-        参数：series / jti / ok(true|false) / limit(默认50，上限200) / offset。
+        参数：series / jti / ok(true|false) / limit(默认50，上限200) / offset / tenant。
         带 share 参数（或任何外部共享上下文）一律 403 audit_forbidden，绝不返回审计内容。
+        T-1457 tenant：未知租户 404 tenant_not_found；series 不属该租户 → 403
+        tenant_scope_denied；只带 tenant 未带 series → 仅返回该租户名下 series 的审计
+        （share+tenant+跨租户 token → 403 share_scope_denied，仍不返回审计内容）。
         """
         qs = parse_qs(query or "", keep_blank_values=True)
+        import business_view as _business_view
+        tenant_id = (qs.get("tenant") or [""])[0].strip()
+        scope = None
+        if tenant_id:
+            scope = _business_view.resolve_tenant_scope(tenant_id)
+            if not scope.get("ok"):
+                self._send_json({"error": "tenant_not_found"}, code=404)
+                return
         if "share" in qs:
+            if scope is not None:
+                import business_share as _business_share
+                try:
+                    token_payload = _business_share.verify((qs.get("share") or [""])[0].strip())
+                    token_series = str(token_payload.get("series") or "")
+                except Exception:  # noqa: BLE001 - 无效 token 仍按 audit_forbidden
+                    token_series = ""
+                if token_series and token_series not in scope["allowed"]:
+                    self._send_json({"error": "share_scope_denied"}, code=403)
+                    return
             self._send_json({"error": "audit_forbidden"}, code=403)
             return
-        import business_view as _business_view
         series = (qs.get("series") or [""])[0].strip()
+        if scope is not None:
+            if series:
+                if series not in scope["allowed"]:
+                    self._send_json({"error": "tenant_scope_denied"}, code=403)
+                    return
+            scope = {"allowed": list(scope["allowed"])}
         jti = (qs.get("jti") or [""])[0].strip()
         ok_raw = (qs.get("ok") or [""])[0].strip()
         ok_val = None
@@ -2497,17 +2576,24 @@ class DashboardHandler(BaseHTTPRequestHandler):
         limit = min(limit, 200)
         payload = _business_view.query_audit(
             series=series or None, jti=jti or None, ok=ok_val,
-            limit=limit, offset=offset)
+            limit=limit, offset=offset,
+            series_list=scope["allowed"] if scope is not None else None)
         self._send_json(payload)
 
     def _handle_business_report(self, query=""):
-        """T-1400：业务周报导出 GET /api/business/report?series=<组>&format=md|json。
+        """T-1400/T-1457：业务周报导出 GET /api/business/report?series=<组>&format=md|json。
 
         只读 GET；md 返回 text/markdown 附件，json 返回业务视图结构；
         支持 share=<token>（走校验 + 外部投影后再渲染）。
+        T-1457 tenant：未知租户 404 tenant_not_found；series 不属该租户 → 403
+        tenant_scope_denied（share 时 share_scope_denied）；带 tenant 未带 series（仅内部）
+        → json 返回 {"schema":"hiveteam.business-report-tenant/v1","tenant":{...},
+        "reports":[{"series":s,"report":<单组业务视图 payload>}]}；md 返回各组周报
+        以 "\\n---\\n" 拼接的多组 Markdown。
         """
         qs = parse_qs(query or "", keep_blank_values=True)
         raw_series = (qs.get("series") or [""])[0].strip()
+        tenant_id = (qs.get("tenant") or [""])[0].strip()
         fmt = ((qs.get("format") or ["md"])[0] or "md").strip().lower() or "md"
         has_share = "share" in qs
         share_token = (qs.get("share") or [""])[0].strip() if has_share else ""
@@ -2515,6 +2601,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_error_json(400, "bad_format", "format 只支持 md 或 json")
             return
         import business_view as _business_view
+        scope = None
+        if tenant_id:
+            scope = _business_view.resolve_tenant_scope(tenant_id, raw_series or None)
+            if not scope.get("ok") and scope.get("error") == "tenant_not_found":
+                self._send_json({"error": "tenant_not_found"}, code=404)
+                return
         if has_share:
             import business_share as _business_share
             try:
@@ -2526,13 +2618,26 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if raw_series and raw_series != token_series:
                 self._send_json({"error": "share_scope_denied"}, code=403)
                 return
+            if scope is not None and token_series not in scope["allowed"]:
+                self._send_json({"error": "share_scope_denied"}, code=403)
+                return
             effective_series = token_series
         else:
-            if not raw_series or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", raw_series):
+            if scope is not None and not scope.get("ok"):
+                self._send_json({"error": "tenant_scope_denied"}, code=403)
+                return
+            if raw_series:
+                if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", raw_series):
+                    self._send_error_json(400, "bad_series",
+                                          "series 参数不合法（小写字母/数字/连字符，1-32 位）")
+                    return
+                effective_series = raw_series
+            elif scope is not None:
+                effective_series = None
+            else:
                 self._send_error_json(400, "bad_series",
                                       "series 参数不合法（小写字母/数字/连字符，1-32 位）")
                 return
-            effective_series = raw_series
 
         dashboard = self.server.dashboard
         snap = dashboard.peek(wait=getattr(self.server, "first_wait", 0.0))
@@ -2547,19 +2652,46 @@ class DashboardHandler(BaseHTTPRequestHandler):
         hive_dir = getattr(self.server, "hive_dir", "") or ""
         map_path = getattr(self.server, "business_map", "") or ""
         status_map = _business_view.load_status_map(map_path or None)
-        payload = _business_view.build_business_view(
-            cards, hive_dir, status_map, series=effective_series,
-            data_generated_at=getattr(snap, "data_generated_at", None) or None)
-        meta = payload.setdefault("meta", {})
-        meta["data_generated_at"] = snap.data_generated_at or None
-        meta["task_count"] = len(cards)
-        if has_share:
-            payload = _business_view.external_projection(payload)
+
+        def _build(series_name):
+            payload = _business_view.build_business_view(
+                cards, hive_dir, status_map, series=series_name,
+                data_generated_at=getattr(snap, "data_generated_at", None) or None)
+            meta = payload.setdefault("meta", {})
+            meta["data_generated_at"] = snap.data_generated_at or None
+            meta["task_count"] = len(cards)
+            if has_share:
+                payload = _business_view.external_projection(payload)
+            return payload
+
+        today = time.strftime("%Y%m%d")
+        if effective_series is None:
+            allowed = list(scope["allowed"])
+            reports = [{"series": s, "report": _build(s)} for s in allowed]
+            if fmt == "json":
+                self._send_json({
+                    "schema": "hiveteam.business-report-tenant/v1",
+                    "tenant": {"id": scope["tenant"]["id"],
+                               "name": scope["tenant"]["name"],
+                               "series": allowed},
+                    "reports": reports,
+                })
+                return
+            md = "\n---\n".join(
+                _business_view.render_report_markdown(r.get("report"), today=time.strftime("%Y-%m-%d"))
+                for r in reports)
+            filename = f"business-report-{scope['tenant']['id']}-{today}.md"
+            self._send_text(
+                md,
+                content_type="text/markdown; charset=utf-8",
+                headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            )
+            return
+        payload = _build(effective_series)
         if fmt == "json":
             self._send_json(payload)
             return
         md = _business_view.render_report_markdown(payload)
-        today = time.strftime("%Y%m%d")
         filename = f"business-report-{effective_series}-{today}.md"
         self._send_text(
             md,

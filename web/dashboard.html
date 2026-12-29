@@ -3917,7 +3917,7 @@
       if (wrap) { wrap.hidden = true; wrap.innerHTML = ""; }
       return Promise.resolve();
     }
-    return bizFetch("/api/business/audit?limit=50").then(renderBusinessAudit).catch(function () {
+    return bizFetch(bizWithTenant("/api/business/audit?limit=50")).then(renderBusinessAudit).catch(function () {
       if (wrap) { wrap.hidden = true; wrap.innerHTML = ""; }
     });
   }

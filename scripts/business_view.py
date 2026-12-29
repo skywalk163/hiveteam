@@ -259,6 +259,46 @@ def filter_by_tenant(payload, tenant, tenants=None) -> dict:
     return out
 
 
+def tenant_series(tenant_id, tenants=None) -> list:
+    """T-1457：列出租户的 series 集合；未知租户返回 None（与空集合 [] 区分）。"""
+    tid = str(tenant_id or "").strip()
+    if not tid:
+        return None
+    if tenants is None:
+        tenants = load_tenants()
+    hit = find_tenant(tenants, tid)
+    if hit is None:
+        return None
+    return list(hit.get("series") or [])
+
+
+def resolve_tenant_scope(tenant_id, series=None, tenants=None) -> dict:
+    """T-1457：全接口共享的租户解析/校验（纯函数）。
+
+    返回：
+      * 空 tenant_id → {"ok": True, "tenant": None, "allowed": None}（不启用租户过滤）；
+      * 未知租户 → {"ok": False, "error": "tenant_not_found", "tenant_id": tid}；
+      * series 不在该租户名下 →
+        {"ok": False, "error": "tenant_scope_denied", "tenant": {...}, "series": series}；
+      * 合法 → {"ok": True, "tenant": {"id","name","series"}, "allowed": [...] }。
+    """
+    tid = str(tenant_id or "").strip()
+    if not tid:
+        return {"ok": True, "tenant": None, "allowed": None}
+    if tenants is None:
+        tenants = load_tenants()
+    hit = find_tenant(tenants, tid)
+    if hit is None:
+        return {"ok": False, "error": "tenant_not_found", "tenant_id": tid}
+    allowed = list(hit.get("series") or [])
+    tenant_info = {"id": hit["tenant"], "name": hit["name"], "series": allowed}
+    name = str(series or "").strip()
+    if name and name not in allowed:
+        return {"ok": False, "error": "tenant_scope_denied",
+                "tenant": tenant_info, "series": name}
+    return {"ok": True, "tenant": tenant_info, "allowed": allowed}
+
+
 def _map_value(status_map, section, key, default=""):
     table = (status_map or {}).get(section) or {}
     val = table.get(key)
@@ -1081,15 +1121,21 @@ def _parse_audit_ok(ok):
     raise ValueError("bad_ok")
 
 
-def query_audit(series=None, jti=None, ok=None, limit=50, offset=0, audit_path=None) -> dict:
-    """T-1425：过滤 + 分页后的审计视图。
+def query_audit(series=None, jti=None, ok=None, limit=50, offset=0, audit_path=None,
+                series_list=None) -> dict:
+    """T-1425/T-1457：过滤 + 分页后的审计视图。
 
+    series_list（T-1457，可选）：series 集合白名单（如租户名下 series），
+    与 series 同时给出时取交集（series 为空则仅按 series_list 过滤）。
     返回 {"schema":"hiveteam.business-audit-view/v1","items":[...],"total":N,
           "limit":L,"offset":O}；items 仅白名单字段（不暴露任何令牌/密钥）。
     """
     ok_filter = _parse_audit_ok(ok)
     series_filter = str(series or "").strip()
     jti_filter = str(jti or "").strip()
+    allowed_set = None
+    if series_list is not None:
+        allowed_set = {str(x).strip() for x in (series_list or []) if str(x).strip()}
     try:
         lim = int(limit) if limit is not None else 50
     except (TypeError, ValueError):
@@ -1104,7 +1150,10 @@ def query_audit(series=None, jti=None, ok=None, limit=50, offset=0, audit_path=N
     records = read_audit(audit_path)
     filtered = []
     for rec in records:
-        if series_filter and str(rec.get("series") or "") != series_filter:
+        rec_series = str(rec.get("series") or "")
+        if series_filter and rec_series != series_filter:
+            continue
+        if allowed_set is not None and rec_series not in allowed_set:
             continue
         if jti_filter and str(rec.get("jti") or "") != jti_filter:
             continue
@@ -1503,6 +1552,8 @@ __all__ = [
     "find_tenant",
     "tenant_for_series",
     "filter_by_tenant",
+    "tenant_series",
+    "resolve_tenant_scope",
     "DEFAULT_AUDIT_PATH",
     "read_audit",
     "query_audit",
