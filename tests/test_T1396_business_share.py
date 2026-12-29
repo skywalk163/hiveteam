@@ -19,6 +19,7 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import stat
 import sys
 from pathlib import Path
@@ -276,7 +277,8 @@ def test_init_secret_mode_and_no_overwrite(env, tmp_path):
     path = tmp_path / "sub" / "secret"
     out = bs.init_secret(path)
     assert out == path and path.is_file()
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert len(path.read_text().strip()) >= 32
     with pytest.raises(bs.BusinessShareError):
         bs.init_secret(path)  # 已存在不覆盖

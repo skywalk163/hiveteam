@@ -53,7 +53,7 @@ def test_real_map_json_structure(capsys, monkeypatch):
     assert report["warnings"] == []
     assert report["unknown_values"] == {}
     assert set(report["checked"]) == {"discovery_status", "card_states", "blocked_reasons", "labels"}
-    assert report["map_path"].endswith("config/business-status-map.json")
+    assert report["map_path"].replace("\\", "/").endswith("config/business-status-map.json")
     # 只读：真实映射表未被改动
     assert json.loads(REAL_MAP.read_text(encoding="utf-8")) == _real_data()
 

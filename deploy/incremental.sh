@@ -41,7 +41,8 @@ BACKUP_ROOT="${BACKUP_ROOT:-$API_DIR/.deploy-backups}"
 # G6 三页 + OPC 价值页 + 外部接入页（try/proof/report/value/agents）与 dashboard.html 一样有两处副本：Caddy 的 /srv/dashboard
 # 与 API 容器的 --web-dir，漏一处就会出现「Caddy 新、API 旧」的观感分裂。
 FILES=(scripts/dashboard_api.py scripts/agent_inbox.py scripts/agent_token.py scripts/agent_quota.py
-       scripts/public_projection.py scripts/business_view.py scripts/proposals_api.py
+       scripts/public_projection.py scripts/business_view.py scripts/business_share.py
+       scripts/proposals_api.py
        scripts/proposal_intake.py scripts/validate_contract.py config/business-status-map.json
        contracts/proposal.schema.json
        web/dashboard.html web/try.html web/proof.html web/report.html web/value.html web/agents.html
@@ -201,6 +202,8 @@ targets_for() {
     # T-1404：dashboard_api 的本地模块依赖与业务视图配置，落点与容器内目录结构一致。
     scripts/public_projection.py) printf '%s\n' "$API_DIR/scripts/public_projection.py" ;;
     scripts/business_view.py)     printf '%s\n' "$API_DIR/scripts/business_view.py" ;;
+    # T-1397：/api/business?share=<token> lazy import business_share，必须随看板一起发。
+    scripts/business_share.py)    printf '%s\n' "$API_DIR/scripts/business_share.py" ;;
     scripts/proposals_api.py)     printf '%s\n' "$API_DIR/scripts/proposals_api.py" ;;
     scripts/proposal_intake.py)   printf '%s\n' "$API_DIR/scripts/proposal_intake.py" ;;
     scripts/validate_contract.py) printf '%s\n' "$API_DIR/scripts/validate_contract.py" ;;

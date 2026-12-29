@@ -928,7 +928,8 @@ def _external_ready_item(item: dict) -> dict:
 def _external_blocked_item(item: dict) -> dict:
     return {
         "id": _safe(item.get("id")),
-        "title": _safe(item.get("title")),
+        # 外部分享优先给业务标题，避免工程任务标题外泄
+        "title": _safe(item.get("biz_title") or item.get("title")),
         "business_reason": _safe(item.get("business_reason")),
         "reason_text": _safe(item.get("reason_text")),
         "needs_you": bool(item.get("needs_you")),
