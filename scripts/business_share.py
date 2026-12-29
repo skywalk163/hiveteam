@@ -29,6 +29,7 @@ import base64
 import datetime
 import hashlib
 import hmac
+import math
 import json
 import os
 import re
@@ -51,6 +52,9 @@ SECRET_FILE_ENV = "HIVE_BUSINESS_SHARE_SECRET_FILE"
 LEDGER_ENV = "HIVE_BUSINESS_SHARE_LEDGER"
 AUDIT_ENV = "HIVE_BUSINESS_SHARE_AUDIT"
 REVOKED_ENV = "HIVE_BUSINESS_REVOKED"
+RATE_LIMIT_ENV = "HIVE_BUSINESS_SHARE_RATE_LIMIT"
+RATE_WINDOW_SECONDS = 60
+NOW_ENV = "HIVE_BUSINESS_NOW"
 DEFAULT_SECRET_PATH = Path.home() / ".hive" / "business_share_secret"
 DEFAULT_LEDGER_PATH = Path.home() / ".hive" / "business_shares.json"
 DEFAULT_AUDIT_PATH = Path.home() / ".hive" / "business_share_audit.jsonl"
@@ -207,6 +211,85 @@ def _last_entry_hash(p: Path) -> str:
         if isinstance(rec, dict) and isinstance(rec.get("entry_hash"), str) and rec.get("entry_hash"):
             return rec["entry_hash"]
     return ""
+
+
+def current_time(now=None) -> float:
+    """T-1505：可注入时间源（unix 秒）：显式参数 > HIVE_BUSINESS_NOW（秒/ISO8601）> 当前时间。"""
+    if now is not None:
+        return float(now)
+    env = (os.environ.get(NOW_ENV) or "").strip()
+    if env:
+        try:
+            return float(env)
+        except ValueError:
+            iso = env[:-1] + "+00:00" if env.endswith("Z") else env
+            try:
+                dt = datetime.datetime.fromisoformat(iso)
+            except ValueError:
+                dt = None
+            if dt is not None:
+                if dt.tzinfo is None:
+                    dt = dt.astimezone()
+                return dt.timestamp()
+    return time.time()
+
+
+def resolve_rate_limit(value=None) -> int:
+    """T-1505：解析限流上限（每 jti 每分钟次数）：非法/负数/0 → 0（不限流）。"""
+    raw = value if value is not None else os.environ.get(RATE_LIMIT_ENV, "")
+    try:
+        n = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return 0
+    return n if n > 0 else 0
+
+
+class ShareRateLimiter:
+    """T-1505：单进程内存滑动窗口限流（重启即清零，不做持久化）。
+
+    limit：None 时每次动态读 HIVE_BUSINESS_SHARE_RATE_LIMIT；<=0 表示不限流。
+    window：窗口秒数（默认 60）。时间源：显式 now > HIVE_BUSINESS_NOW > time.time()。
+    """
+
+    def __init__(self, limit=None, window=RATE_WINDOW_SECONDS):
+        self._fixed_limit = limit
+        self.window = int(window)
+        self._hits = {}
+
+    @property
+    def limit(self) -> int:
+        return resolve_rate_limit(self._fixed_limit)
+
+    def check(self, jti, now=None):
+        """记一次访问并判断是否放行，返回 (allowed, retry_after_seconds)。"""
+        limit = self.limit
+        if limit <= 0:
+            return True, 0
+        key = str(jti or "")
+        t = current_time(now)
+        hits = [x for x in self._hits.get(key, []) if (t - x) < self.window]
+        if len(hits) >= limit:
+            oldest = min(hits)
+            retry = int(math.ceil(self.window - (t - oldest)))
+            if retry < 1:
+                retry = 1
+            self._hits[key] = hits
+            return False, retry
+        hits.append(t)
+        self._hits[key] = hits
+        return True, 0
+
+
+def record_rate_limited(jti, series, now=None, audit_path=None) -> None:
+    """T-1505：限流命中记一条审计（ok:false, reason:"rate_limited"）。"""
+    cur = current_time(now)
+    _append_audit({
+        "at": _now_iso(cur),
+        "jti": str(jti or ""),
+        "series": str(series or ""),
+        "ok": False,
+        "reason": "rate_limited",
+    }, audit_path)
 
 
 def _revoked_path(revoked_path=None) -> Path:
@@ -436,7 +519,7 @@ def verify(token, *, now=None, secret=None, ledger_path=None, audit=True, audit_
             raise BusinessShareError("bad_format", "缺少 jti")
 
         if exp is not None:
-            current = int(now if now is not None else time.time())
+            current = int(current_time(now))
             if current > exp:
                 raise BusinessShareError("expired", f"令牌已过期（exp={exp}，现在={current}）")
 

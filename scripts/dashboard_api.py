@@ -1631,6 +1631,35 @@ class Snapshot:
         return out
 
 
+def _share_rate_limit_guard(handler, token_payload, series) -> bool:
+    """T-1505：分享令牌按 jti 分钟级限流（HIVE_BUSINESS_SHARE_RATE_LIMIT，缺省 0 不限流）。
+
+    超限时直接回 429 {"error":"rate_limited"} + Retry-After（正整数秒），
+    并写一条审计 ok:false, reason:"rate_limited"，返回 False 让调用方终止。
+    计数器挂 server 实例上，单进程内存，进程重启即清零。
+    """
+    import business_share as _business_share
+    limiter = getattr(handler.server, "_business_share_rate_limiter", None)
+    if limiter is None:
+        limiter = _business_share.ShareRateLimiter()
+        try:
+            handler.server._business_share_rate_limiter = limiter
+        except Exception:  # noqa: BLE001
+            pass
+    jti = str(token_payload.get("jti") or "")
+    token_series = str(series or token_payload.get("series") or "")
+    allowed, retry_after = limiter.check(jti)
+    if allowed:
+        return True
+    try:
+        _business_share.record_rate_limited(jti, token_series)
+    except Exception:  # noqa: BLE001 - 审计写失败不影响 429 结论
+        pass
+    handler._send_json({"error": "rate_limited"}, code=429,
+                       headers={"Retry-After": str(int(retry_after))})
+    return False
+
+
 def _share_error_response(exc) -> tuple[int, str]:
     """T-1504：分享令牌校验失败的 HTTP 状态/错误码映射。
 
@@ -2099,13 +2128,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if origin != "*":
                 self.send_header("Vary", "Origin")
 
-    def _send_json(self, obj, code=200):
+    def _send_json(self, obj, code=200, headers=None):
         body = _json_bytes(obj)
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        for _hk, _hv in (headers or {}).items():
+            self.send_header(str(_hk), str(_hv))
         self._send_common_headers(self._cors_origin())
         self.end_headers()
         if self.command != "HEAD":
@@ -2314,6 +2345,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": _share_err}, code=_share_code)
                 return
             token_series = str(token_payload.get("series") or "")
+            if not _share_rate_limit_guard(self, token_payload, token_series):
+                return
 
         tenant_cfg = None
         tenants_cfg = None
@@ -2423,6 +2456,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": _share_err}, code=_share_code)
                 return
             token_series = str(token_payload.get("series") or "")
+            if not _share_rate_limit_guard(self, token_payload, token_series):
+                return
             if raw_series and raw_series != token_series:
                 self._send_json({"error": "share_scope_denied"}, code=403)
                 return
@@ -2499,6 +2534,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": _share_err}, code=_share_code)
                 return
             token_series = str(token_payload.get("series") or "")
+            if not _share_rate_limit_guard(self, token_payload, token_series):
+                return
             if raw_series and raw_series != token_series:
                 self._send_json({"error": "share_scope_denied"}, code=403)
                 return
@@ -2594,6 +2631,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": _share_err}, code=_share_code)
                 return
             token_series = str(token_payload.get("series") or "")
+            if not _share_rate_limit_guard(self, token_payload, token_series):
+                return
             if raw_series and raw_series != token_series:
                 self._send_json({"error": "share_scope_denied"}, code=403)
                 return
@@ -2694,6 +2733,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": _share_err}, code=_share_code)
                 return
             token_series = str(token_payload.get("series") or "")
+            if not _share_rate_limit_guard(self, token_payload, token_series):
+                return
             if raw_series and raw_series != token_series:
                 self._send_json({"error": "share_scope_denied"}, code=403)
                 return
@@ -2764,6 +2805,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": _share_err}, code=_share_code)
                 return
             token_series = str(token_payload.get("series") or "")
+            if not _share_rate_limit_guard(self, token_payload, token_series):
+                return
             if raw_series and raw_series != token_series:
                 self._send_json({"error": "share_scope_denied"}, code=403)
                 return
@@ -2833,6 +2876,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 try:
                     token_payload = _business_share.verify((qs.get("share") or [""])[0].strip())
                     token_series = str(token_payload.get("series") or "")
+                    if not _share_rate_limit_guard(self, token_payload, token_series):
+                        return
                 except Exception:  # noqa: BLE001 - 无效 token 仍按 audit_forbidden
                     token_series = ""
                 if token_series and token_series not in scope["allowed"]:
@@ -3016,6 +3061,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": _share_err}, code=_share_code)
                 return
             token_series = str(token_payload.get("series") or "")
+            if not _share_rate_limit_guard(self, token_payload, token_series):
+                return
             if raw_series and raw_series != token_series:
                 self._send_json({"error": "share_scope_denied"}, code=403)
                 return
