@@ -864,6 +864,76 @@ def external_projection(payload: dict) -> dict:
     return out
 
 
+# --------------------------------------------------------------------------- #
+# T-1400：业务周报 Markdown（与 docs/业务视图.md §7 手工模板同口径）
+# --------------------------------------------------------------------------- #
+def render_report_markdown(view, today=None) -> str:
+    """把 build_business_view 的结果渲染成业务周报 Markdown（纯函数、已脱敏数据）。"""
+    view = view if isinstance(view, dict) else {}
+    group = _safe(view.get("group") or view.get("series")) or "未命名组"
+    day = str(today or time.strftime("%Y-%m-%d"))
+    lines = [f"【{group} 业务进展 · {day}】", ""]
+
+    v = view.get("validating") if isinstance(view.get("validating"), dict) else {}
+    lines.append("一、正在验证什么")
+    lines.append("- 假设：" + (_safe(v.get("hypothesis")) or "暂无"))
+    lines.append("- 实验：" + (_safe(v.get("experiment")) or "暂无") +
+                 "（阶段：" + (_safe(v.get("stage")) or "暂无") + "）")
+    lines.append("")
+
+    lines.append("二、已经能用什么")
+    ready = view.get("ready") or []
+    if ready:
+        for r in ready:
+            if not isinstance(r, dict):
+                continue
+            title = _safe(r.get("title") or r.get("business_title")) or "暂无"
+            demo = _safe(r.get("demo_ref")) or "暂无"
+            acc = _safe(r.get("acceptor")) or "暂无"
+            lines.append(f"- {title}（demo: {demo}，验收人：{acc}）")
+    else:
+        lines.append("- 暂无")
+    lines.append("")
+
+    lines.append("三、卡在等谁")
+    blocked = [b for b in (view.get("blocked") or []) if isinstance(b, dict)]
+    # needs_you 置顶（稳定排序保持原有相对顺序）
+    blocked.sort(key=lambda b: 0 if b.get("needs_you") else 1)
+    if blocked:
+        for b in blocked:
+            reason = _safe(b.get("business_reason") or b.get("reason_text")) or "状态待确认"
+            if b.get("needs_you"):
+                label = _safe(b.get("needs_you_label")) or "需要您确认"
+                lines.append(f"- {reason} —— {label}")
+            else:
+                lines.append(f"- {reason}")
+    else:
+        lines.append("- 暂无")
+    lines.append("")
+
+    lines.append("四、本阶段明确不做")
+    scope = [_safe(x) for x in (view.get("out_of_scope") or []) if _safe(x)]
+    if scope:
+        for item in scope:
+            lines.append(f"- {item}")
+    else:
+        lines.append("- 暂无")
+    lines.append("")
+
+    lines.append("五、最近调整")
+    changes = [c for c in (view.get("changes") or []) if isinstance(c, dict)]
+    if changes:
+        for c in changes:
+            date = _safe(c.get("日期") or c.get("date")) or "暂无"
+            change = _safe(c.get("变化") or c.get("change")) or "暂无"
+            reason = _safe(c.get("原因") or c.get("reason")) or "暂无"
+            impact = _safe(c.get("影响") or c.get("impact")) or "暂无"
+            lines.append(f"- {date}：{change}（原因：{reason}；影响：{impact}）")
+    else:
+        lines.append("- 暂无")
+    return "\n".join(lines) + "\n"
+
+
 __all__ = [
     "DEFAULT_STATUS_MAP_PATH",
     "load_status_map",
@@ -879,4 +949,5 @@ __all__ = [
     "build_overview",
     "build_freshness",
     "external_projection",
+    "render_report_markdown",
 ]

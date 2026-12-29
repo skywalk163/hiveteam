@@ -2104,6 +2104,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
         payload.update(extra)
         self._send_json(payload, code=code)
 
+    def _send_text(self, text, content_type="text/plain; charset=utf-8",
+                   headers=None, code=200):
+        body = str(text).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for key, val in (headers or {}).items():
+            self.send_header(key, val)
+        self._send_common_headers(self._cors_origin())
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
     # -- 路由 -------------------------------------------------------------
     def do_OPTIONS(self):  # noqa: N802 - stdlib 约定
         self.send_response(204)
@@ -2124,7 +2139,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json({"service": "hive-dashboard", "endpoints": [
                 "/api/summary", "/api/tasks.json", "/api/stream",
                 "/api/card/<tid>", "/api/leaderboard.json", "/api/proposals",
-                "/api/business", "/api/healthz", "/api/version",
+                "/api/business", "/api/business/report", "/api/healthz", "/api/version",
                 "/api/metrics"]})
             return
         if path == "/api/healthz":
@@ -2187,6 +2202,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/proposals":
             self._handle_proposals_list(parsed.query)
             return
+        if path == "/api/business/report":
+            self._handle_business_report(parsed.query)
+            return
         if path == "/api/business":
             self._handle_business(parsed.query)
             return
@@ -2200,7 +2218,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                               endpoints=["/api/summary", "/api/tasks.json",
                                          "/api/stream", "/api/card/<tid>",
                                          "/api/leaderboard.json", "/api/proposals",
-                                         "/api/business", "/api/healthz",
+                                         "/api/business", "/api/business/report",
+                                         "/api/healthz",
                                          "/api/version", "/api/metrics"])
 
     # -- 具体接口 ---------------------------------------------------------
@@ -2270,6 +2289,73 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if has_share:
             payload = _business_view.external_projection(payload)
         self._send_json(payload)
+
+    def _handle_business_report(self, query=""):
+        """T-1400：业务周报导出 GET /api/business/report?series=<组>&format=md|json。
+
+        只读 GET；md 返回 text/markdown 附件，json 返回业务视图结构；
+        支持 share=<token>（走校验 + 外部投影后再渲染）。
+        """
+        qs = parse_qs(query or "", keep_blank_values=True)
+        raw_series = (qs.get("series") or [""])[0].strip()
+        fmt = ((qs.get("format") or ["md"])[0] or "md").strip().lower() or "md"
+        has_share = "share" in qs
+        share_token = (qs.get("share") or [""])[0].strip() if has_share else ""
+        if fmt not in ("md", "json"):
+            self._send_error_json(400, "bad_format", "format 只支持 md 或 json")
+            return
+        import business_view as _business_view
+        if has_share:
+            import business_share as _business_share
+            try:
+                token_payload = _business_share.verify(share_token)
+            except Exception:  # noqa: BLE001 - 统一 401，不细说原因
+                self._send_json({"error": "share_invalid"}, code=401)
+                return
+            token_series = str(token_payload.get("series") or "")
+            if raw_series and raw_series != token_series:
+                self._send_json({"error": "share_scope_denied"}, code=403)
+                return
+            effective_series = token_series
+        else:
+            if not raw_series or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", raw_series):
+                self._send_error_json(400, "bad_series",
+                                      "series 参数不合法（小写字母/数字/连字符，1-32 位）")
+                return
+            effective_series = raw_series
+
+        dashboard = self.server.dashboard
+        snap = dashboard.peek(wait=getattr(self.server, "first_wait", 0.0))
+        if snap is None:
+            self._send_error_json(503, "warming", dashboard.last_error() or "首份快照还没取到",
+                                  hint="稍后重试；/api/healthz 可看取数状态")
+            return
+        cards = []
+        for c in (getattr(snap, "cards_by_id", {}) or {}).values():
+            if isinstance(c, dict):
+                cards.append(c)
+        hive_dir = getattr(self.server, "hive_dir", "") or ""
+        map_path = getattr(self.server, "business_map", "") or ""
+        status_map = _business_view.load_status_map(map_path or None)
+        payload = _business_view.build_business_view(
+            cards, hive_dir, status_map, series=effective_series,
+            data_generated_at=getattr(snap, "data_generated_at", None) or None)
+        meta = payload.setdefault("meta", {})
+        meta["data_generated_at"] = snap.data_generated_at or None
+        meta["task_count"] = len(cards)
+        if has_share:
+            payload = _business_view.external_projection(payload)
+        if fmt == "json":
+            self._send_json(payload)
+            return
+        md = _business_view.render_report_markdown(payload)
+        today = time.strftime("%Y%m%d")
+        filename = f"business-report-{effective_series}-{today}.md"
+        self._send_text(
+            md,
+            content_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
 
     def _handle_summary(self):
         dashboard = self.server.dashboard

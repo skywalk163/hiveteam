@@ -995,6 +995,7 @@
       <span class="biz-pill" id="bizDataTime">数据时刻：–</span>
       <span class="biz-pill" id="bizStaleHint" hidden>数据可能过时</span>
       <button type="button" class="biz-link" id="bizRefreshBtn">刷新</button>
+      <a class="biz-link" id="bizExportLink" href="/api/business/report" target="_blank" rel="noopener noreferrer" hidden>导出周报</a>
       <a class="biz-link" id="bizBackLink" href="/dashboard">看工程看板 →</a>
     </div>
   </header>
@@ -3525,6 +3526,19 @@
     if (hint) hint.hidden = !(f.stale === true);
   }
 
+  function bizUpdateExportLink(groupName) {
+    var link = $("bizExportLink");
+    if (!link) return;
+    var name = String(groupName || "").trim();
+    if (!name) { link.hidden = true; return; }
+    link.hidden = false;
+    if (bizShareValue) {
+      link.href = "/api/business/report?share=" + encodeURIComponent(bizShareValue) + "&format=md";
+    } else {
+      link.href = "/api/business/report?series=" + encodeURIComponent(name) + "&format=md";
+    }
+  }
+
   function renderBizGroupList(groups, active) {
     var box = $("bizGroupList");
     if (!box) return;
@@ -3652,6 +3666,7 @@
     var groupName = d.group || d.series || "";
     if (!bizShareValue) renderBizGroupList(d.groups || [], groupName);
     renderBizFreshness(d);
+    bizUpdateExportLink(groupName);
     var head = $("bizGroupHead"), content = $("bizContent");
     if (!groupName) {
       if (head) head.hidden = true;
