@@ -18,7 +18,9 @@
 
 from __future__ import annotations
 
+import csv
 import datetime
+import io
 import json
 import os
 import re
@@ -1166,6 +1168,8 @@ def build_overview(cards, hive_dir, status_map=None, now=None) -> dict:
 DEFAULT_AUDIT_PATH = Path.home() / ".hive" / "business_share_audit.jsonl"
 SHARE_AUDIT_ENV = "HIVE_BUSINESS_SHARE_AUDIT"
 AUDIT_VIEW_SCHEMA = "hiveteam.business-audit-view/v1"
+AUDIT_EXPORT_SCHEMA = "hiveteam.business-audit-export/v1"
+AUDIT_CSV_FIELDS = ("at", "jti", "series", "ok", "reason")
 _AUDIT_VIEW_FIELDS = ("at", "jti", "series", "ok", "reason")
 
 
@@ -1219,32 +1223,72 @@ def _parse_audit_ok(ok):
     raise ValueError("bad_ok")
 
 
-def query_audit(series=None, jti=None, ok=None, limit=50, offset=0, audit_path=None,
-                series_list=None) -> dict:
-    """T-1425/T-1457：过滤 + 分页后的审计视图。
+def _audit_public_item(rec) -> dict:
+    item = {}
+    for key in _AUDIT_VIEW_FIELDS:
+        if key in rec:
+            item[key] = rec.get(key)
+    if "ok" in item:
+        item["ok"] = item.get("ok") is True
+    return item
 
-    series_list（T-1457，可选）：series 集合白名单（如租户名下 series），
-    与 series 同时给出时取交集（series 为空则仅按 series_list 过滤）。
-    返回 {"schema":"hiveteam.business-audit-view/v1","items":[...],"total":N,
-          "limit":L,"offset":O}；items 仅白名单字段（不暴露任何令牌/密钥）。
+
+def parse_audit_time(value, end_of_day=False):
+    """T-1460：解析审计时间参数/条目 at（ISO 日期或时间），返回 aware datetime 或 None。
+
+    日期（YYYY-MM-DD）：from 取当天 00:00:00，to（end_of_day=True）取当天 23:59:59.999999；
+    无时区的 ISO 时间按本机本地时区理解；非法格式返回 None。
     """
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    local_tz = datetime.datetime.now().astimezone().tzinfo
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        try:
+            d = datetime.date.fromisoformat(text)
+        except ValueError:
+            return None
+        if end_of_day:
+            return datetime.datetime(d.year, d.month, d.day, 23, 59, 59, 999999,
+                                     tzinfo=local_tz)
+        return datetime.datetime(d.year, d.month, d.day, 0, 0, 0, tzinfo=local_tz)
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=local_tz)
+    return dt
+
+
+def parse_audit_time_range(from_time=None, to_time=None):
+    """T-1460：解析 from/to 时间范围（含端点）；非法或 from > to 抛 ValueError('bad_time_range')。"""
+    from_raw = str(from_time or "").strip()
+    to_raw = str(to_time or "").strip()
+    start_dt = parse_audit_time(from_raw) if from_raw else None
+    if from_raw and start_dt is None:
+        raise ValueError("bad_time_range")
+    end_dt = parse_audit_time(to_raw, end_of_day=True) if to_raw else None
+    if to_raw and end_dt is None:
+        raise ValueError("bad_time_range")
+    if start_dt is not None and end_dt is not None and start_dt > end_dt:
+        raise ValueError("bad_time_range")
+    return start_dt, end_dt
+
+
+def _audit_filtered_records(series=None, jti=None, ok=None, audit_path=None,
+                            series_list=None, from_time=None, to_time=None) -> list:
     ok_filter = _parse_audit_ok(ok)
     series_filter = str(series or "").strip()
     jti_filter = str(jti or "").strip()
+    start_dt, end_dt = parse_audit_time_range(from_time, to_time)
     allowed_set = None
     if series_list is not None:
         allowed_set = {str(x).strip() for x in (series_list or []) if str(x).strip()}
-    try:
-        lim = int(limit) if limit is not None else 50
-    except (TypeError, ValueError):
-        lim = 50
-    try:
-        off = int(offset) if offset is not None else 0
-    except (TypeError, ValueError):
-        off = 0
-    lim = max(1, min(lim, 200))
-    off = max(0, off)
-
     records = read_audit(audit_path)
     filtered = []
     for rec in records:
@@ -1257,18 +1301,46 @@ def query_audit(series=None, jti=None, ok=None, limit=50, offset=0, audit_path=N
             continue
         if ok_filter is not None and (rec.get("ok") is True) != ok_filter:
             continue
+        if start_dt is not None or end_dt is not None:
+            at_dt = parse_audit_time(rec.get("at"))
+            if at_dt is None:
+                continue
+            if start_dt is not None and at_dt < start_dt:
+                continue
+            if end_dt is not None and at_dt > end_dt:
+                continue
         filtered.append(rec)
+    return filtered
+
+
+def query_audit(series=None, jti=None, ok=None, limit=50, offset=0, audit_path=None,
+                series_list=None, from_time=None, to_time=None) -> dict:
+    """T-1425/T-1457/T-1460：过滤 + 分页后的审计视图。
+
+    series_list（T-1457，可选）：series 集合白名单（如租户名下 series），
+    与 series 同时给出时取交集（series 为空则仅按 series_list 过滤）。
+    from_time/to_time（T-1460，可选）：ISO 时间/日期（含端点，按条目 at 比较）；
+    非法或 from > to 抛 ValueError('bad_time_range')。
+    返回 {"schema":"hiveteam.business-audit-view/v1","items":[...],"total":N,
+          "limit":L,"offset":O}；items 仅白名单字段（不暴露任何令牌/密钥）。
+    """
+    try:
+        lim = int(limit) if limit is not None else 50
+    except (TypeError, ValueError):
+        lim = 50
+    try:
+        off = int(offset) if offset is not None else 0
+    except (TypeError, ValueError):
+        off = 0
+    lim = max(1, min(lim, 200))
+    off = max(0, off)
+
+    filtered = _audit_filtered_records(
+        series=series, jti=jti, ok=ok, audit_path=audit_path,
+        series_list=series_list, from_time=from_time, to_time=to_time)
     total = len(filtered)
     page = filtered[off:off + lim]
-    items = []
-    for rec in page:
-        item = {}
-        for key in _AUDIT_VIEW_FIELDS:
-            if key in rec:
-                item[key] = rec.get(key)
-        if "ok" in item:
-            item["ok"] = item.get("ok") is True
-        items.append(item)
+    items = [_audit_public_item(rec) for rec in page]
     return {
         "schema": AUDIT_VIEW_SCHEMA,
         "items": items,
@@ -1276,6 +1348,42 @@ def query_audit(series=None, jti=None, ok=None, limit=50, offset=0, audit_path=N
         "limit": lim,
         "offset": off,
     }
+
+
+def export_audit(series=None, jti=None, ok=None, audit_path=None,
+                 series_list=None, from_time=None, to_time=None) -> dict:
+    """T-1460：导出全部符合条件的审计条目（不分页，白名单字段）。"""
+    filtered = _audit_filtered_records(
+        series=series, jti=jti, ok=ok, audit_path=audit_path,
+        series_list=series_list, from_time=from_time, to_time=to_time)
+    items = [_audit_public_item(rec) for rec in filtered]
+    return {"schema": AUDIT_EXPORT_SCHEMA, "items": items, "total": len(items)}
+
+
+def audit_to_csv(items) -> str:
+    """T-1460：审计条目转 CSV 文本（表头 at,jti,series,ok,reason，按 CSV 规则转义）。"""
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(list(AUDIT_CSV_FIELDS))
+    for it in items or []:
+        rec = it if isinstance(it, dict) else {}
+        row = []
+        for key in AUDIT_CSV_FIELDS:
+            val = rec.get(key, "")
+            if key == "ok":
+                if val is True:
+                    val = "true"
+                elif val is False:
+                    val = "false"
+                elif val is None:
+                    val = ""
+                else:
+                    val = str(val).lower()
+            elif val is None:
+                val = ""
+            row.append(str(val))
+        writer.writerow(row)
+    return buf.getvalue()
 
 
 # --------------------------------------------------------------------------- #
@@ -1662,6 +1770,11 @@ __all__ = [
     "DEFAULT_AUDIT_PATH",
     "read_audit",
     "query_audit",
+    "AUDIT_EXPORT_SCHEMA",
+    "parse_audit_time",
+    "parse_audit_time_range",
+    "export_audit",
+    "audit_to_csv",
     "METRICS_SCHEMA",
     "load_signed_at",
     "compute_metrics",

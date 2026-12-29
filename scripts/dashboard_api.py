@@ -2209,6 +2209,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/business/history":
             self._handle_business_history(parsed.query)
             return
+        if path == "/api/business/audit/export":
+            self._handle_business_audit_export(parsed.query)
+            return
         if path == "/api/business/audit":
             self._handle_business_audit(parsed.query)
             return
@@ -2650,10 +2653,82 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "bad_pagination"}, code=400)
             return
         limit = min(limit, 200)
-        payload = _business_view.query_audit(
-            series=series or None, jti=jti or None, ok=ok_val,
-            limit=limit, offset=offset,
-            series_list=scope["allowed"] if scope is not None else None)
+        from_raw = (qs.get("from") or [""])[0].strip()
+        to_raw = (qs.get("to") or [""])[0].strip()
+        try:
+            payload = _business_view.query_audit(
+                series=series or None, jti=jti or None, ok=ok_val,
+                limit=limit, offset=offset,
+                series_list=scope["allowed"] if scope is not None else None,
+                from_time=from_raw or None, to_time=to_raw or None)
+        except ValueError as exc:
+            if str(exc) == "bad_time_range":
+                self._send_json({"error": "bad_time_range"}, code=400)
+                return
+            raise
+        self._send_json(payload)
+
+    def _handle_business_audit_export(self, query=""):
+        """T-1460：审计导出 GET /api/business/audit/export?format=json|csv。
+
+        内部只读；任何带 share 参数调用一律 403 {"error":"audit_forbidden"}；
+        format 缺省 json，非法 format → 400 bad_format。
+        过滤参数同 /api/business/audit（series/jti/ok/from/to，可选 tenant）：
+          * json → {"schema":"hiveteam.business-audit-export/v1","items":[...],"total":N}
+          * csv  → 表头 at,jti,series,ok,reason，text/csv; charset=utf-8 +
+                   Content-Disposition: attachment; filename="business-audit.csv"
+        时间参数非法或 from > to → 400 bad_time_range。
+        """
+        qs = parse_qs(query or "", keep_blank_values=True)
+        if "share" in qs:
+            self._send_json({"error": "audit_forbidden"}, code=403)
+            return
+        import business_view as _business_view
+        fmt = ((qs.get("format") or ["json"])[0] or "json").strip().lower() or "json"
+        if fmt not in ("json", "csv"):
+            self._send_error_json(400, "bad_format", "format 只支持 json 或 csv")
+            return
+        tenant_id = (qs.get("tenant") or [""])[0].strip()
+        scope = None
+        if tenant_id:
+            scope = _business_view.resolve_tenant_scope(tenant_id)
+            if not scope.get("ok"):
+                self._send_json({"error": "tenant_not_found"}, code=404)
+                return
+        series = (qs.get("series") or [""])[0].strip()
+        if scope is not None and series and series not in scope["allowed"]:
+            self._send_json({"error": "tenant_scope_denied"}, code=403)
+            return
+        jti = (qs.get("jti") or [""])[0].strip()
+        ok_raw = (qs.get("ok") or [""])[0].strip()
+        ok_val = None
+        if ok_raw:
+            low = ok_raw.lower()
+            if low in ("true", "1", "yes"):
+                ok_val = True
+            elif low in ("false", "0", "no"):
+                ok_val = False
+            else:
+                self._send_json({"error": "bad_ok"}, code=400)
+                return
+        from_raw = (qs.get("from") or [""])[0].strip()
+        to_raw = (qs.get("to") or [""])[0].strip()
+        try:
+            payload = _business_view.export_audit(
+                series=series or None, jti=jti or None, ok=ok_val,
+                series_list=scope["allowed"] if scope is not None else None,
+                from_time=from_raw or None, to_time=to_raw or None)
+        except ValueError as exc:
+            if str(exc) == "bad_time_range":
+                self._send_json({"error": "bad_time_range"}, code=400)
+                return
+            raise
+        if fmt == "csv":
+            csv_text = _business_view.audit_to_csv(payload.get("items") or [])
+            self._send_text(
+                csv_text, content_type="text/csv; charset=utf-8",
+                headers={"Content-Disposition": 'attachment; filename="business-audit.csv"'})
+            return
         self._send_json(payload)
 
     def _handle_business_report(self, query=""):
