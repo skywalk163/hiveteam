@@ -181,12 +181,44 @@ def _save_ledger(data: dict, ledger_path=None) -> None:
     os.replace(tmp, p)
 
 
+def _canonical_audit_body(rec: dict) -> str:
+    """T-1503：入口哈希的规范 JSON（去除 entry_hash/prev_hash，键排序、无空白）。"""
+    body = {k: v for k, v in rec.items() if k not in ("entry_hash", "prev_hash")}
+    return json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _last_entry_hash(p: Path) -> str:
+    """读审计文件里最后一条带 entry_hash 的条目哈希；没有/坏文件返回空串。"""
+    try:
+        text = p.read_text(encoding="utf-8") if p.is_file() else ""
+    except OSError:
+        return ""
+    for line in reversed(text.splitlines()):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict) and isinstance(rec.get("entry_hash"), str) and rec.get("entry_hash"):
+            return rec["entry_hash"]
+    return ""
+
+
 def _append_audit(entry: dict, audit_path=None) -> None:
     try:
         p = _audit_path(audit_path)
         p.parent.mkdir(parents=True, exist_ok=True)
+        rec = dict(entry or {})
+        rec.pop("entry_hash", None)
+        rec.pop("prev_hash", None)
+        prev_hash = _last_entry_hash(p)
+        rec["prev_hash"] = prev_hash
+        raw = prev_hash + _canonical_audit_body(rec)
+        rec["entry_hash"] = hashlib.sha256(raw.encode("utf-8")).hexdigest()
         with p.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n")
+            fh.write(json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n")
     except OSError:
         # 审计写失败不改变校验结论（只读路径，不因日志问题放行）
         pass

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import csv
 import datetime
+import hashlib
 import io
 import json
 import os
@@ -1575,6 +1576,86 @@ def audit_to_csv(items) -> str:
             row.append(str(val))
         writer.writerow(row)
     return buf.getvalue()
+
+
+AUDIT_CHAIN_SCHEMA = "hiveteam.business-audit-chain/v1"
+
+
+def canonical_audit_body(rec: dict) -> str:
+    """T-1503：哈希链规范 JSON（去 entry_hash/prev_hash，键排序、紧凑分隔符）。"""
+    body = {k: v for k, v in (rec or {}).items() if k not in ("entry_hash", "prev_hash")}
+    return json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def compute_audit_entry_hash(prev_hash, rec: dict) -> str:
+    raw = f"{prev_hash or ''}{canonical_audit_body(rec)}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _audit_has_hash(rec) -> bool:
+    return (isinstance(rec, dict) and isinstance(rec.get("entry_hash"), str)
+            and bool(rec.get("entry_hash"))
+            and isinstance(rec.get("prev_hash"), str))
+
+
+def verify_audit_chain(series=None, audit_path=None, series_list=None) -> dict:
+    """T-1503：重算审计哈希链（只读纯函数）。
+
+    规则：
+      * 无哈希字段的旧条目按 legacy 跳过（不计入 checked，不判破链）；
+      * 每条带哈希条目要求 prev_hash == 上一条 entry_hash（首条为空串），
+        且 entry_hash == sha256(prev_hash + canonical_json(去哈希字段条目))；
+      * 篡改条目或删中间行 → ok=False，broken_index 指向首个断裂位置（0 基，
+        按过滤范围内的已校验条目计数）；
+      * series / series_list 过滤只影响计入 checked 的条目，链条连续性仍按整文件顺序，
+        这样删掉别组行导致后续 in-scope 条目 prev_hash 断裂同样能被发现；
+      * 无过滤时 checked 为全部带哈希条目数。
+    返回 {"schema":"hiveteam.business-audit-chain/v1","ok":bool,"checked":N,
+          "broken_index":int|null,"detail":"..."}。
+    """
+    records = read_audit(audit_path)
+    series_filter = str(series or "").strip()
+    allowed = None
+    if series_list is not None:
+        allowed = {str(x).strip() for x in (series_list or []) if str(x).strip()}
+    expected_prev = ""
+    checked = 0
+    broken_index = None
+    detail = ""
+    for rec in records:
+        if not _audit_has_hash(rec):
+            continue  # legacy 旧条目：跳过
+        stored_prev = rec.get("prev_hash") or ""
+        stored_hash = str(rec.get("entry_hash") or "")
+        in_scope = True
+        rec_series = str(rec.get("series") or "")
+        if series_filter and rec_series != series_filter:
+            in_scope = False
+        if allowed is not None and rec_series not in allowed:
+            in_scope = False
+        mismatch = ""
+        if stored_prev != expected_prev:
+            mismatch = "prev_hash 不与上一条 entry_hash 衔接（可能删行或乱序）"
+        elif compute_audit_entry_hash(stored_prev, rec) != stored_hash:
+            mismatch = "entry_hash 重算不符（条目内容被篡改）"
+        if mismatch and broken_index is None:
+            # 任何断裂都判红（即便断在别的组，也说明日志被改过/删过行）；
+            # broken_index 按当前已计入的条目数定位，断裂条本身计入 checked。
+            broken_index = checked
+            detail = f"第 {checked} 条断裂：{mismatch}"
+        if in_scope or mismatch:
+            checked += 1
+        expected_prev = stored_hash
+    ok = broken_index is None
+    if ok:
+        detail = f"哈希链完整（已校验 {checked} 条，legacy 跳过）"
+    return {
+        "schema": AUDIT_CHAIN_SCHEMA,
+        "ok": ok,
+        "checked": checked,
+        "broken_index": broken_index,
+        "detail": detail,
+    }
 
 
 SHARE_STATS_SCHEMA = "hiveteam.business-share-stats/v1"

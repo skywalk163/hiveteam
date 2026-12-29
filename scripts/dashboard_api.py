@@ -2224,6 +2224,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/business/audit/export":
             self._handle_business_audit_export(parsed.query)
             return
+        if path == "/api/business/audit/verify":
+            self._handle_business_audit_verify(parsed.query)
+            return
         if path == "/api/business/audit":
             self._handle_business_audit(parsed.query)
             return
@@ -2861,6 +2864,38 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return
             raise
         self._send_json(payload)
+
+    def _handle_business_audit_verify(self, query=""):
+        """T-1503：审计哈希链校验 GET /api/business/audit/verify?series=[&tenant=]。
+
+        重算审计 JSONL 哈希链并返回 {"schema":"hiveteam.business-audit-chain/v1",
+        "ok":bool,"checked":N,"broken_index":int|null,"detail":"..."}；
+        无哈希字段的旧条目按 legacy 跳过；任何带 share 参数 → 403 audit_forbidden；
+        可选 tenant 同口径校验（未知租户 404，不在租户内 403 tenant_scope_denied）。
+        """
+        qs = parse_qs(query or "", keep_blank_values=True)
+        if "share" in qs:
+            self._send_json({"error": "audit_forbidden"}, code=403)
+            return
+        import business_view as _business_view
+        series = (qs.get("series") or [""])[0].strip()
+        tenant_id = (qs.get("tenant") or [""])[0].strip()
+        series_list = None
+        if tenant_id:
+            scope = _business_view.resolve_tenant_scope(tenant_id, series or None)
+            if not scope.get("ok"):
+                if scope.get("error") == "tenant_not_found":
+                    self._send_json({"error": "tenant_not_found"}, code=404)
+                else:
+                    self._send_json({"error": "tenant_scope_denied"}, code=403)
+                return
+            series_list = list(scope["allowed"])
+        if series and not _business_view.REPORT_SERIES_RE.fullmatch(series):
+            self._send_error_json(400, "bad_series",
+                                  "series 参数不合法（小写字母/数字/连字符，1-32 位）")
+            return
+        self._send_json(_business_view.verify_audit_chain(
+            series=series or None, series_list=series_list))
 
     def _handle_business_audit_export(self, query=""):
         """T-1460：审计导出 GET /api/business/audit/export?format=json|csv。
