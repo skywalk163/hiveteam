@@ -723,6 +723,7 @@
   .biz-health-warn{background:#fff4e5;color:#8a4b00;border:1px solid #ffd8a8;flex-wrap:wrap}
   .biz-health-list{margin:0;padding-left:18px}
   .biz-health-list li{margin:0}
+  .biz-tenant-select{max-width:160px;padding:2px 6px;border-radius:999px;border:1px solid #d0d7de;background:#fff;color:inherit;font:inherit;font-size:12px;cursor:pointer}
   .biz-metric{flex:1 1 120px;min-width:110px;border:1px solid var(--line-soft);border-radius:10px;padding:8px 12px;background:var(--panel-2)}
   .biz-metric-label{display:block;font-size:12px;color:var(--muted)}
   .biz-metric-value{display:block;font-size:17px;font-weight:600;color:var(--text);margin-top:2px}
@@ -1027,6 +1028,9 @@
       <span class="biz-pill" id="bizStatus" role="status" aria-live="polite">正在加载…</span>
       <span class="biz-pill" id="bizDataTime">数据时刻：–</span>
       <span class="biz-pill" id="bizStaleHint" hidden>数据可能过时</span>
+      <select class="biz-pill biz-tenant-select" id="bizTenantSelect" aria-label="切换租户" hidden>
+        <option value="">全部租户</option>
+      </select>
       <span class="biz-pill" id="bizTenantHint" hidden></span>
       <button type="button" class="biz-link" id="bizCopyBtn" title="复制三问纯文本摘要">复制摘要</button>
       <span class="biz-copy-status" id="bizCopyStatus" role="status" aria-live="polite" hidden></span>
@@ -3581,6 +3585,16 @@
     if (copyBtn) copyBtn.addEventListener("click", function () { copyBusinessSummary(); });
     var refresh = $("bizRefreshBtn");
     if (refresh) refresh.addEventListener("click", function () { refreshBusinessView(); });
+    var tenantSel = $("bizTenantSelect");
+    if (tenantSel) {
+      tenantSel.addEventListener("change", function () {
+        var tid = String(tenantSel.value || "");
+        var url = tid
+          ? "/dashboard?view=business&tenant=" + encodeURIComponent(tid)
+          : "/dashboard?view=business";
+        try { location.assign(url); } catch (e) { location.href = url; }
+      });
+    }
   }
 
   function refreshBusinessView() {
@@ -3610,6 +3624,60 @@
     } else {
       link.href = bizWithTenant("/api/business/report?series=" + encodeURIComponent(name) + "&format=md");
     }
+  }
+
+  function renderBizTenantSelect(data) {
+    var sel = $("bizTenantSelect");
+    if (!sel) return;
+    if (bizShareValue) {
+      sel.hidden = true;
+      sel.style.display = "none";
+      sel.innerHTML = "";
+      return;
+    }
+    var rows = (data && Array.isArray(data.tenants)) ? data.tenants : [];
+    if (!rows.length) {
+      sel.hidden = true;
+      sel.style.display = "none";
+      sel.innerHTML = "";
+      return;
+    }
+    var html = '<option value="">全部租户</option>';
+    var found = bizTenantValue === "";
+    rows.forEach(function (t) {
+      var tid = String((t && t.tenant) || "");
+      if (!tid) return;
+      var label = String((t && t.name) || tid);
+      if (tid === bizTenantValue) found = true;
+      html += '<option value="' + esc(tid) + '"' + (tid === bizTenantValue ? " selected" : "") +
+        '>' + esc(label) + '</option>';
+    });
+    if (!found && bizTenantValue) {
+      html += '<option value="' + esc(bizTenantValue) + '" selected>' +
+        esc(bizTenantValue) + '</option>';
+    }
+    sel.innerHTML = html;
+    sel.value = bizTenantValue || "";
+    sel.hidden = false;
+    sel.style.display = "";
+  }
+
+  function loadBizTenants() {
+    var sel = $("bizTenantSelect");
+    if (!sel) return Promise.resolve();
+    if (bizShareValue) {
+      sel.hidden = true;
+      sel.style.display = "none";
+      sel.innerHTML = "";
+      return Promise.resolve();
+    }
+    return bizFetch("/api/tenants").then(function (data) {
+      renderBizTenantSelect(data);
+    }).catch(function () {
+      sel.hidden = true;
+      sel.style.display = "none";
+      sel.innerHTML = "";
+    });
   }
 
   function renderBizTenant(d) {
@@ -4244,6 +4312,8 @@
     if (back) { back.hidden = true; back.style.display = "none"; }
     var auditWrap = $("bizAuditWrap");
     if (auditWrap) { auditWrap.hidden = true; auditWrap.innerHTML = ""; }
+    var tenantSel = $("bizTenantSelect");
+    if (tenantSel) { tenantSel.hidden = true; tenantSel.style.display = "none"; tenantSel.innerHTML = ""; }
     document.title = "业务进展 · 只读";
   }
 
@@ -4258,10 +4328,17 @@
     bizTenantValue = bizTenantFromUrl();
     renderBizTenant(null);
     if (bizShareValue) {
+      var shareTenantSel = $("bizTenantSelect");
+      if (shareTenantSel) {
+        shareTenantSel.hidden = true;
+        shareTenantSel.style.display = "none";
+        shareTenantSel.innerHTML = "";
+      }
       enterBusinessShareMode();
       loadSharedBusiness(bizShareValue);
       return;
     }
+    loadBizTenants();
     var series = bizSeriesFromUrl();
     if (series) loadBusiness(series);
     else loadBusinessGroups();

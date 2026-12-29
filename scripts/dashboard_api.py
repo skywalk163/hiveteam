@@ -2224,6 +2224,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/business/metrics":
             self._handle_business_metrics(parsed.query)
             return
+        if path == "/api/tenants":
+            self._handle_tenants(parsed.query)
+            return
         if path == "/api/business":
             self._handle_business(parsed.query)
             return
@@ -2242,6 +2245,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                          "/api/version", "/api/metrics"])
 
     # -- 具体接口 ---------------------------------------------------------
+    def _handle_tenants(self, query=""):
+        """T-1462：租户列表 GET /api/tenants（只返回 tenant/name/series_count，按 tenant 排序）。
+
+        * 读 config/tenants.json 或 HIVE_BUSINESS_TENANTS；
+        * 文件不存在/空 → 200 {"schema":"hiveteam.tenants-view/v1","tenants":[]}；
+        * 坏 JSON / schema 不符 → 200 tenants: [] 且带 "warning":"tenant_config_invalid"（不 500）；
+        * 带 share 参数调用 → 403 {"error":"share_scope_denied"}（内部列表，不对 share 暴露）。
+        """
+        qs = parse_qs(query or "", keep_blank_values=True)
+        if "share" in qs:
+            self._send_json({"error": "share_scope_denied"}, code=403)
+            return
+        import business_view as _business_view
+        self._send_json(_business_view.tenants_view())
+
     def _handle_business(self, query=""):
         """T-1382/T-1424：只读业务视图数据层（?series=<组名>&tenant=<租户>）。
 

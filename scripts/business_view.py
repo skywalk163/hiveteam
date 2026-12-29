@@ -197,6 +197,55 @@ def load_tenants(path=None) -> list:
     return []
 
 
+TENANTS_VIEW_SCHEMA = "hiveteam.tenants-view/v1"
+
+
+def tenants_view(path=None) -> dict:
+    """T-1462：GET /api/tenants 数据（仅 tenant/name/series_count，按 tenant 排序）。
+
+    文件不存在/空 → {"schema":"hiveteam.tenants-view/v1","tenants":[]}（200，无 warning）；
+    文件存在但坏 JSON / schema 不符 → tenants: [] 且带 "warning":"tenant_config_invalid"。
+    """
+    if path:
+        cand = Path(path)
+    else:
+        env = os.environ.get(TENANTS_ENV, "").strip()
+        cand = Path(env) if env else DEFAULT_TENANTS_PATH
+    tenants = []
+    warning = None
+    if cand.is_file():
+        raw = None
+        try:
+            raw = json.loads(cand.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            warning = "tenant_config_invalid"
+        if warning is None:
+            if not isinstance(raw, dict) or raw.get("schema") != TENANTS_SCHEMA:
+                warning = "tenant_config_invalid"
+            else:
+                for item in raw.get("tenants") or []:
+                    if not isinstance(item, dict):
+                        continue
+                    tid = str(item.get("tenant") or "").strip()
+                    if not tid:
+                        continue
+                    series = []
+                    for s in item.get("series") or []:
+                        name = str(s or "").strip()
+                        if name and name not in series:
+                            series.append(name)
+                    tenants.append({
+                        "tenant": tid,
+                        "name": str(item.get("name") or tid).strip() or tid,
+                        "series_count": len(series),
+                    })
+    tenants.sort(key=lambda x: x["tenant"])
+    out = {"schema": TENANTS_VIEW_SCHEMA, "tenants": tenants}
+    if warning:
+        out["warning"] = warning
+    return out
+
+
 def find_tenant(tenants, tenant_id):
     """T-1424：按租户 id 查找租户配置；找不到返回 None。"""
     tid = str(tenant_id or "").strip()
@@ -1897,6 +1946,8 @@ __all__ = [
     "classify_demo_ref",
     "DEFAULT_TENANTS_PATH",
     "load_tenants",
+    "TENANTS_VIEW_SCHEMA",
+    "tenants_view",
     "find_tenant",
     "tenant_for_series",
     "filter_by_tenant",
