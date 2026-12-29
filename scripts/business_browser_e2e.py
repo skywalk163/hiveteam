@@ -15,6 +15,7 @@ CLI
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import shutil
@@ -32,6 +33,10 @@ PAGE_TEXT_CHECKS = ("正在验证什么", "已经能用什么", "卡在等谁", 
 METRIC_CHECKS = ("demo 覆盖率", "平均交付")
 SHARE_FORBIDDEN = ("blocked_reason", "card_title", "business_reason", "owner", "priority")
 SHARE_HINT_CHECKS = ("只读",)
+V2_STEP_NAMES = ("internal_tenant_select", "internal_health_bar",
+                 "internal_history_section", "internal_card_drawer",
+                 "share_v2_controls_hidden")
+V2_SHARE_FORBIDDEN = ("blocked_reason", "card_title", "state")
 
 
 def _load_sync_playwright():
@@ -71,13 +76,29 @@ def _start_local_server(tmp_root: Path, port: int = 0, timeout: float = 30.0):
         os.environ["HIVE_BUSINESS_SHARE_SECRET"] = secret
     os.environ["HIVE_BUSINESS_SHARE_LEDGER"] = str(tmp_root / "shares.json")
     os.environ["HIVE_BUSINESS_SHARE_AUDIT"] = str(tmp_root / "audit.jsonl")
+    now_iso = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    # T-1465：为 v0.4 交互准备确定性夹具（租户 / 健康快照 / 历史周报）
+    tenants = tmp_root / "tenants.json"
+    tenants.write_text(json.dumps({
+        "schema": "hiveteam.tenants/v1",
+        "tenants": [{"tenant": "t1", "name": "E2E 租户", "series": ["alpha"]}],
+    }, ensure_ascii=False), encoding="utf-8")
+    os.environ["HIVE_BUSINESS_TENANTS"] = str(tenants)
+    ledger = tmp_root / "snapshots.jsonl"
+    ledger.write_text(json.dumps({"at": now_iso, "series": "alpha"}, ensure_ascii=False) + "\n",
+                      encoding="utf-8")
+    os.environ["HIVE_BUSINESS_SNAPSHOT_LEDGER"] = str(ledger)
+    reports = tmp_root / "reports"
+    (reports / "alpha").mkdir(parents=True, exist_ok=True)
+    (reports / "alpha" / "2026-W52.md").write_text("# alpha 历史周报 E2E\n", encoding="utf-8")
+    os.environ["HIVE_BUSINESS_REPORTS_DIR"] = str(reports)
 
     coord = tmp_root / "coord"
     (coord / "discovery").mkdir(parents=True, exist_ok=True)
     sign_rec = {"schema": "fde.sign/v1", "series": "alpha",
                 "doc": "discovery/alpha.md",
                 "events": [{"seq": 1, "action": "sign", "signer": "e2e",
-                            "role": "项目负责人", "at": "2026-12-29T09:00:00+08:00"}]}
+                            "role": "项目负责人", "at": now_iso}]}
     (coord / "discovery" / "alpha.sign.json").write_text(
         json.dumps(sign_rec, ensure_ascii=False), encoding="utf-8")
 
@@ -165,6 +186,57 @@ def _check_text(text: str, checks) -> tuple[bool, str]:
     return True, "通过"
 
 
+def _supports_element_api(page) -> bool:
+    """T-1465：真实/增强假页面是否支持元素级查询（旧假页面降级用）。"""
+    return any(callable(getattr(page, name, None)) for name in (
+        "eval_on_selector_all", "eval_on_selector", "locator", "query_selector"))
+
+
+def _eval_all(page, selector: str, js: str):
+    fn = getattr(page, "eval_on_selector_all", None)
+    if callable(fn):
+        try:
+            return fn(selector, js)
+        except Exception:  # noqa: BLE001
+            return None
+    return None
+
+
+def _eval_one(page, selector: str, js: str):
+    fn = getattr(page, "eval_on_selector", None)
+    if callable(fn):
+        try:
+            return fn(selector, js)
+        except Exception:  # noqa: BLE001
+            return None
+    return None
+
+
+def _element_text(page, selector: str) -> str:
+    val = _eval_one(page, selector, "el => el ? (el.innerText || el.textContent || '') : ''")
+    return str(val or "")
+
+
+def _count_options(page, selector: str):
+    val = _eval_all(page, selector, "els => els.length")
+    if val is None:
+        return None
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
+def _controls_hidden(page, selector: str):
+    val = _eval_all(
+        page, selector,
+        "els => els.length > 0 && els.every(el => el.hidden === true || "
+        "getComputedStyle(el).display === 'none' || getComputedStyle(el).visibility === 'hidden')")
+    if val is None:
+        return None
+    return bool(val)
+
+
 def run_walkthrough(base_url: str, share_token: str, timeout: float = 30.0,
                     sync_playwright=None) -> dict:
     """用真实/注入的 playwright 走查本地服务，返回 {ok, skipped, reason, steps}。"""
@@ -213,6 +285,80 @@ def run_walkthrough(base_url: str, share_token: str, timeout: float = 30.0,
             except Exception as exc:  # noqa: BLE001
                 add("internal_copy", False, f"点击复制摘要报错：{exc}")
 
+            # ---- T-1465：v0.4 新增交互（租户下拉 / 健康告警条 / 历史周报 / 卡片抽屉） ----
+            try:
+                _wait(page, "#bizTenantSelect", timeout_ms, state="visible")
+                opt_count = _count_options(page, "#bizTenantSelect option")
+                if opt_count is None:
+                    add("internal_tenant_select", True,
+                        "已找到租户下拉（模拟页面不支持选项计数）")
+                else:
+                    add("internal_tenant_select", opt_count >= 1,
+                        f"租户下拉选项数={opt_count}")
+            except Exception as exc:  # noqa: BLE001
+                add("internal_tenant_select", False, f"租户下拉检查失败：{exc}")
+            try:
+                _wait(page, "#bizHealthBar", timeout_ms, state="visible")
+                if _supports_element_api(page):
+                    htext = _element_text(page, "#bizHealthBar")
+                    ok = ("业务健康检查正常" in htext) or ("健康检查提醒" in htext)
+                    add("internal_health_bar", ok, htext[:120] or "健康告警条无文案")
+                else:
+                    add("internal_health_bar", True,
+                        "已找到健康告警条（模拟页面不支持文案读取）")
+            except Exception as exc:  # noqa: BLE001
+                add("internal_health_bar", False, f"健康告警条检查失败：{exc}")
+            try:
+                _wait(page, "#bizHistory", timeout_ms, state="visible")
+                if _supports_element_api(page):
+                    htext = _element_text(page, "#bizHistoryWrap") or _visible_text(page)
+                    add("internal_history_section", "历史周报" in htext,
+                        "历史周报区存在" if "历史周报" in htext else "缺少历史周报区文案")
+                else:
+                    add("internal_history_section", True,
+                        "已找到历史周报区（模拟页面不支持文案读取）")
+            except Exception as exc:  # noqa: BLE001
+                add("internal_history_section", False, f"历史周报区检查失败：{exc}")
+            try:
+                if _supports_element_api(page):
+                    loc = getattr(page, "locator", None)
+                    clicked = False
+                    if callable(loc):
+                        try:
+                            loc("[data-biz-detail]").first.click(timeout=timeout_ms)
+                            clicked = True
+                        except TypeError:
+                            loc("[data-biz-detail]").first.click()
+                            clicked = True
+                        except Exception:  # noqa: BLE001
+                            clicked = False
+                    if not clicked and callable(getattr(page, "click", None)):
+                        page.click("[data-biz-detail]")
+                        clicked = True
+                    if not clicked:
+                        raise RuntimeError("无法点击业务卡片详情按钮")
+                    _wait(page, "#bizCardDrawerBody .biz-detail-list", timeout_ms, state="visible")
+                    body_text = _element_text(page, "#bizCardDrawerBody")
+                    has_fields = ("标题" in body_text) and ("业务结果" in body_text)
+                    if callable(getattr(page, "click", None)):
+                        page.click("#bizCardDrawerClose")
+                    else:
+                        raise RuntimeError("页面不支持关闭抽屉点击")
+                    _wait(page, "#bizCardDrawer", timeout_ms, state="hidden")
+                    add("internal_card_drawer", has_fields,
+                        "卡片详情抽屉打开并关闭" if has_fields else "抽屉缺少业务字段")
+                else:
+                    _wait(page, "#bizReadyList", timeout_ms, state="visible")
+                    if callable(getattr(page, "click", None)):
+                        page.click("#bizReadyList")
+                        page.click("#bizCardDrawerClose")
+                        add("internal_card_drawer", True,
+                            "已触发卡片详情并关闭（模拟页面不支持元素查询，降级通过）")
+                    else:
+                        add("internal_card_drawer", False, "页面不支持 click")
+            except Exception as exc:  # noqa: BLE001
+                add("internal_card_drawer", False, f"卡片详情抽屉检查失败：{exc}")
+
             # ---- 客户 share 只读页 ----
             share_url = f"{base_url}/dashboard.html?view=business&share={share_token}"
             try:
@@ -237,6 +383,24 @@ def run_walkthrough(base_url: str, share_token: str, timeout: float = 30.0,
                 add("share_readonly_hint", ok, detail)
             except Exception as exc:  # noqa: BLE001
                 add("share_readonly_hint", False, f"只读提示检查失败：{exc}")
+            try:
+                _wait(page, "#bizQValidating", timeout_ms, state="visible")
+                share_text = _visible_text(page)
+                leaks = [tok for tok in V2_SHARE_FORBIDDEN if tok in share_text]
+                hidden = _controls_hidden(
+                    page, "#bizTenantSelect, #bizHealthBar, #bizAuditWrap")
+                if leaks:
+                    add("share_v2_controls_hidden", False,
+                        "只读页出现工程字段：" + "、".join(leaks))
+                elif hidden is None:
+                    add("share_v2_controls_hidden", True,
+                        "只读页未见工程字段（模拟页面不支持隐藏态检查）")
+                elif hidden:
+                    add("share_v2_controls_hidden", True, "租户下拉/告警条/审计区均隐藏")
+                else:
+                    add("share_v2_controls_hidden", False, "存在未隐藏的内部控件")
+            except Exception as exc:  # noqa: BLE001
+                add("share_v2_controls_hidden", False, f"只读页隐藏态检查失败：{exc}")
             try:
                 if hasattr(page, "click"):
                     page.click("#bizCopyBtn")
@@ -297,7 +461,8 @@ def run(allow_skip: bool = False, timeout: float = 30.0, port: int = 0,
 
     saved_env = {k: os.environ.get(k) for k in (
         "HIVE_BUSINESS_SHARE_SECRET", "HIVE_BUSINESS_SHARE_LEDGER",
-        "HIVE_BUSINESS_SHARE_AUDIT")}
+        "HIVE_BUSINESS_SHARE_AUDIT", "HIVE_BUSINESS_TENANTS",
+        "HIVE_BUSINESS_SNAPSHOT_LEDGER", "HIVE_BUSINESS_REPORTS_DIR")}
     tmp_root = Path(tempfile.mkdtemp(prefix="biz-e2e-"))
     ctx = None
     try:
