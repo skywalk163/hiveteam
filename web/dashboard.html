@@ -705,6 +705,9 @@
   .biz-changes>div{padding:0 14px 12px;font-size:13px;color:var(--muted);line-height:1.7}
   .biz-change-row{display:flex;gap:8px;flex-wrap:wrap}
   .biz-change-date{color:#9fefff}
+  .biz-glossary-table{width:100%;border-collapse:collapse;margin:8px 0;font-size:13px}
+  .biz-glossary-table th,.biz-glossary-table td{border-top:1px solid var(--line-soft);padding:6px 8px;text-align:left;vertical-align:top}
+  .biz-glossary-list{margin:6px 0 10px;padding-left:20px;line-height:1.7;font-size:13px}
   .biz-empty{color:var(--muted);font-size:13.5px}
 </style>
 </head>
@@ -1046,6 +1049,8 @@
       <p class="biz-empty" id="bizBlockedEmpty">暂无阻塞</p>
       <div id="bizBlockedList"></div>
     </section>
+
+    <div class="biz-glossary-wrap" id="bizGlossaryWrap" hidden></div>
 
     <section class="biz-persistent" id="bizOutOfScope" data-persistent="true" aria-label="本阶段明确不做">
       <div class="biz-section-head">
@@ -3661,6 +3666,49 @@
     }).join("") : '<p class="biz-empty">暂无调整记录</p>';
   }
 
+  function renderBusinessGlossary(d) {
+    var wrap = $("bizGlossaryWrap");
+    if (!wrap) return;
+    d = d || {};
+    var glossary = Array.isArray(d.glossary) ? d.glossary : [];
+    var people = Array.isArray(d.stakeholders) ? d.stakeholders : [];
+    var redlines = Array.isArray(d.compliance_redlines) ? d.compliance_redlines : [];
+    var quirks = Array.isArray(d.data_quirks) ? d.data_quirks : [];
+    if (!glossary.length && !people.length && !redlines.length && !quirks.length) {
+      wrap.hidden = true;
+      wrap.innerHTML = "";
+      return;
+    }
+    var html = '<details class="biz-changes" id="bizGlossary"><summary>业务术语表</summary><div>';
+    if (glossary.length) {
+      html += '<table class="biz-glossary-table"><thead><tr><th>术语</th><th>业务含义</th></tr></thead><tbody>';
+      glossary.forEach(function (g) {
+        html += '<tr><td>' + esc(g && g.term || "") + '</td><td>' + esc(g && g.meaning || "") + '</td></tr>';
+      });
+      html += '</tbody></table>';
+    }
+    if (people.length) {
+      html += '<ul class="biz-glossary-list">';
+      people.forEach(function (p) {
+        html += '<li>' + esc(p && p.name || "") + (p && p.role ? '（' + esc(p.role) + '）' : '') + '</li>';
+      });
+      html += '</ul>';
+    }
+    if (redlines.length) {
+      html += '<h3>合规红线</h3><ul class="biz-glossary-list">';
+      redlines.forEach(function (x) { html += '<li>' + esc(x) + '</li>'; });
+      html += '</ul>';
+    }
+    if (quirks.length) {
+      html += '<h3>数据说明</h3><ul class="biz-glossary-list">';
+      quirks.forEach(function (x) { html += '<li>' + esc(x) + '</li>'; });
+      html += '</ul>';
+    }
+    html += '</div></details>';
+    wrap.innerHTML = html;
+    wrap.hidden = false;
+  }
+
   function renderBusiness(d) {
     d = d || {};
     var groupName = d.group || d.series || "";
@@ -3685,6 +3733,7 @@
     renderBusinessBlocked(d.blocked || []);
     renderBusinessOutOfScope(d.out_of_scope || []);
     renderBusinessChanges(d.changes || []);
+    renderBusinessGlossary(d);
     var empty = d.empty === true &&
       !(d.ready || []).length && !(d.blocked || []).length && !(d.out_of_scope || []).length;
     if ($("bizEmptyState")) $("bizEmptyState").hidden = !empty;
@@ -3697,7 +3746,7 @@
       bizSetStatus("数据暂时读不到");
       var content = $("bizContent");
       if (content) content.hidden = false;
-      ["bizGroupHead", "bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges"].forEach(function (id) {
+      ["bizGroupHead", "bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap"].forEach(function (id) {
         var el = $(id);
         if (el) el.hidden = true;
       });
@@ -3730,7 +3779,7 @@
     if (content) content.hidden = false;
     var head = $("bizGroupHead");
     if (head) head.hidden = true;
-    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges"].forEach(function (id) {
+    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap"].forEach(function (id) {
       var el = $(id);
       if (el) el.hidden = true;
     });

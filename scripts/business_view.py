@@ -510,6 +510,61 @@ def _load_documents(hive_dir, series):
     return disc_text, plan_text, disc_rel if disc_text else "", plan_rel if plan_text else "", missing
 
 
+def _load_memory(hive_dir, series):
+    """T-1403：读取业务记忆快照 discovery/<series>.memory.json（fde.memory/v1）。
+
+    缺失 / 坏 JSON / schema 或 series 不一致 → 视为无（ignored=True 时提示），
+    不报错、不加入 missing_documents。
+    """
+    base = Path(hive_dir) if hive_dir else ROOT_DIR
+    path = base / "discovery" / f"{series}.memory.json"
+    if not path.is_file():
+        return None, False
+    try:
+        data = json.loads(_read_text(path))
+    except (ValueError, OSError):
+        return None, True
+    if not isinstance(data, dict):
+        return None, True
+    if data.get("schema") != "fde.memory/v1":
+        return None, True
+    if str(data.get("series") or "") != str(series or ""):
+        return None, True
+
+    glossary = []
+    for item in data.get("glossary") or []:
+        if not isinstance(item, dict):
+            continue
+        term = _safe(item.get("term"))
+        meaning = _safe(item.get("meaning"))
+        if term or meaning:
+            glossary.append({"term": term, "meaning": meaning})
+
+    stakeholders = []
+    for item in data.get("stakeholders") or []:
+        if not isinstance(item, dict):
+            continue
+        name = _safe(item.get("name"))
+        role = _safe(item.get("role"))
+        if name or role:
+            stakeholders.append({"name": name, "role": role})
+
+    def _str_list(key):
+        out = []
+        for item in data.get(key) or []:
+            clean = _safe(item)
+            if clean:
+                out.append(clean)
+        return out
+
+    return {
+        "glossary": glossary,
+        "stakeholders": stakeholders,
+        "compliance_redlines": _str_list("compliance_redlines"),
+        "data_quirks": _str_list("data_quirks"),
+    }, False
+
+
 def _build_ready_item(card, status_map, state_label=None):
     business_title = _safe(card.get("business_outcome") or card.get("title"))
     demo_ref = _safe(card.get("demo_ref"))
@@ -698,6 +753,20 @@ def build_business_view(cards, hive_dir, status_map=None, series=None,
         for b in blocked
     ]
     out["freshness"] = build_freshness(data_generated_at, now=now)
+    # T-1403：业务术语表等业务记忆（缺失/坏文件视为无，不报错）
+    memory, memory_ignored = _load_memory(hive_dir, group_name)
+    if memory:
+        out["glossary"] = memory["glossary"]
+        out["stakeholders"] = memory["stakeholders"]
+        out["compliance_redlines"] = memory["compliance_redlines"]
+        out["data_quirks"] = memory["data_quirks"]
+    else:
+        out["glossary"] = []
+        out["stakeholders"] = []
+        out["compliance_redlines"] = []
+        out["data_quirks"] = []
+    if memory_ignored:
+        out["memory_ignored"] = True
     return out
 
 
