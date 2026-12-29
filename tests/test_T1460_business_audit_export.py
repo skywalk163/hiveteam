@@ -217,8 +217,9 @@ def test_prune_dry_run_apply_and_bad_lines(tmp_path):
     _write_lines(audit, original)
     before = audit.read_text(encoding="utf-8")
 
-    # 默认 dry-run（now=2026-12-29，days=7 → cutoff 2026-12-22）：不改文件
-    p1 = _run_prune("--audit", str(audit), "--days", "7", "--json")
+    # 默认 dry-run（显式 --now=2026-12-29，days=7 → cutoff 2026-12-22）：不改文件
+    NOW_ARG = ("--now", "2026-12-29T00:00:00+08:00")
+    p1 = _run_prune("--audit", str(audit), "--days", "7", *NOW_ARG, "--json")
     assert p1.returncode == 0, p1.stdout + p1.stderr
     out1 = json.loads(p1.stdout)
     assert out1["schema"] == "hiveteam.business-audit-prune/v1"
@@ -227,11 +228,11 @@ def test_prune_dry_run_apply_and_bad_lines(tmp_path):
     assert audit.read_text(encoding="utf-8") == before
 
     # --dry-run 显式同样不写
-    p_dry = _run_prune("--audit", str(audit), "--days", "7", "--dry-run", "--json")
+    p_dry = _run_prune("--audit", str(audit), "--days", "7", "--dry-run", *NOW_ARG, "--json")
     assert p_dry.returncode == 0 and audit.read_text(encoding="utf-8") == before
 
     # --apply 只保留新条目（坏行丢弃并计入 skipped）
-    p2 = _run_prune("--audit", str(audit), "--days", "7", "--apply", "--json")
+    p2 = _run_prune("--audit", str(audit), "--days", "7", "--apply", *NOW_ARG, "--json")
     assert p2.returncode == 0, p2.stdout + p2.stderr
     out2 = json.loads(p2.stdout)
     assert out2["dry_run"] is False
@@ -242,7 +243,8 @@ def test_prune_dry_run_apply_and_bad_lines(tmp_path):
 
 def test_prune_missing_file_and_bad_days(tmp_path):
     missing = tmp_path / "nope.jsonl"
-    p = _run_prune("--audit", str(missing), "--days", "30", "--json")
+    p = _run_prune("--audit", str(missing), "--days", "30",
+                   "--now", "2026-12-29T00:00:00+08:00", "--json")
     assert p.returncode == 0, p.stdout + p.stderr
     out = json.loads(p.stdout)
     assert out["total"] == 0 and out["keep"] == 0 and out["delete"] == 0 and out["skipped"] == 0
@@ -251,7 +253,8 @@ def test_prune_missing_file_and_bad_days(tmp_path):
 
     audit = tmp_path / "a.jsonl"
     audit.write_text("", encoding="utf-8")
-    p_bad = _run_prune("--audit", str(audit), "--days", "0", "--json")
+    p_bad = _run_prune("--audit", str(audit), "--days", "0",
+                       "--now", "2026-12-29T00:00:00+08:00", "--json")
     assert p_bad.returncode == 2
     assert json.loads(p_bad.stdout)["error"] == "bad_days"
 

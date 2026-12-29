@@ -3,9 +3,10 @@
 """T-1460：业务分享访问审计日志清理（stdlib CLI）。
 
 用法：
-  python3 scripts/business_audit_prune.py --audit <FILE> --days <N> [--dry-run|--apply] [--json]
+  python3 scripts/business_audit_prune.py --audit <FILE> --days <N> [--now ISO8601] [--dry-run|--apply] [--json]
 
 行为：
+  * --now：基准时间（ISO8601，缺省当前时间；非法值报错 exit 2），透传 prune_audit(now=...)；
   * 默认 --dry-run：只统计并打印总条数/将保留/将删除，不修改文件；
   * --apply：原子重写审计文件，仅保留 `at` 晚于 now-N 天的条目（含时区 ISO 时间）；
   * 缺失文件 → total/keep/delete/skipped 全 0，退出码 0；
@@ -112,14 +113,35 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="清理业务分享访问审计日志（按保留天数）")
     parser.add_argument("--audit", required=True, help="审计 JSONL 文件路径")
     parser.add_argument("--days", required=True, type=int, help="保留最近 N 天（正整数）")
+    parser.add_argument("--now", default=None,
+                        help="基准时间 ISO8601（缺省当前时间；非法值 exit 2）")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--dry-run", action="store_true", help="只统计不写文件（默认）")
     group.add_argument("--apply", action="store_true", help="真正重写审计文件")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     dry_run = not args.apply
+    now_dt = None
+    if args.now is not None:
+        raw_now = str(args.now).strip()
+        if not raw_now:
+            if args.json:
+                print(json.dumps({"error": "bad_now", "message": "now 必须是 ISO8601 时间"},
+                                 ensure_ascii=False))
+            else:
+                print("now 必须是 ISO8601 时间")
+            return 2
+        try:
+            now_dt = _resolve_now(raw_now)
+        except (TypeError, ValueError):
+            if args.json:
+                print(json.dumps({"error": "bad_now", "message": "now 必须是 ISO8601 时间"},
+                                 ensure_ascii=False))
+            else:
+                print("now 必须是 ISO8601 时间")
+            return 2
     try:
-        out = prune_audit(args.audit, args.days, dry_run=dry_run)
+        out = prune_audit(args.audit, args.days, dry_run=dry_run, now=now_dt)
     except ValueError as exc:
         if str(exc) == "bad_days":
             if args.json:
