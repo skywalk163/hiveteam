@@ -1103,6 +1103,8 @@
 
     <div class="biz-glossary-wrap" id="bizDiffWrap" hidden></div>
 
+    <div class="biz-glossary-wrap" id="bizHistoryWrap" hidden></div>
+
     <div class="biz-empty" id="bizEmptyState" hidden>暂无业务数据</div>
   </div>
 </div>
@@ -3886,6 +3888,51 @@
     });
   }
 
+  function bizHistoryUrl(series) {
+    var base = "/api/business/history?series=" + encodeURIComponent(series);
+    if (bizShareValue) base += "&share=" + encodeURIComponent(bizShareValue);
+    return bizWithTenant(base);
+  }
+
+  function renderBusinessHistory(series, data) {
+    var wrap = $("bizHistoryWrap");
+    if (!wrap) return;
+    if (!series) { wrap.hidden = true; wrap.innerHTML = ""; return; }
+    var rows = (data && Array.isArray(data.weeks)) ? data.weeks : [];
+    var html = '<details class="biz-changes" id="bizHistory" open><summary>历史周报</summary><div>';
+    if (!rows.length) {
+      html += '<p class="biz-empty">暂无历史周报</p>';
+    } else {
+      html += '<ul class="biz-history-list">';
+      rows.forEach(function (w) {
+        var week = String((w && w.week) || "");
+        if (!week) return;
+        var href = bizHistoryUrl(series) + "&week=" + encodeURIComponent(week);
+        html += '<li><a class="biz-history-link" href="' + esc(href) +
+          '" target="_blank" rel="noopener noreferrer" data-week="' + esc(week) + '">' +
+          esc(week) + '</a><span class="biz-hint">' + esc(String((w && w.updated_at) || "")) +
+          '</span></li>';
+      });
+      html += '</ul>';
+    }
+    html += '</div></details>';
+    wrap.innerHTML = html;
+    wrap.hidden = false;
+  }
+
+  function loadBusinessHistory(series) {
+    var wrap = $("bizHistoryWrap");
+    if (!series) {
+      if (wrap) { wrap.hidden = true; wrap.innerHTML = ""; }
+      return Promise.resolve();
+    }
+    return bizFetch(bizHistoryUrl(series)).then(function (data) {
+      renderBusinessHistory(series, data);
+    }).catch(function () {
+      if (wrap) { wrap.hidden = true; wrap.innerHTML = ""; }
+    });
+  }
+
   function renderBusinessAudit(data) {
     var wrap = $("bizAuditWrap");
     if (!wrap) return;
@@ -4039,6 +4086,7 @@
     renderBusinessGlossary(d);
     loadBusinessDiff(groupName);
     loadBusinessMetrics(groupName);
+    loadBusinessHistory(groupName);
     var empty = d.empty === true &&
       !(d.ready || []).length && !(d.blocked || []).length && !(d.out_of_scope || []).length;
     if ($("bizEmptyState")) $("bizEmptyState").hidden = !empty;
@@ -4051,7 +4099,7 @@
     if (content) content.hidden = false;
     var head = $("bizGroupHead");
     if (head) head.hidden = true;
-    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizMetricsBar"].forEach(function (id) {
+    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizMetricsBar"].forEach(function (id) {
       var el = $(id);
       if (el) el.hidden = true;
     });
@@ -4068,7 +4116,7 @@
     if (content) content.hidden = false;
     var head = $("bizGroupHead");
     if (head) head.hidden = true;
-    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizMetricsBar"].forEach(function (id) {
+    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizMetricsBar"].forEach(function (id) {
       var el = $(id);
       if (el) el.hidden = true;
     });
@@ -4094,7 +4142,7 @@
       bizSetStatus("数据暂时读不到");
       var content = $("bizContent");
       if (content) content.hidden = false;
-      ["bizGroupHead", "bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizMetricsBar"].forEach(function (id) {
+      ["bizGroupHead", "bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizMetricsBar"].forEach(function (id) {
         var el = $(id);
         if (el) el.hidden = true;
       });

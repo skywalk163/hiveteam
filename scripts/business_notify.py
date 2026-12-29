@@ -324,8 +324,14 @@ def _outbox_id(sub_id: str, series: str, week: str) -> str:
 
 
 def run_week(week, series=None, hive_dir=None, dry_run=False, subs_path=None,
-             outbox_path=None) -> dict:
-    """为活跃订阅生成周报草案写入 outbox；同 (subscription_id, series, week) 去重。"""
+             outbox_path=None, force=False, reports_dir=None) -> dict:
+    """为活跃订阅生成周报草案写入 outbox；同 (subscription_id, series, week) 去重。
+
+    T-1459：生成周报时同时归档 Markdown 到 HIVE_BUSINESS_REPORTS_DIR（缺省
+    ~/.hive/business_reports/<series>/<week>.md）；同内容 unchanged、不同内容默认
+    conflict 不覆盖（force=True 才 overwritten）；dry_run 不写归档文件。
+    每条结果带 archive: {"path","action","bytes"}。
+    """
     wk = validate_week(week)
     series_filter = validate_series(series) if series else None
     data = load_subscriptions(subs_path)
@@ -356,6 +362,9 @@ def run_week(week, series=None, hive_dir=None, dry_run=False, subs_path=None,
             continue
         if sub_series not in markdown_cache:
             markdown_cache[sub_series] = build_weekly_markdown(sub_series, wk, hive_dir)
+        archive = _business_view.write_report_archive(
+            sub_series, wk, markdown_cache[sub_series],
+            reports_dir=reports_dir, force=bool(force), dry_run=bool(dry_run))
         entry = {
             "id": _outbox_id(key[0], sub_series, wk),
             "subscription_id": key[0],
@@ -367,6 +376,7 @@ def run_week(week, series=None, hive_dir=None, dry_run=False, subs_path=None,
             "markdown": markdown_cache[sub_series],
             "status": "draft",
             "attempts": 0,
+            "archive": archive,
         }
         new_entries.append(entry)
         existing_keys.add(key)
@@ -375,6 +385,7 @@ def run_week(week, series=None, hive_dir=None, dry_run=False, subs_path=None,
             "channel": sub.get("channel"), "week": wk,
             "status": "dry_run" if dry_run else "written",
             "outbox_id": entry["id"],
+            "archive": archive,
         })
     if not dry_run and new_entries:
         write_outbox(existing + new_entries, outbox_path)
@@ -631,6 +642,8 @@ def _main(argv=None) -> int:
     p_run.add_argument("--series", default="")
     p_run.add_argument("--hive-dir", default="", help="协调仓目录（缺省当前目录）")
     p_run.add_argument("--dry-run", action="store_true", help="只计算打印，不写 outbox")
+    p_run.add_argument("--force", action="store_true", help="周报归档内容冲突时覆盖")
+    p_run.add_argument("--reports-dir", default="", help="周报归档目录（默认环境变量/家目录）")
     p_run.add_argument("--subscriptions", default="")
     p_run.add_argument("--outbox", default="")
     p_run.add_argument("--json", action="store_true")
@@ -703,7 +716,9 @@ def _main(argv=None) -> int:
             out = run_week(args.week, series=args.series or None,
                            hive_dir=args.hive_dir or None, dry_run=bool(args.dry_run),
                            subs_path=args.subscriptions or None,
-                           outbox_path=args.outbox or None)
+                           outbox_path=args.outbox or None,
+                           force=bool(getattr(args, "force", False)),
+                           reports_dir=args.reports_dir or None)
             if args.json:
                 print(json.dumps(out, ensure_ascii=False))
             else:

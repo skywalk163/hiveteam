@@ -299,6 +299,104 @@ def resolve_tenant_scope(tenant_id, series=None, tenants=None) -> dict:
     return {"ok": True, "tenant": tenant_info, "allowed": allowed}
 
 
+# --------------------------------------------------------------------------- #
+# T-1459：业务周报历史归档（HIVE_BUSINESS_REPORTS_DIR / ~/.hive/business_reports）
+# --------------------------------------------------------------------------- #
+DEFAULT_REPORTS_DIR = Path.home() / ".hive" / "business_reports"
+REPORTS_DIR_ENV = "HIVE_BUSINESS_REPORTS_DIR"
+HISTORY_SCHEMA = "hiveteam.business-history/v1"
+REPORT_WEEK_RE = re.compile(r"^\d{4}-W(0[1-9]|[1-4]\d|5[0-3])$")
+REPORT_SERIES_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+
+
+def resolve_reports_dir(reports_dir=None) -> Path:
+    """T-1459：周报归档目录：显式参数 > HIVE_BUSINESS_REPORTS_DIR > ~/.hive/business_reports。"""
+    if reports_dir:
+        return Path(reports_dir)
+    env = os.environ.get(REPORTS_DIR_ENV, "").strip()
+    if env:
+        return Path(env)
+    return DEFAULT_REPORTS_DIR
+
+
+def write_report_archive(series, week, markdown, reports_dir=None,
+                         force=False, dry_run=False) -> dict:
+    """T-1459：把周报 Markdown 归档到 <dir>/<series>/<week>.md（原子写）。
+
+    返回 {"path": str, "action": "written|unchanged|conflict|overwritten|dry_run",
+          "bytes": N}：
+      * 同内容已存在 → unchanged（跳过）；
+      * 内容不同已存在 → 默认 conflict 不覆盖，force=True 才 overwritten 覆盖；
+      * dry_run → 不落盘，action="dry_run"。
+    """
+    series_name = str(series or "").strip()
+    wk = str(week or "").strip()
+    data = markdown.encode("utf-8") if isinstance(markdown, str) else bytes(markdown or b"")
+    dest = resolve_reports_dir(reports_dir) / series_name / f"{wk}.md"
+    info = {"path": str(dest), "action": "", "bytes": len(data)}
+    if dry_run:
+        info["action"] = "dry_run"
+        return info
+    if dest.is_file():
+        try:
+            existing = dest.read_bytes()
+        except OSError:
+            existing = b""
+        if existing == data:
+            info["action"] = "unchanged"
+            return info
+        if not force:
+            info["action"] = "conflict"
+            return info
+        action = "overwritten"
+    else:
+        action = "written"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, dest)
+    info["action"] = action
+    return info
+
+
+def list_report_weeks(series, reports_dir=None) -> dict:
+    """T-1459：列出某组历史周报（按 week 倒序）；目录不存在 → weeks: []。"""
+    name = str(series or "").strip()
+    base = resolve_reports_dir(reports_dir) / name
+    weeks = []
+    if name and REPORT_SERIES_RE.fullmatch(name) and base.is_dir():
+        for p in base.glob("*.md"):
+            wk = p.stem
+            if not REPORT_WEEK_RE.fullmatch(wk):
+                continue
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            updated = datetime.datetime.fromtimestamp(
+                st.st_mtime, tz=datetime.timezone.utc).astimezone().isoformat(timespec="seconds")
+            weeks.append({"week": wk, "bytes": int(st.st_size), "updated_at": updated})
+    weeks.sort(key=lambda x: x["week"], reverse=True)
+    return {"schema": HISTORY_SCHEMA, "series": name, "weeks": weeks}
+
+
+def read_report_week(series, week, reports_dir=None) -> str | None:
+    """T-1459：读取某组某周归档 Markdown；不存在/参数非法返回 None。"""
+    name = str(series or "").strip()
+    wk = str(week or "").strip()
+    if not name or not REPORT_SERIES_RE.fullmatch(name):
+        return None
+    if not REPORT_WEEK_RE.fullmatch(wk):
+        return None
+    path = resolve_reports_dir(reports_dir) / name / f"{wk}.md"
+    if not path.is_file():
+        return None
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
 def _map_value(status_map, section, key, default=""):
     table = (status_map or {}).get(section) or {}
     val = table.get(key)
@@ -1554,6 +1652,13 @@ __all__ = [
     "filter_by_tenant",
     "tenant_series",
     "resolve_tenant_scope",
+    "DEFAULT_REPORTS_DIR",
+    "REPORTS_DIR_ENV",
+    "HISTORY_SCHEMA",
+    "resolve_reports_dir",
+    "write_report_archive",
+    "list_report_weeks",
+    "read_report_week",
     "DEFAULT_AUDIT_PATH",
     "read_audit",
     "query_audit",

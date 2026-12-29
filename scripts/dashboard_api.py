@@ -2206,6 +2206,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/business/report":
             self._handle_business_report(parsed.query)
             return
+        if path == "/api/business/history":
+            self._handle_business_history(parsed.query)
+            return
         if path == "/api/business/audit":
             self._handle_business_audit(parsed.query)
             return
@@ -2512,6 +2515,79 @@ class DashboardHandler(BaseHTTPRequestHandler):
             })
             return
         self._send_json(_series_metrics(effective_series))
+
+    def _handle_business_history(self, query=""):
+        """T-1459：业务周报历史 GET /api/business/history?series=<组>[&week=YYYY-Www][&limit=N]。
+
+        列表（不带 week）：{"schema":"hiveteam.business-history/v1","series":"…",
+        "weeks":[{"week":"YYYY-Www","bytes":N,"updated_at":"ISO"}]}（按 week 倒序，
+        limit 默认 12、上限 100；目录不存在 → weeks: [] 200）。
+        单周（带 week）：返回该周报 Markdown（Content-Type: text/markdown; charset=utf-8）；
+        不存在 → 404 {"error":"report_not_found"}；week 格式非法 → 400 {"error":"bad_week"}。
+        缺 series → 400 series_required；非法 series → 400 bad_series；
+        share 模式只允许 token.series（跨组 → 403 share_scope_denied）；
+        内部调用无 share 限制但同样校验 series 参数。可选 tenant 与其他接口同口径校验。
+        """
+        qs = parse_qs(query or "", keep_blank_values=True)
+        raw_series = (qs.get("series") or [""])[0].strip()
+        week = (qs.get("week") or [""])[0].strip()
+        limit_raw = (qs.get("limit") or [""])[0].strip()
+        tenant_id = (qs.get("tenant") or [""])[0].strip()
+        has_share = "share" in qs
+        share_token = (qs.get("share") or [""])[0].strip() if has_share else ""
+        import business_view as _business_view
+        if has_share:
+            import business_share as _business_share
+            try:
+                token_payload = _business_share.verify(share_token)
+            except Exception:  # noqa: BLE001 - 统一 401
+                self._send_json({"error": "share_invalid"}, code=401)
+                return
+            token_series = str(token_payload.get("series") or "")
+            if raw_series and raw_series != token_series:
+                self._send_json({"error": "share_scope_denied"}, code=403)
+                return
+            effective_series = token_series
+        else:
+            if not raw_series:
+                self._send_json({"error": "series_required"}, code=400)
+                return
+            if not _business_view.REPORT_SERIES_RE.fullmatch(raw_series):
+                self._send_error_json(400, "bad_series",
+                                      "series 参数不合法（小写字母/数字/连字符，1-32 位）")
+                return
+            effective_series = raw_series
+        if tenant_id:
+            scope = _business_view.resolve_tenant_scope(tenant_id, effective_series)
+            if not scope.get("ok"):
+                if scope.get("error") == "tenant_not_found":
+                    self._send_json({"error": "tenant_not_found"}, code=404)
+                else:
+                    self._send_json({
+                        "error": "share_scope_denied" if has_share else "tenant_scope_denied"
+                    }, code=403)
+                return
+        if week:
+            if not _business_view.REPORT_WEEK_RE.fullmatch(week):
+                self._send_json({"error": "bad_week"}, code=400)
+                return
+            text = _business_view.read_report_week(effective_series, week)
+            if text is None:
+                self._send_json({"error": "report_not_found"}, code=404)
+                return
+            self._send_text(text, content_type="text/markdown; charset=utf-8")
+            return
+        try:
+            limit = int(limit_raw) if limit_raw else 12
+            if limit <= 0:
+                raise ValueError("out_of_range")
+        except ValueError:
+            self._send_json({"error": "bad_limit"}, code=400)
+            return
+        limit = min(limit, 100)
+        payload = _business_view.list_report_weeks(effective_series)
+        payload["weeks"] = (payload.get("weeks") or [])[:limit]
+        self._send_json(payload)
 
     def _handle_business_audit(self, query=""):
         """T-1425/T-1457：内部只读访问审计查询 GET /api/business/audit。
