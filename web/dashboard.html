@@ -717,6 +717,12 @@
   .biz-diff-label{flex:none;width:92px;color:var(--muted)}
   .biz-diff-value{color:var(--text)}
   .biz-metrics{display:flex;flex-wrap:wrap;gap:10px;margin:0 0 14px}
+  .biz-health-bar{display:flex;align-items:flex-start;gap:8px;margin:0 0 12px;padding:8px 12px;border-radius:8px;font-size:13px;line-height:1.5}
+  .biz-health-bar[hidden]{display:none !important}
+  .biz-health-ok{background:#e8f6ee;color:#146c43;border:1px solid #b7e4c7}
+  .biz-health-warn{background:#fff4e5;color:#8a4b00;border:1px solid #ffd8a8;flex-wrap:wrap}
+  .biz-health-list{margin:0;padding-left:18px}
+  .biz-health-list li{margin:0}
   .biz-metric{flex:1 1 120px;min-width:110px;border:1px solid var(--line-soft);border-radius:10px;padding:8px 12px;background:var(--panel-2)}
   .biz-metric-label{display:block;font-size:12px;color:var(--muted)}
   .biz-metric-value{display:block;font-size:17px;font-weight:600;color:var(--text);margin-top:2px}
@@ -1045,6 +1051,7 @@
   </section>
 
   <div class="biz-content" id="bizContent" hidden>
+    <div class="biz-health-bar" id="bizHealthBar" hidden role="status" aria-live="polite"></div>
     <section class="biz-metrics" id="bizMetricsBar" hidden aria-label="交付健康度">
       <div class="biz-metric"><span class="biz-metric-label">完成</span><span class="biz-metric-value" id="bizMetricDone">–</span></div>
       <div class="biz-metric"><span class="biz-metric-label">阻塞</span><span class="biz-metric-value" id="bizMetricBlocked">–</span></div>
@@ -3888,6 +3895,45 @@
     });
   }
 
+  function renderBusinessHealth(data) {
+    var bar = $("bizHealthBar");
+    if (!bar) return;
+    if (bizShareValue) { bar.hidden = true; bar.innerHTML = ""; return; }
+    var status = String((data && data.status) || "");
+    if (!status) { bar.hidden = true; bar.innerHTML = ""; return; }
+    var checks = (data && Array.isArray(data.checks)) ? data.checks : [];
+    var bad = checks.filter(function (c) { return c && c.ok !== true; });
+    if (status === "ok") {
+      bar.className = "biz-health-bar biz-health-ok";
+      bar.innerHTML = '<span class="biz-health-dot"></span><span>业务健康检查正常</span>';
+      bar.hidden = false;
+      return;
+    }
+    bar.className = "biz-health-bar biz-health-warn";
+    var items = bad.map(function (c) {
+      return '<li><strong>' + esc(String(c.name || "")) + '</strong>：' +
+        esc(String(c.detail || "")) + '</li>';
+    }).join("");
+    bar.innerHTML = '<span class="biz-health-dot"></span><span>健康检查提醒</span>' +
+      '<ul class="biz-health-list">' + items + '</ul>';
+    bar.hidden = false;
+  }
+
+  function loadBusinessHealth(series) {
+    var bar = $("bizHealthBar");
+    if (!bar) return Promise.resolve();
+    if (bizShareValue || !series) {
+      bar.hidden = true;
+      bar.innerHTML = "";
+      return Promise.resolve();
+    }
+    return bizFetch(bizWithTenant("/api/business/health?series=" + encodeURIComponent(series)))
+      .then(renderBusinessHealth).catch(function () {
+        bar.hidden = true;
+        bar.innerHTML = "";
+      });
+  }
+
   function bizHistoryUrl(series) {
     var base = "/api/business/history?series=" + encodeURIComponent(series);
     if (bizShareValue) base += "&share=" + encodeURIComponent(bizShareValue);
@@ -4087,6 +4133,7 @@
     loadBusinessDiff(groupName);
     loadBusinessMetrics(groupName);
     loadBusinessHistory(groupName);
+    loadBusinessHealth(groupName);
     var empty = d.empty === true &&
       !(d.ready || []).length && !(d.blocked || []).length && !(d.out_of_scope || []).length;
     if ($("bizEmptyState")) $("bizEmptyState").hidden = !empty;
@@ -4099,7 +4146,7 @@
     if (content) content.hidden = false;
     var head = $("bizGroupHead");
     if (head) head.hidden = true;
-    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizMetricsBar"].forEach(function (id) {
+    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizHealthBar", "bizMetricsBar"].forEach(function (id) {
       var el = $(id);
       if (el) el.hidden = true;
     });
@@ -4116,7 +4163,7 @@
     if (content) content.hidden = false;
     var head = $("bizGroupHead");
     if (head) head.hidden = true;
-    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizMetricsBar"].forEach(function (id) {
+    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizHealthBar", "bizMetricsBar"].forEach(function (id) {
       var el = $(id);
       if (el) el.hidden = true;
     });
@@ -4142,7 +4189,7 @@
       bizSetStatus("数据暂时读不到");
       var content = $("bizContent");
       if (content) content.hidden = false;
-      ["bizGroupHead", "bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizMetricsBar"].forEach(function (id) {
+      ["bizGroupHead", "bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizHealthBar", "bizMetricsBar"].forEach(function (id) {
         var el = $(id);
         if (el) el.hidden = true;
       });

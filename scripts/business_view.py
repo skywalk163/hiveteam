@@ -399,6 +399,148 @@ def read_report_week(series, week, reports_dir=None) -> str | None:
         return None
 
 
+# --------------------------------------------------------------------------- #
+# T-1461：业务健康检查（快照新鲜度 / 签字超龄 / 租户归属）
+# --------------------------------------------------------------------------- #
+HEALTH_SCHEMA = "hiveteam.business-health/v1"
+SNAPSHOT_LEDGER_ENV = "HIVE_BUSINESS_SNAPSHOT_LEDGER"
+DEFAULT_SNAPSHOT_LEDGER_PATH = Path.home() / ".hive" / "business_snapshots.jsonl"
+SNAPSHOT_MAX_DAYS = 7
+SIGNED_MAX_DAYS = 30
+
+
+def resolve_snapshot_ledger_path(ledger_path=None) -> Path:
+    """T-1461：快照台账路径：显式 > HIVE_BUSINESS_SNAPSHOT_LEDGER > 默认家目录。"""
+    if ledger_path:
+        return Path(ledger_path)
+    env = os.environ.get(SNAPSHOT_LEDGER_ENV, "").strip()
+    if env:
+        return Path(env)
+    return DEFAULT_SNAPSHOT_LEDGER_PATH
+
+
+def _load_latest_snapshot_dt(series, ledger_path=None):
+    """T-1461：读取该组最新快照时间；无台账/无记录/坏行 → None。"""
+    name = str(series or "").strip()
+    if not name:
+        return None
+    p = resolve_snapshot_ledger_path(ledger_path)
+    if not p.is_file():
+        return None
+    try:
+        text = p.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    latest = None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        if str(rec.get("series") or "").strip() != name:
+            continue
+        dt = _metric_parse_dt(rec.get("at"))
+        if dt is None:
+            continue
+        if latest is None or dt > latest:
+            latest = dt
+    return latest
+
+
+def _health_now(now=None):
+    if now is None:
+        return datetime.datetime.now(datetime.timezone.utc)
+    if isinstance(now, datetime.datetime):
+        dt = now
+    else:
+        dt = _metric_parse_dt(str(now))
+        if dt is None:
+            return datetime.datetime.now(datetime.timezone.utc)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt
+
+
+def _age_days(now_dt, dt) -> int:
+    delta = now_dt - dt
+    secs = delta.total_seconds()
+    if secs <= 0:
+        return 0
+    return int(secs // 86400)
+
+
+def check_business_health(series, hive_dir=None, now=None, tenants=None,
+                          ledger_path=None, signed_at=None) -> dict:
+    """T-1461：业务健康检查（只读、纯函数、业务口径文案，不返回内部路径）。
+
+    checks:
+      * snapshot_recent：存在该组快照且最近一条 ≤ 7 天 → ok；否则 not ok；
+      * signed_not_stale：discovery/<组>.sign.json 最新签字 ≤ 30 天 → ok；
+        无记录/无法解析/超 30 天 → not ok；
+      * tenant_assigned：该组在某租户 series 集合中 → ok；否则 not ok。
+    任一 check 不 ok → status="warn"，全 ok → status="ok"。
+    """
+    name = str(series or "").strip()
+    now_dt = _health_now(now)
+    checks = []
+
+    # 1) snapshot_recent
+    latest_dt = _load_latest_snapshot_dt(name, ledger_path)
+    if latest_dt is None:
+        checks.append({"name": "snapshot_recent", "ok": False, "detail": "无快照记录"})
+    else:
+        age = _age_days(now_dt, latest_dt)
+        if age <= SNAPSHOT_MAX_DAYS:
+            checks.append({"name": "snapshot_recent", "ok": True,
+                           "detail": f"最近快照于 {age} 天前"})
+        else:
+            checks.append({"name": "snapshot_recent", "ok": False,
+                           "detail": f"最近快照已超过 {SNAPSHOT_MAX_DAYS} 天（{age} 天前）"})
+
+    # 2) signed_not_stale
+    signed_raw = signed_at if signed_at is not None else load_signed_at(hive_dir, name)
+    signed_dt = _metric_parse_dt(signed_raw) if isinstance(signed_raw, str) else None
+    if signed_dt is None:
+        checks.append({"name": "signed_not_stale", "ok": False, "detail": "无签字记录"})
+    else:
+        age = _age_days(now_dt, signed_dt)
+        if age <= SIGNED_MAX_DAYS:
+            checks.append({"name": "signed_not_stale", "ok": True,
+                           "detail": f"最近签字 {age} 天前"})
+        else:
+            checks.append({"name": "signed_not_stale", "ok": False,
+                           "detail": f"签字已超过 {SIGNED_MAX_DAYS} 天（{age} 天前）"})
+
+    # 3) tenant_assigned
+    if tenants is None:
+        tenants = load_tenants()
+    owner = None
+    for item in tenants or []:
+        if not isinstance(item, dict):
+            continue
+        if name in (item.get("series") or []):
+            owner = item
+            break
+    if owner is not None:
+        checks.append({"name": "tenant_assigned", "ok": True,
+                       "detail": f"已归属租户：{owner.get('name') or owner.get('tenant')}"})
+    else:
+        checks.append({"name": "tenant_assigned", "ok": False, "detail": "尚未归属任何租户"})
+
+    all_ok = all(c["ok"] for c in checks)
+    return {
+        "schema": HEALTH_SCHEMA,
+        "series": name,
+        "status": "ok" if all_ok else "warn",
+        "checks": checks,
+    }
+
+
 def _map_value(status_map, section, key, default=""):
     table = (status_map or {}).get(section) or {}
     val = table.get(key)
@@ -1767,6 +1909,10 @@ __all__ = [
     "write_report_archive",
     "list_report_weeks",
     "read_report_week",
+    "HEALTH_SCHEMA",
+    "SNAPSHOT_LEDGER_ENV",
+    "resolve_snapshot_ledger_path",
+    "check_business_health",
     "DEFAULT_AUDIT_PATH",
     "read_audit",
     "query_audit",

@@ -2206,6 +2206,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/business/report":
             self._handle_business_report(parsed.query)
             return
+        if path == "/api/business/health":
+            self._handle_business_health(parsed.query)
+            return
         if path == "/api/business/history":
             self._handle_business_history(parsed.query)
             return
@@ -2518,6 +2521,58 @@ class DashboardHandler(BaseHTTPRequestHandler):
             })
             return
         self._send_json(_series_metrics(effective_series))
+
+    def _handle_business_health(self, query=""):
+        """T-1461：业务健康检查 GET /api/business/health?series=<组>[&tenant=][&share=]。
+
+        返回 {"schema":"hiveteam.business-health/v1","series":"…","status":"ok|warn",
+        "checks":[{"name","ok","detail"}]}；三项检查：
+        snapshot_recent（该组快照 ≤ 7 天）、signed_not_stale（discovery 签字 ≤ 30 天）、
+        tenant_assigned（已归属租户）；detail 均为业务口径文案，不含内部路径。
+        缺 series → 400 series_required；非法 series → 400 bad_series；
+        share 只允许 token.series（跨组 → 403 share_scope_denied）；
+        可选 tenant 与其他接口同口径校验。
+        """
+        qs = parse_qs(query or "", keep_blank_values=True)
+        raw_series = (qs.get("series") or [""])[0].strip()
+        has_share = "share" in qs
+        share_token = (qs.get("share") or [""])[0].strip() if has_share else ""
+        import business_view as _business_view
+        if has_share:
+            import business_share as _business_share
+            try:
+                token_payload = _business_share.verify(share_token)
+            except Exception:  # noqa: BLE001 - 统一 401
+                self._send_json({"error": "share_invalid"}, code=401)
+                return
+            token_series = str(token_payload.get("series") or "")
+            if raw_series and raw_series != token_series:
+                self._send_json({"error": "share_scope_denied"}, code=403)
+                return
+            effective_series = token_series
+        else:
+            if not raw_series:
+                self._send_json({"error": "series_required"}, code=400)
+                return
+            if not _business_view.REPORT_SERIES_RE.fullmatch(raw_series):
+                self._send_error_json(400, "bad_series",
+                                      "series 参数不合法（小写字母/数字/连字符，1-32 位）")
+                return
+            effective_series = raw_series
+        tenant_id = (qs.get("tenant") or [""])[0].strip()
+        if tenant_id:
+            scope = _business_view.resolve_tenant_scope(tenant_id, effective_series)
+            if not scope.get("ok"):
+                if scope.get("error") == "tenant_not_found":
+                    self._send_json({"error": "tenant_not_found"}, code=404)
+                else:
+                    self._send_json({
+                        "error": "share_scope_denied" if has_share else "tenant_scope_denied"
+                    }, code=403)
+                return
+        hive_dir = getattr(self.server, "hive_dir", "") or ""
+        self._send_json(_business_view.check_business_health(
+            effective_series, hive_dir=hive_dir))
 
     def _handle_business_history(self, query=""):
         """T-1459：业务周报历史 GET /api/business/history?series=<组>[&week=YYYY-Www][&limit=N]。
