@@ -1631,6 +1631,20 @@ class Snapshot:
         return out
 
 
+def _share_error_response(exc) -> tuple[int, str]:
+    """T-1504：分享令牌校验失败的 HTTP 状态/错误码映射。
+
+    过期 → 403 {"error":"share_expired"}；已吊销 → 403 {"error":"share_revoked"}；
+    其它（格式/签名/角色/组名）→ 401 {"error":"share_invalid"}（不细说原因）。
+    """
+    reason = str(getattr(exc, "reason", "") or "")
+    if reason == "expired":
+        return 403, "share_expired"
+    if reason == "revoked":
+        return 403, "share_revoked"
+    return 401, "share_invalid"
+
+
 class Dashboard:
     """唯一持有快照的地方：请求读缓存，后台线程刷新。"""
 
@@ -2295,8 +2309,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             import business_share as _business_share
             try:
                 token_payload = _business_share.verify(share_token)
-            except Exception:  # noqa: BLE001 - 任何失败统一 401，不细说原因
-                self._send_json({"error": "share_invalid"}, code=401)
+            except Exception as exc:  # noqa: BLE001 - T-1504：过期/吊销 403，其它 401
+                _share_code, _share_err = _share_error_response(exc)
+                self._send_json({"error": _share_err}, code=_share_code)
                 return
             token_series = str(token_payload.get("series") or "")
 
@@ -2403,8 +2418,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             import business_share as _business_share
             try:
                 token_payload = _business_share.verify(share_token)
-            except Exception:  # noqa: BLE001 - 统一 401
-                self._send_json({"error": "share_invalid"}, code=401)
+            except Exception as exc:  # noqa: BLE001 - T-1504：过期/吊销 403，其它 401
+                _share_code, _share_err = _share_error_response(exc)
+                self._send_json({"error": _share_err}, code=_share_code)
                 return
             token_series = str(token_payload.get("series") or "")
             if raw_series and raw_series != token_series:
@@ -2478,8 +2494,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             import business_share as _business_share
             try:
                 token_payload = _business_share.verify(share_token)
-            except Exception:  # noqa: BLE001 - 统一 401
-                self._send_json({"error": "share_invalid"}, code=401)
+            except Exception as exc:  # noqa: BLE001 - T-1504：过期/吊销 403，其它 401
+                _share_code, _share_err = _share_error_response(exc)
+                self._send_json({"error": _share_err}, code=_share_code)
                 return
             token_series = str(token_payload.get("series") or "")
             if raw_series and raw_series != token_series:
@@ -2572,8 +2589,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             import business_share as _business_share
             try:
                 token_payload = _business_share.verify(share_token)
-            except Exception:  # noqa: BLE001 - 统一 401
-                self._send_json({"error": "share_invalid"}, code=401)
+            except Exception as exc:  # noqa: BLE001 - T-1504：过期/吊销 403，其它 401
+                _share_code, _share_err = _share_error_response(exc)
+                self._send_json({"error": _share_err}, code=_share_code)
                 return
             token_series = str(token_payload.get("series") or "")
             if raw_series and raw_series != token_series:
@@ -2671,8 +2689,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             import business_share as _business_share
             try:
                 token_payload = _business_share.verify(share_token)
-            except Exception:  # noqa: BLE001 - 统一 401
-                self._send_json({"error": "share_invalid"}, code=401)
+            except Exception as exc:  # noqa: BLE001 - T-1504：过期/吊销 403，其它 401
+                _share_code, _share_err = _share_error_response(exc)
+                self._send_json({"error": _share_err}, code=_share_code)
                 return
             token_series = str(token_payload.get("series") or "")
             if raw_series and raw_series != token_series:
@@ -2740,8 +2759,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             import business_share as _business_share
             try:
                 token_payload = _business_share.verify(share_token)
-            except Exception:  # noqa: BLE001 - 统一 401
-                self._send_json({"error": "share_invalid"}, code=401)
+            except Exception as exc:  # noqa: BLE001 - T-1504：过期/吊销 403，其它 401
+                _share_code, _share_err = _share_error_response(exc)
+                self._send_json({"error": _share_err}, code=_share_code)
                 return
             token_series = str(token_payload.get("series") or "")
             if raw_series and raw_series != token_series:
@@ -2991,8 +3011,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             import business_share as _business_share
             try:
                 token_payload = _business_share.verify(share_token)
-            except Exception:  # noqa: BLE001 - 统一 401，不细说原因
-                self._send_json({"error": "share_invalid"}, code=401)
+            except Exception as exc:  # noqa: BLE001 - T-1504：过期/吊销 403，其它 401
+                _share_code, _share_err = _share_error_response(exc)
+                self._send_json({"error": _share_err}, code=_share_code)
                 return
             token_series = str(token_payload.get("series") or "")
             if raw_series and raw_series != token_series:

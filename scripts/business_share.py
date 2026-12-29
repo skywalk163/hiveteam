@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import datetime
 import hashlib
 import hmac
 import json
@@ -49,9 +50,11 @@ SECRET_ENV = "HIVE_BUSINESS_SHARE_SECRET"
 SECRET_FILE_ENV = "HIVE_BUSINESS_SHARE_SECRET_FILE"
 LEDGER_ENV = "HIVE_BUSINESS_SHARE_LEDGER"
 AUDIT_ENV = "HIVE_BUSINESS_SHARE_AUDIT"
+REVOKED_ENV = "HIVE_BUSINESS_REVOKED"
 DEFAULT_SECRET_PATH = Path.home() / ".hive" / "business_share_secret"
 DEFAULT_LEDGER_PATH = Path.home() / ".hive" / "business_shares.json"
 DEFAULT_AUDIT_PATH = Path.home() / ".hive" / "business_share_audit.jsonl"
+DEFAULT_REVOKED_PATH = Path.home() / ".hive" / "business_revoked.json"
 
 # 失败原因码（契约规定，不许改）
 REASONS = ("bad_format", "bad_signature", "expired", "revoked", "bad_role", "bad_series", "no_secret")
@@ -206,6 +209,84 @@ def _last_entry_hash(p: Path) -> str:
     return ""
 
 
+def _revoked_path(revoked_path=None) -> Path:
+    """T-1504：吊销清单路径：显式 > HIVE_BUSINESS_REVOKED > ~/.hive/business_revoked.json。"""
+    if revoked_path:
+        return Path(revoked_path)
+    env = (os.environ.get(REVOKED_ENV) or "").strip()
+    if env:
+        return Path(env)
+    return DEFAULT_REVOKED_PATH
+
+
+def load_revoked(revoked_path=None) -> dict:
+    """T-1504：读取吊销清单 {"revoked":[{"jti","revoked_at","reason"}]}；缺文件返回空。"""
+    p = _revoked_path(revoked_path)
+    empty = {"revoked": []}
+    if not p.is_file():
+        return empty
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise BusinessShareError("bad_revoked", f"吊销清单读取失败：{p}（{exc}）") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("revoked"), list):
+        raise BusinessShareError("bad_revoked", f"吊销清单结构不对：{p}")
+    rows = []
+    for row in data.get("revoked") or []:
+        if isinstance(row, dict) and row.get("jti"):
+            rows.append({
+                "jti": str(row.get("jti")),
+                "revoked_at": row.get("revoked_at") or "",
+                "reason": row.get("reason") or "",
+            })
+    return {"revoked": rows}
+
+
+def _save_revoked(data: dict, revoked_path=None) -> None:
+    p = _revoked_path(revoked_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + f".tmp.{os.getpid()}")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def add_revoked(jti, reason="", revoked_path=None, now=None) -> dict:
+    """T-1504：把 jti 记入吊销清单（重复吊销幂等，返回已有/新增的条目）。"""
+    jti = str(jti or "").strip()
+    if not jti:
+        raise BusinessShareError("bad_format", "jti 不能为空")
+    data = load_revoked(revoked_path)
+    for row in data["revoked"]:
+        if row.get("jti") == jti:
+            return row
+    row = {"jti": jti, "revoked_at": _now_iso(now), "reason": str(reason or "")}
+    data["revoked"].append(row)
+    _save_revoked(data, revoked_path)
+    return row
+
+
+def is_revoked(jti, revoked_path=None) -> bool:
+    try:
+        data = load_revoked(revoked_path)
+    except BusinessShareError:
+        return False
+    return any(row.get("jti") == str(jti or "") for row in data.get("revoked") or [])
+
+
+def _parse_expires_at(value) -> int:
+    text = str(value or "").strip()
+    if not text:
+        raise BusinessShareError("bad_ttl", "expires-at 不能为空")
+    iso = text[:-1] + "+00:00" if text.endswith("Z") else text
+    try:
+        dt = datetime.datetime.fromisoformat(iso)
+    except ValueError as exc:
+        raise BusinessShareError("bad_ttl", f"expires-at 不是合法 ISO8601 时间：{value!r}") from exc
+    if dt.tzinfo is None:
+        dt = dt.astimezone()
+    return int(dt.timestamp())
+
+
 def _append_audit(entry: dict, audit_path=None) -> None:
     try:
         p = _audit_path(audit_path)
@@ -243,11 +324,15 @@ def _validate_minutes(minutes) -> int:
     return minutes
 
 
-def mint(series, minutes=None, label="", by="", secret=None, ledger_path=None, now=None) -> dict:
-    """为业务组签发一枚只读分享令牌，并记账到台账。返回 {token, jti, series, iat, exp, label}。"""
+def mint(series, minutes=None, label="", by="", secret=None, ledger_path=None, now=None,
+         ttl=None, expires_at=None) -> dict:
+    """为业务组签发一枚只读分享令牌，并记账到台账。返回 {token, jti, series, iat, exp, label}。
+
+    T-1504：可用 ttl（秒）或 expires_at（ISO8601）指定过期时间；都不给则沿用
+    minutes（默认 10080 分钟）/ 30 天上限的旧行为。payload 仍带 exp（unix 秒）。
+    """
     if not valid_series(series):
         raise BusinessShareError("bad_series", f"组名不合法：{series!r}（应匹配 {SERIES_RE.pattern}）")
-    ttl = _validate_minutes(minutes)
     if label is None:
         label = ""
     if not isinstance(label, str):
@@ -255,7 +340,26 @@ def mint(series, minutes=None, label="", by="", secret=None, ledger_path=None, n
 
     key = load_secret(secret=secret)
     issued = int(now if now is not None else time.time())
-    exp = issued + ttl * 60
+    max_secs = MAX_MINUTES * 60
+    if ttl is not None and expires_at is not None:
+        raise BusinessShareError("bad_ttl", "ttl 与 expires-at 只能给一个")
+    if ttl is not None:
+        if isinstance(ttl, bool) or not isinstance(ttl, int):
+            raise BusinessShareError("bad_ttl", "ttl 必须是整数秒")
+        if ttl <= 0:
+            raise BusinessShareError("bad_ttl", f"ttl 必须大于 0（当前 {ttl}）")
+        if ttl > max_secs:
+            raise BusinessShareError("bad_ttl", f"ttl 不能超过 {max_secs} 秒（30 天，当前 {ttl}）")
+        exp = issued + ttl
+    elif expires_at is not None:
+        exp = _parse_expires_at(expires_at)
+        if exp <= issued:
+            raise BusinessShareError("bad_ttl", "expires-at 必须晚于签发时间")
+        if exp - issued > max_secs:
+            raise BusinessShareError("bad_ttl", f"有效期不能超过 30 天（{max_secs} 秒）")
+    else:
+        ttl_minutes = _validate_minutes(minutes)
+        exp = issued + ttl_minutes * 60
     jti = "bs_" + secrets.token_hex(8)
     payload = {
         "kid": KID,
@@ -283,7 +387,8 @@ def mint(series, minutes=None, label="", by="", secret=None, ledger_path=None, n
     return {"token": token, "jti": jti, "series": series, "iat": issued, "exp": exp, "label": label}
 
 
-def verify(token, *, now=None, secret=None, ledger_path=None, audit=True, audit_path=None) -> dict:
+def verify(token, *, now=None, secret=None, ledger_path=None, audit=True, audit_path=None,
+           revoked_path=None) -> dict:
     """校验令牌，通过返回 payload；失败抛 BusinessShareError(reason)。
 
     verify 成功 / 失败都会写审计（audit=False 可关）。
@@ -318,23 +423,35 @@ def verify(token, *, now=None, secret=None, ledger_path=None, audit=True, audit_
             raise BusinessShareError("bad_series", f"组名不合法：{series!r}")
 
         iat, exp = payload.get("iat"), payload.get("exp")
-        if (not isinstance(iat, int) or isinstance(iat, bool)
-                or not isinstance(exp, int) or isinstance(exp, bool)):
-            raise BusinessShareError("bad_format", "iat/exp 必须是整数秒")
-        if exp <= iat or exp - iat > MAX_MINUTES * 60:
-            raise BusinessShareError("bad_format", f"有效期不合法（iat={iat}, exp={exp}）")
+        if not isinstance(iat, int) or isinstance(iat, bool):
+            raise BusinessShareError("bad_format", "iat 必须是整数秒")
+        # T-1504：未带 exp 的历史 token 不做过期校验（行为不变）；带 exp 则按整数秒校验
+        if exp is not None:
+            if not isinstance(exp, int) or isinstance(exp, bool):
+                raise BusinessShareError("bad_format", "exp 必须是整数秒")
+            if exp <= iat or exp - iat > MAX_MINUTES * 60:
+                raise BusinessShareError("bad_format", f"有效期不合法（iat={iat}, exp={exp}）")
         jti = payload.get("jti")
         if not isinstance(jti, str) or not jti:
             raise BusinessShareError("bad_format", "缺少 jti")
 
-        current = int(now if now is not None else time.time())
-        if current > exp:
-            raise BusinessShareError("expired", f"令牌已过期（exp={exp}，现在={current}）")
+        if exp is not None:
+            current = int(now if now is not None else time.time())
+            if current > exp:
+                raise BusinessShareError("expired", f"令牌已过期（exp={exp}，现在={current}）")
 
         ledger = _load_ledger(ledger_path)
         for row in ledger.get("shares", []):
             if isinstance(row, dict) and row.get("jti") == jti and row.get("revoked_at"):
                 raise BusinessShareError("revoked", f"令牌已撤销（jti={jti}，at={row.get('revoked_at')}）")
+        # T-1504：吊销清单（HIVE_BUSINESS_REVOKED / ~/.hive/business_revoked.json）
+        try:
+            revoked_data = load_revoked(revoked_path)
+        except BusinessShareError:
+            revoked_data = {"revoked": []}
+        for row in revoked_data.get("revoked") or []:
+            if row.get("jti") == jti:
+                raise BusinessShareError("revoked", f"令牌已吊销（jti={jti}，at={row.get('revoked_at')}）")
 
         if audit:
             _append_audit({
@@ -397,7 +514,12 @@ def main(argv: list[str] | None = None) -> int:
 
     p_mint = sub.add_parser("mint", help="为业务组签发只读分享令牌")
     p_mint.add_argument("--series", required=True)
-    p_mint.add_argument("--minutes", type=int, default=DEFAULT_MINUTES)
+    p_mint.add_argument("--minutes", type=int, default=None,
+                        help=f"有效期分钟数（缺省 {DEFAULT_MINUTES}，上限 {MAX_MINUTES}）")
+    p_mint.add_argument("--ttl", type=int, default=None,
+                        help="有效期秒数（与 --minutes / --expires-at 互斥，上限 30 天）")
+    p_mint.add_argument("--expires-at", default="",
+                        help="到期时间 ISO8601（如 2026-12-31T00:00:00+08:00）")
     p_mint.add_argument("--label", default="")
     p_mint.add_argument("--by", default="")
     p_mint.add_argument("--json", action="store_true", dest="as_json")
@@ -406,9 +528,13 @@ def main(argv: list[str] | None = None) -> int:
     p_verify.add_argument("token")
     p_verify.add_argument("--json", action="store_true", dest="as_json")
 
-    p_revoke = sub.add_parser("revoke", help="按 jti 撤销令牌")
-    p_revoke.add_argument("jti")
+    p_revoke = sub.add_parser("revoke", help="按 jti 撤销/吊销令牌")
+    p_revoke.add_argument("jti", nargs="?", default="", help="jti（位置参数，兼容旧写法）")
+    p_revoke.add_argument("--jti", dest="jti_opt", default="", help="要吊销的 jti")
+    p_revoke.add_argument("--reason", default="", help="吊销原因（写入吊销清单）")
+    p_revoke.add_argument("--revoked", default="", help="吊销清单路径（默认环境变量/家目录）")
     p_revoke.add_argument("--by", default="")
+    p_revoke.add_argument("--json", action="store_true", dest="as_json")
 
     p_list = sub.add_parser("list", help="列出分享记录")
     p_list.add_argument("--json", action="store_true", dest="as_json")
@@ -421,7 +547,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"已生成密钥：{path}（权限 0600，别提交进仓库）")
             return 0
         if args.cmd == "mint":
-            res = mint(args.series, args.minutes, args.label, args.by)
+            exp_arg = (args.expires_at or "").strip() or None
+            if args.minutes is not None and (args.ttl is not None or exp_arg is not None):
+                raise BusinessShareError("bad_ttl", "--minutes 与 --ttl/--expires-at 只能给一个")
+            res = mint(args.series, minutes=args.minutes, label=args.label, by=args.by,
+                       ttl=args.ttl, expires_at=exp_arg)
             if args.as_json:
                 _print_json(res)
             else:
@@ -439,19 +569,35 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"通过：只读 · 组 {payload['series']} · jti {payload['jti']} · 剩余 {left // 60} 分 {left % 60} 秒")
             return 0
         if args.cmd == "revoke":
-            row = revoke(args.jti, args.by)
-            print(f"已撤销：jti={row['jti']} series={row['series']} revoked_at={row['revoked_at']}")
+            target = (getattr(args, "jti_opt", "") or args.jti or "").strip()
+            if not target:
+                raise BusinessShareError("bad_format", "需要 jti（--jti 或位置参数）")
+            row = revoke(target, args.by)
+            revoked_row = add_revoked(target, getattr(args, "reason", ""),
+                                      revoked_path=(getattr(args, "revoked", "") or None))
+            if getattr(args, "as_json", False):
+                _print_json({"ok": True, "jti": row["jti"], "series": row.get("series"),
+                             "revoked_at": row["revoked_at"], "reason": revoked_row.get("reason", "")})
+            else:
+                print(f"已吊销：jti={row['jti']} series={row['series']} "
+                      f"revoked_at={row['revoked_at']} reason={revoked_row.get('reason') or '-'}")
             return 0
         rows = list_shares()
+        revoked_rows = load_revoked().get("revoked", [])
         if args.as_json:
-            _print_json({"schema": SCHEMA, "shares": rows})
-        elif not rows:
-            print("（暂无分享记录）")
+            _print_json({"schema": SCHEMA, "shares": rows, "revoked": revoked_rows})
         else:
-            for row in rows:
-                state = f"已撤销@{row.get('revoked_at')}" if row.get("revoked_at") else "有效"
-                print(f"{row.get('jti')}  series={row.get('series')}  {state}  exp={_now_iso(row.get('exp'))}"
-                      f"  label={row.get('label') or ''}")
+            if not rows:
+                print("（暂无分享记录）")
+            else:
+                for row in rows:
+                    state = f"已撤销@{row.get('revoked_at')}" if row.get("revoked_at") else "有效"
+                    print(f"{row.get('jti')}  series={row.get('series')}  {state}  exp={_now_iso(row.get('exp'))}"
+                          f"  label={row.get('label') or ''}")
+            if revoked_rows:
+                print("吊销清单：")
+                for row in revoked_rows:
+                    print(f"  {row.get('jti')}  revoked_at={row.get('revoked_at')}  reason={row.get('reason') or '-'}")
         return 0
     except BusinessShareError as exc:
         if getattr(args, "as_json", False):

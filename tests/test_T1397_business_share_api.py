@@ -243,16 +243,17 @@ def test_share_invalid_variants(env):
 
     srv, thread = _serve(_cards(), coord)
     try:
-        for path in (
-            f"/api/business?share={expired}",
-            f"/api/business?share={revoked}",
-            f"/api/business?share={tampered}",
-            "/api/business?share=",
-            "/api/business?share=bs_bad.token",
+        # T-1504：过期 → 403 share_expired；已吊销 → 403 share_revoked；其它无效令牌仍 401 share_invalid
+        for path, want_status, want_error in (
+            (f"/api/business?share={expired}", 403, "share_expired"),
+            (f"/api/business?share={revoked}", 403, "share_revoked"),
+            (f"/api/business?share={tampered}", 401, "share_invalid"),
+            ("/api/business?share=", 401, "share_invalid"),
+            ("/api/business?share=bs_bad.token", 401, "share_invalid"),
         ):
             status, body = _request(srv, "GET", path)
-            assert status == 401, (path, status, body)
-            assert json.loads(body) == {"error": "share_invalid"}
+            assert status == want_status, (path, status, body)
+            assert json.loads(body) == {"error": want_error}
     finally:
         _stop(srv, thread)
     rows = [json.loads(x) for x in env["audit"].read_text(encoding="utf-8").splitlines() if x.strip()]
