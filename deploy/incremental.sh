@@ -43,7 +43,7 @@ BACKUP_ROOT="${BACKUP_ROOT:-$API_DIR/.deploy-backups}"
 FILES=(scripts/dashboard_api.py scripts/agent_inbox.py scripts/agent_token.py scripts/agent_quota.py
        scripts/public_projection.py scripts/business_view.py scripts/business_share.py
        scripts/business_snapshot.py scripts/business_notify.py
-       scripts/business_audit_prune.py
+       scripts/business_audit_prune.py scripts/business_openapi.py
        scripts/proposals_api.py
        scripts/proposal_intake.py scripts/validate_contract.py
        config/business-status-map.json config/tenants.json
@@ -71,6 +71,11 @@ FILES=(scripts/dashboard_api.py scripts/agent_inbox.py scripts/agent_token.py sc
 #   既有 business_view / business_share / business_snapshot / business_notify 与
 #   config/tenants.json 继续随发布落盘；新增运维脚本 business_audit_prune.py 用于
 #   服务器上按 --days 清理分享审计（同 business_notify 一并落到 $API_DIR/scripts/）。
+# T-1511（业务视图 v0.5）：
+#   按 dashboard_api 本地 import 闭包补齐新增的 scripts/business_openapi.py
+#   （GET /api/business/openapi lazy import 生成 OpenAPI 文档），随看板落到
+#   $API_DIR/scripts/；其余 v0.5 改动在既有 business_view.py / business_share.py /
+#   business_audit_prune.py / business_notify.py / web/dashboard.html 内。
 
 SRC=""
 STAGE=""
@@ -224,6 +229,8 @@ targets_for() {
     scripts/business_notify.py)   printf '%s\n' "$API_DIR/scripts/business_notify.py" ;;
     # T-1466：v0.4 分享审计清理运维工具随看板一起落盘。
     scripts/business_audit_prune.py) printf '%s\n' "$API_DIR/scripts/business_audit_prune.py" ;;
+    # T-1511：/api/business/openapi lazy import business_openapi，必须随看板一起发。
+    scripts/business_openapi.py)    printf '%s\n' "$API_DIR/scripts/business_openapi.py" ;;
     config/tenants.json)          printf '%s\n' "$API_DIR/config/tenants.json" ;;
     scripts/proposals_api.py)     printf '%s\n' "$API_DIR/scripts/proposals_api.py" ;;
     scripts/proposal_intake.py)   printf '%s\n' "$API_DIR/scripts/proposal_intake.py" ;;

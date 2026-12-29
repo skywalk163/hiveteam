@@ -296,6 +296,57 @@ def check_business_health(base: str, series: str = DEFAULT_BUSINESS_SERIES) -> d
                 schema, data.get("series", series), data.get("status"))}
 
 
+def check_business_openapi(base: str) -> dict:
+    """T-1511：GET /api/business/openapi → 200 且 JSON 含 openapi 键（OpenAPI 版本）。"""
+    name = "business_openapi"
+    url = base.rstrip("/") + "/api/business/openapi"
+    status, body = http_get(url, accept="application/json")
+    if status != 200:
+        return {"name": name, "ok": False,
+                "detail": "/api/business/openapi 返回 %s（期望 200）" % status}
+    try:
+        data = json.loads(body)
+    except Exception as exc:  # noqa: BLE001
+        return {"name": name, "ok": False,
+                "detail": "/api/business/openapi 不是 JSON：%s" % exc}
+    if not isinstance(data, dict):
+        return {"name": name, "ok": False, "detail": "/api/business/openapi 顶层不是对象"}
+    openapi = data.get("openapi")
+    if not openapi:
+        return {"name": name, "ok": False,
+                "detail": "/api/business/openapi 缺少 openapi 键（实际键：%s）"
+                          % ", ".join(sorted(data.keys())[:8])}
+    return {"name": name, "ok": True,
+            "detail": "/api/business/openapi 200：openapi=%r" % (openapi,)}
+
+
+def check_business_audit_chain(base: str, series: str = DEFAULT_BUSINESS_SERIES) -> dict:
+    """T-1511：GET /api/business/audit/verify?series=<组> → 200 且 schema 为审计哈希链。"""
+    name = "business_audit_chain"
+    url = (base.rstrip("/") + "/api/business/audit/verify?series="
+           + str(series or ""))
+    status, body = http_get(url, accept="application/json")
+    if status != 200:
+        return {"name": name, "ok": False,
+                "detail": "/api/business/audit/verify 返回 %s（期望 200）" % status}
+    try:
+        data = json.loads(body)
+    except Exception as exc:  # noqa: BLE001
+        return {"name": name, "ok": False,
+                "detail": "/api/business/audit/verify 不是 JSON：%s" % exc}
+    if not isinstance(data, dict):
+        return {"name": name, "ok": False,
+                "detail": "/api/business/audit/verify 顶层不是对象"}
+    schema = data.get("schema")
+    if schema != "hiveteam.business-audit-chain/v1":
+        return {"name": name, "ok": False,
+                "detail": "/api/business/audit/verify schema 不符：%r"
+                          "（期望 hiveteam.business-audit-chain/v1）" % (schema,)}
+    return {"name": name, "ok": True,
+            "detail": "/api/business/audit/verify 200：schema=%s ok=%r checked=%r" % (
+                schema, data.get("ok"), data.get("checked"))}
+
+
 def evaluate(base: str, expect: str, tid: str, max_age_min: float,
              business_series: str = DEFAULT_BUSINESS_SERIES) -> dict:
     base = base.rstrip("/")
@@ -306,6 +357,8 @@ def evaluate(base: str, expect: str, tid: str, max_age_min: float,
     business_diff = check_business_diff(base, business_series)
     business_metrics = check_business_metrics(base, business_series)
     business_health = check_business_health(base, business_series)
+    business_openapi = check_business_openapi(base)
+    business_audit_chain = check_business_audit_chain(base, business_series)
     checks = [
         {"name": "release_verify", "ok": rv_ok, "detail": rv_detail,
          "lines": rv_lines[-40:]},
@@ -315,6 +368,8 @@ def evaluate(base: str, expect: str, tid: str, max_age_min: float,
         business_diff,
         business_metrics,
         business_health,
+        business_openapi,
+        business_audit_chain,
     ]
     return {
         "schema": SCHEMA,
@@ -341,7 +396,8 @@ class StubState:
                  generated_at=None, tid=DEFAULT_TID,
                  business_api=True, business_page=True,
                  business_diff=True, business_metrics=True,
-                 business_health=True, business_health_status="ok"):
+                 business_health=True, business_health_status="ok",
+                 business_openapi=True, business_audit_chain=True):
         self.page_commit = commit
         self.contract = contract
         self.version_commit = commit if version_commit is None else version_commit
@@ -355,6 +411,8 @@ class StubState:
         self.business_metrics = business_metrics
         self.business_health = business_health
         self.business_health_status = business_health_status
+        self.business_openapi = business_openapi
+        self.business_audit_chain = business_audit_chain
 
 
 def _make_handler(state: StubState):
@@ -421,6 +479,24 @@ def _make_handler(state: StubState):
                         "series": "fde-v03",
                         "status": state.business_health_status,
                         "checks": [],
+                    }), "application/json")
+            elif path == "/api/business/openapi":
+                if not state.business_openapi:
+                    self._send(404, json.dumps({"error": "not_found"}), "application/json")
+                else:
+                    self._send(200, json.dumps({
+                        "openapi": "3.0.3",
+                        "info": {"title": "HiveTeam Business API", "version": "0.5.0"},
+                        "paths": {},
+                    }), "application/json")
+            elif path == "/api/business/audit/verify":
+                if not state.business_audit_chain:
+                    self._send(404, json.dumps({"error": "not_found"}), "application/json")
+                else:
+                    self._send(200, json.dumps({
+                        "schema": "hiveteam.business-audit-chain/v1",
+                        "ok": True, "checked": 0,
+                        "broken_index": None, "detail": "empty",
                     }), "application/json")
             elif path == "/api/version":
                 self._send(200, json.dumps({
@@ -495,6 +571,9 @@ def selftest() -> int:
         ("/api/business/health 缺失", StubState(commit=commit, business_health=False), 1),
         ("/api/business/health warn 仍算通过",
          StubState(commit=commit, business_health_status="warn"), 0),
+        ("/api/business/openapi 缺失", StubState(commit=commit, business_openapi=False), 1),
+        ("/api/business/audit/verify 缺失",
+         StubState(commit=commit, business_audit_chain=False), 1),
     ]
     failed = 0
     with tempfile.TemporaryDirectory(prefix="prv-selftest-") as tmp:
