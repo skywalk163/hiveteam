@@ -1127,6 +1127,8 @@
 
     <div class="biz-glossary-wrap" id="bizAuditWrap" hidden></div>
 
+    <div class="biz-glossary-wrap" id="bizSubscriptionsWrap" hidden></div>
+
     <div class="biz-glossary-wrap" id="bizDiffWrap" hidden></div>
 
     <div class="biz-glossary-wrap" id="bizHistoryWrap" hidden></div>
@@ -4113,6 +4115,41 @@
       });
   }
 
+  function renderBusinessSubscriptions(series, data) {
+    var wrap = $("bizSubscriptionsWrap");
+    if (!wrap) return;
+    if (bizShareValue) { wrap.hidden = true; wrap.innerHTML = ""; return; }
+    var items = (data && Array.isArray(data.subscriptions)) ? data.subscriptions : [];
+    var html = '<div class="biz-section-head"><h2>订阅清单</h2>' +
+      '<span class="biz-hint">谁在订阅这一组的周报（目标地址已脱敏）</span></div>';
+    if (!items.length) {
+      html += '<p class="biz-empty">暂无订阅</p>';
+    } else {
+      html += '<ul class="biz-subscription-list">';
+      items.forEach(function (it) {
+        var week = it.week ? (' · 周次 ' + esc(String(it.week))) : '';
+        html += '<li><strong>' + esc(String(it.channel || '')) + '</strong> · ' +
+          esc(String(it.target_masked || '（无目标）')) + week + '</li>';
+      });
+      html += '</ul>';
+    }
+    wrap.innerHTML = html;
+    wrap.hidden = false;
+  }
+
+  function loadBusinessSubscriptions(series) {
+    var wrap = $("bizSubscriptionsWrap");
+    if (!wrap) return Promise.resolve();
+    if (bizShareValue || !series) {
+      wrap.hidden = true;
+      wrap.innerHTML = "";
+      return Promise.resolve();
+    }
+    return bizFetch(bizWithTenant("/api/business/subscriptions?series=" + encodeURIComponent(series)))
+      .then(function (data) { renderBusinessSubscriptions(series, data); })
+      .catch(function () { wrap.hidden = true; wrap.innerHTML = ""; });
+  }
+
   function bizHistoryUrl(series) {
     var base = "/api/business/history?series=" + encodeURIComponent(series);
     if (bizShareValue) base += "&share=" + encodeURIComponent(bizShareValue);
@@ -4359,6 +4396,7 @@
     loadBusinessMetrics(groupName);
     loadBusinessHistory(groupName);
     loadBusinessHealth(groupName);
+    loadBusinessSubscriptions(groupName);
     var empty = d.empty === true &&
       !(d.ready || []).length && !(d.blocked || []).length && !(d.out_of_scope || []).length;
     if ($("bizEmptyState")) $("bizEmptyState").hidden = !empty;
@@ -4371,7 +4409,7 @@
     if (content) content.hidden = false;
     var head = $("bizGroupHead");
     if (head) head.hidden = true;
-    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizHealthBar", "bizMetricsBar"].forEach(function (id) {
+    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizSubscriptionsWrap", "bizHealthBar", "bizMetricsBar"].forEach(function (id) {
       var el = $(id);
       if (el) el.hidden = true;
     });
@@ -4388,7 +4426,7 @@
     if (content) content.hidden = false;
     var head = $("bizGroupHead");
     if (head) head.hidden = true;
-    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizHealthBar", "bizMetricsBar"].forEach(function (id) {
+    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizSubscriptionsWrap", "bizHealthBar", "bizMetricsBar"].forEach(function (id) {
       var el = $(id);
       if (el) el.hidden = true;
     });
@@ -4414,7 +4452,7 @@
       bizSetStatus("数据暂时读不到");
       var content = $("bizContent");
       if (content) content.hidden = false;
-      ["bizGroupHead", "bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizHealthBar", "bizMetricsBar"].forEach(function (id) {
+      ["bizGroupHead", "bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizSubscriptionsWrap", "bizHealthBar", "bizMetricsBar"].forEach(function (id) {
         var el = $(id);
         if (el) el.hidden = true;
       });
@@ -4453,7 +4491,10 @@
     var sharedPath = "/api/business?share=" + encodeURIComponent(shareVal);
     return bizFetch(bizWithTenant(sharedPath)).then(renderBusiness).catch(function (err) {
       var st = err && err.status;
-      if (st === 401) showBusinessShareError(BIZ_SHARE_EXPIRED_TEXT);
+      var code = err && err.code ? String(err.code) : "";
+      if (st === 403 && code === "share_expired") showBusinessShareError("链接已过期，请联系您的对接人重新获取");
+      else if (st === 403 && code === "share_revoked") showBusinessShareError("链接已吊销，请联系您的对接人");
+      else if (st === 401) showBusinessShareError(BIZ_SHARE_EXPIRED_TEXT);
       else if (st === 403) showBusinessShareError("该链接无权查看此内容，请确认链接是否完整");
       else if (st === 404 && err && err.code === "tenant_not_found") {
         showBusinessNotice("租户不存在或未配置，请检查租户参数", "租户不存在");

@@ -2251,6 +2251,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/business/report":
             self._handle_business_report(parsed.query)
             return
+        if path == "/api/business/subscriptions":
+            self._handle_business_subscriptions(parsed.query)
+            return
         if path == "/api/business/openapi":
             self._handle_business_openapi(parsed.query)
             return
@@ -2660,6 +2663,39 @@ class DashboardHandler(BaseHTTPRequestHandler):
         hive_dir = getattr(self.server, "hive_dir", "") or ""
         self._send_json(_business_view.check_business_health(
             effective_series, hive_dir=hive_dir))
+
+    def _handle_business_subscriptions(self, query=""):
+        """T-1507：只读订阅清单 GET /api/business/subscriptions?series=<组>[&tenant=]。
+
+        返回 {"schema":"hiveteam.business-subscriptions/v1","series":"…",
+        "subscriptions":[{"series","channel","target_masked","week","created_at"}]}；
+        target 一律脱敏（email 首 1-2 字符+域名；webhook 只显示主机），绝不回原文/secret。
+        缺 series → 400 series_required；非法 series → 400 bad_series；
+        任何带 share 参数 → 403 audit_forbidden；tenant 沿用 v0.4 同口径校验。
+        """
+        qs = parse_qs(query or "", keep_blank_values=True)
+        if "share" in qs:
+            self._send_json({"error": "audit_forbidden"}, code=403)
+            return
+        import business_view as _business_view
+        series = (qs.get("series") or [""])[0].strip()
+        if not series:
+            self._send_json({"error": "series_required"}, code=400)
+            return
+        if not _business_view.REPORT_SERIES_RE.fullmatch(series):
+            self._send_error_json(400, "bad_series",
+                                  "series 参数不合法（小写字母/数字/连字符，1-32 位）")
+            return
+        tenant_id = (qs.get("tenant") or [""])[0].strip()
+        if tenant_id:
+            scope = _business_view.resolve_tenant_scope(tenant_id, series)
+            if not scope.get("ok"):
+                if scope.get("error") == "tenant_not_found":
+                    self._send_json({"error": "tenant_not_found"}, code=404)
+                else:
+                    self._send_json({"error": "tenant_scope_denied"}, code=403)
+                return
+        self._send_json(_business_view.list_business_subscriptions(series))
 
     def _handle_business_openapi(self, query=""):
         """T-1502：业务视图 OpenAPI 3.0 契约 GET /api/business/openapi。

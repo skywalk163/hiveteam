@@ -27,6 +27,7 @@ import os
 import re
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 try:
     from public_projection import sanitize_text
@@ -1656,6 +1657,64 @@ def verify_audit_chain(series=None, audit_path=None, series_list=None) -> dict:
         "broken_index": broken_index,
         "detail": detail,
     }
+
+
+SUBSCRIPTIONS_VIEW_SCHEMA = "hiveteam.business-subscriptions/v1"
+
+
+def mask_target(channel, target) -> str:
+    """T-1507：订阅目标脱敏（绝不回原文）。
+
+    * email：保留首 1-2 字符与域名（ab***@example.com）；
+    * webhook：只显示 scheme://host，路径/查询串统一 /***；
+    * 其它：前 4 后 4（长度 ≤ 8 直接 ***）。
+    """
+    text = str(target or "").strip()
+    if not text:
+        return ""
+    ch = str(channel or "").strip().lower()
+    if ch == "webhook" or text.lower().startswith(("http://", "https://")):
+        try:
+            parsed = urlparse(text)
+        except Exception:  # noqa: BLE001
+            return "***"
+        host = parsed.hostname or ""
+        if not host:
+            return "***"
+        return f"{parsed.scheme or 'webhook'}://{host}/***"
+    if ch == "email" or ("@" in text and "://" not in text):
+        local, _, domain = text.partition("@")
+        if not domain:
+            return "***"
+        keep = local[:2] if len(local) >= 2 else local[:1]
+        return f"{keep}***@{domain}"
+    if len(text) > 8:
+        return text[:4] + "***" + text[-4:]
+    return "***"
+
+
+def list_business_subscriptions(series, subs_path=None) -> dict:
+    """T-1507：只读订阅清单（按 series 过滤；target 一律脱敏，绝不回原文/secret）。"""
+    name = str(series or "").strip()
+    rows = []
+    try:
+        import business_notify as _bn
+        data = _bn.load_subscriptions(subs_path)
+    except Exception:  # noqa: BLE001 - 台账缺失/坏文件按空清单返回
+        data = {"subscriptions": []}
+    for item in (data.get("subscriptions") or []):
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("series") or "") != name:
+            continue
+        rows.append({
+            "series": name,
+            "channel": str(item.get("channel") or ""),
+            "target_masked": mask_target(item.get("channel"), item.get("target")),
+            "week": str(item.get("week") or ""),
+            "created_at": str(item.get("created_at") or ""),
+        })
+    return {"schema": SUBSCRIPTIONS_VIEW_SCHEMA, "series": name, "subscriptions": rows}
 
 
 SHARE_STATS_SCHEMA = "hiveteam.business-share-stats/v1"
