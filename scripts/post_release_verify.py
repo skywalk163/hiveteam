@@ -44,6 +44,7 @@ RELEASE_VERIFY = HERE / "release_verify.sh"
 SCHEMA = "hiveteam.post_release_verify.v1"
 DEFAULT_TID = "T-0890"
 DEFAULT_MAX_AGE_MIN = 60.0
+DEFAULT_BUSINESS_SERIES = "fde-v03"
 
 
 # --------------------------------------------------------------------------- #
@@ -212,18 +213,74 @@ def check_business_page(base: str) -> dict:
     return {"name": name, "ok": True, "detail": "业务视图页面 200，含 businessApp / bizQValidating"}
 
 
-def evaluate(base: str, expect: str, tid: str, max_age_min: float) -> dict:
+def check_business_diff(base: str, series: str = DEFAULT_BUSINESS_SERIES) -> dict:
+    """T-1433：GET /api/business/diff?series=<组> → 200 且 JSON 含 available 键。
+
+    快照不足/不可用（available=false）也算通过：只要 HTTP 200 且 JSON 合法。
+    """
+    name = "business_diff"
+    url = base.rstrip("/") + "/api/business/diff?series=" + str(series or "")
+    status, body = http_get(url, accept="application/json")
+    if status != 200:
+        return {"name": name, "ok": False,
+                "detail": "/api/business/diff 返回 %s（期望 200）" % status}
+    try:
+        data = json.loads(body)
+    except Exception as exc:  # noqa: BLE001
+        return {"name": name, "ok": False,
+                "detail": "/api/business/diff 不是 JSON：%s" % exc}
+    if not isinstance(data, dict):
+        return {"name": name, "ok": False, "detail": "/api/business/diff 顶层不是对象"}
+    if "available" not in data:
+        return {"name": name, "ok": False,
+                "detail": "/api/business/diff 缺少 available 键（实际键：%s）"
+                          % ", ".join(sorted(data.keys())[:8])}
+    return {"name": name, "ok": True,
+            "detail": "/api/business/diff 200：available=%r" % (data.get("available"),)}
+
+
+def check_business_metrics(base: str, series: str = DEFAULT_BUSINESS_SERIES) -> dict:
+    """T-1433：GET /api/business/metrics?series=<组> → 200 且 schema 匹配。"""
+    name = "business_metrics"
+    url = base.rstrip("/") + "/api/business/metrics?series=" + str(series or "")
+    status, body = http_get(url, accept="application/json")
+    if status != 200:
+        return {"name": name, "ok": False,
+                "detail": "/api/business/metrics 返回 %s（期望 200）" % status}
+    try:
+        data = json.loads(body)
+    except Exception as exc:  # noqa: BLE001
+        return {"name": name, "ok": False,
+                "detail": "/api/business/metrics 不是 JSON：%s" % exc}
+    if not isinstance(data, dict):
+        return {"name": name, "ok": False, "detail": "/api/business/metrics 顶层不是对象"}
+    schema = data.get("schema")
+    if schema != "hiveteam.business-metrics/v1":
+        return {"name": name, "ok": False,
+                "detail": "/api/business/metrics schema 不符：%r（期望 hiveteam.business-metrics/v1）"
+                          % (schema,)}
+    return {"name": name, "ok": True,
+            "detail": "/api/business/metrics 200：schema=%s series=%r done=%r" % (
+                schema, data.get("series"), data.get("done"))}
+
+
+def evaluate(base: str, expect: str, tid: str, max_age_min: float,
+             business_series: str = DEFAULT_BUSINESS_SERIES) -> dict:
     base = base.rstrip("/")
     rv_ok, rv_detail, rv_lines = run_release_verify(base, expect, tid)
     fresh, info = check_freshness(base, max_age_min)
     business_api = check_business_api(base)
     business_page = check_business_page(base)
+    business_diff = check_business_diff(base, business_series)
+    business_metrics = check_business_metrics(base, business_series)
     checks = [
         {"name": "release_verify", "ok": rv_ok, "detail": rv_detail,
          "lines": rv_lines[-40:]},
         fresh,
         business_api,
         business_page,
+        business_diff,
+        business_metrics,
     ]
     return {
         "schema": SCHEMA,
@@ -235,6 +292,7 @@ def evaluate(base: str, expect: str, tid: str, max_age_min: float) -> dict:
         "age_s": info.get("age_s"),
         "data_level": info.get("data_level"),
         "max_age_s": info.get("max_age_s"),
+        "business_series": business_series,
         "checks": checks,
         "ok": all(c["ok"] for c in checks),
     }
@@ -247,7 +305,8 @@ class StubState:
     def __init__(self, commit="a1b2c3d4e5f6", contract="hive.v0",
                  version_commit=None, gen_offset_s=30.0, level="ok",
                  generated_at=None, tid=DEFAULT_TID,
-                 business_api=True, business_page=True):
+                 business_api=True, business_page=True,
+                 business_diff=True, business_metrics=True):
         self.page_commit = commit
         self.contract = contract
         self.version_commit = commit if version_commit is None else version_commit
@@ -257,6 +316,8 @@ class StubState:
         self.tid = tid
         self.business_api = business_api
         self.business_page = business_page
+        self.business_diff = business_diff
+        self.business_metrics = business_metrics
 
 
 def _make_handler(state: StubState):
@@ -293,6 +354,26 @@ def _make_handler(state: StubState):
                     self._send(200, json.dumps({
                         "group": None,
                         "groups": [{"name": "fde-v02", "total": 1}],
+                    }), "application/json")
+            elif path == "/api/business/diff":
+                if not state.business_diff:
+                    self._send(404, json.dumps({"error": "not_found"}), "application/json")
+                else:
+                    self._send(200, json.dumps({
+                        "schema": "hiveteam.business-diff/v1",
+                        "available": False,
+                        "reason": "insufficient_snapshots",
+                    }), "application/json")
+            elif path == "/api/business/metrics":
+                if not state.business_metrics:
+                    self._send(404, json.dumps({"error": "not_found"}), "application/json")
+                else:
+                    self._send(200, json.dumps({
+                        "schema": "hiveteam.business-metrics/v1",
+                        "series": "fde-v03",
+                        "cards_total": 1, "done": 0, "blocked": 0,
+                        "demo_covered_done": 0, "demo_coverage": None,
+                        "avg_done_seconds": None, "stale_signed_days": None,
                     }), "application/json")
             elif path == "/api/version":
                 self._send(200, json.dumps({
@@ -362,6 +443,8 @@ def selftest() -> int:
         ("generated_at 缺失", StubState(commit=commit, generated_at=""), 1),
         ("/api/business 缺失", StubState(commit=commit, business_api=False), 1),
         ("业务视图页面缺标识", StubState(commit=commit, business_page=False), 1),
+        ("/api/business/diff 缺失", StubState(commit=commit, business_diff=False), 1),
+        ("/api/business/metrics 缺失", StubState(commit=commit, business_metrics=False), 1),
     ]
     failed = 0
     with tempfile.TemporaryDirectory(prefix="prv-selftest-") as tmp:
@@ -404,6 +487,8 @@ def main(argv=None) -> int:
     parser.add_argument("--tid", default=DEFAULT_TID, help="单卡接口探测用卡号（默认 T-0890）")
     parser.add_argument("--max-age-min", type=float, default=DEFAULT_MAX_AGE_MIN,
                         help="数据新鲜度上限（分钟，默认 60）")
+    parser.add_argument("--business-series", default=DEFAULT_BUSINESS_SERIES,
+                        help="v0.3 业务接口核验用的任务组（默认 fde-v03）")
     parser.add_argument("--json", dest="json_out", default="", help="机器可读报告落盘路径")
     parser.add_argument("--selftest", action="store_true", help="本地 stub 自检")
     args = parser.parse_args(argv)
@@ -418,7 +503,8 @@ def main(argv=None) -> int:
         print("错误：--max-age-min 必须 > 0", file=sys.stderr)
         return 2
 
-    report = evaluate(args.base, args.expect_commit, args.tid, args.max_age_min)
+    report = evaluate(args.base, args.expect_commit, args.tid, args.max_age_min,
+                      args.business_series)
     print("[post_release_verify] base=%s expect=%s tid=%s" % (
         report["base"], report["expected_commit"], report["tid"]))
     for item in report["checks"]:

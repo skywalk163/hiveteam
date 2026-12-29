@@ -51,7 +51,8 @@ def test_green_and_json_report(tmp_path):
     assert data["age_s"] is not None and data["age_s"] < 3600
     assert data["data_level"] == "ok"
     names = [c["name"] for c in data["checks"]]
-    assert names == ["release_verify", "freshness", "business_api", "business_page"]
+    assert names == ["release_verify", "freshness", "business_api", "business_page",
+                    "business_diff", "business_metrics"]
     assert all(c["ok"] for c in data["checks"])
 
 

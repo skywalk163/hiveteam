@@ -42,8 +42,10 @@ BACKUP_ROOT="${BACKUP_ROOT:-$API_DIR/.deploy-backups}"
 # 与 API 容器的 --web-dir，漏一处就会出现「Caddy 新、API 旧」的观感分裂。
 FILES=(scripts/dashboard_api.py scripts/agent_inbox.py scripts/agent_token.py scripts/agent_quota.py
        scripts/public_projection.py scripts/business_view.py scripts/business_share.py
+       scripts/business_snapshot.py scripts/business_notify.py
        scripts/proposals_api.py
-       scripts/proposal_intake.py scripts/validate_contract.py config/business-status-map.json
+       scripts/proposal_intake.py scripts/validate_contract.py
+       config/business-status-map.json config/tenants.json
        contracts/proposal.schema.json
        web/dashboard.html web/try.html web/proof.html web/report.html web/value.html web/agents.html
        web/build-info.json deploy/proposals.seed.json)
@@ -57,6 +59,11 @@ FILES=(scripts/dashboard_api.py scripts/agent_inbox.py scripts/agent_token.py sc
 #   config/business-status-map.json）、proposals_api（--proposals-file 启动时 import）→
 #   proposal_intake（顶层 import，运行期读 contracts/proposal.schema.json）→
 #   validate_contract（NIP-98 验签 lazy import）。全部为运行时必需，未列可选项。
+# T-1433（业务视图 v0.3）：
+#   config/tenants.json（/api/business* 多租户过滤默认配置）、business_snapshot.py
+#   （/api/business/diff lazy import，读本地快照台账）。business_notify.py 虽不被
+#   dashboard_api import，但它是 v0.3 订阅/outbox/webhook 发送运维工具，一并落盘到
+#   $API_DIR/scripts/ 便于在服务器上执行订阅/发送命令。
 
 SRC=""
 STAGE=""
@@ -204,6 +211,11 @@ targets_for() {
     scripts/business_view.py)     printf '%s\n' "$API_DIR/scripts/business_view.py" ;;
     # T-1397：/api/business?share=<token> lazy import business_share，必须随看板一起发。
     scripts/business_share.py)    printf '%s\n' "$API_DIR/scripts/business_share.py" ;;
+    # T-1433：business_snapshot 被 /api/business/diff lazy import；business_notify
+    # 是 v0.3 运维工具脚本；config/tenants.json 是 /api/business* 多租户默认配置。
+    scripts/business_snapshot.py) printf '%s\n' "$API_DIR/scripts/business_snapshot.py" ;;
+    scripts/business_notify.py)   printf '%s\n' "$API_DIR/scripts/business_notify.py" ;;
+    config/tenants.json)          printf '%s\n' "$API_DIR/config/tenants.json" ;;
     scripts/proposals_api.py)     printf '%s\n' "$API_DIR/scripts/proposals_api.py" ;;
     scripts/proposal_intake.py)   printf '%s\n' "$API_DIR/scripts/proposal_intake.py" ;;
     scripts/validate_contract.py) printf '%s\n' "$API_DIR/scripts/validate_contract.py" ;;
