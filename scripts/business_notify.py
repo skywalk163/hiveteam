@@ -46,6 +46,8 @@ DEFAULT_OUTBOX_PATH = Path.home() / ".hive" / "business_outbox.jsonl"
 SERIES_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 WEEK_RE = re.compile(r"^\d{4}-W(0[1-9]|[1-4]\d|5[0-3])$")
 CHANNELS = ("dry-run", "webhook")
+PAYLOAD_FORMATS = ("raw", "feishu", "email")
+FORMAT_CHOICES = ("feishu", "email")
 
 
 class NotifyError(ValueError):
@@ -270,6 +272,52 @@ def build_weekly_markdown(series, week, hive_dir=None) -> str:
     return _business_view.render_report_markdown(view, today=week)
 
 
+def format_weekly(series, week, fmt, hive_dir=None) -> dict:
+    """T-1458：把某组某周周报格式化成飞书卡片 / 邮件模板（纯函数，不写 outbox）。
+
+    复用 build_weekly_markdown 同口径正文：
+      * feishu → {"msg_type":"interactive","card":{"header":{"title":{"tag":"plain_text",
+        "content":"FDE 周报 <组> <week>"}},"elements":[{"tag":"markdown","content":"<正文>"}]}}
+      * email  → {"subject":"FDE 周报 <组> <week>","text":"<正文>"}
+    非法 series/week/format 抛 NotifyError（CLI 非零退出）。
+    """
+    s = validate_series(series)
+    wk = validate_week(week)
+    f = str(fmt or "").strip().lower()
+    if f not in FORMAT_CHOICES:
+        raise NotifyError("bad_format", "format 只支持 feishu 或 email")
+    body = build_weekly_markdown(s, wk, hive_dir)
+    title = f"FDE 周报 {s} {wk}"
+    if f == "feishu":
+        return {
+            "msg_type": "interactive",
+            "card": {
+                "header": {"title": {"tag": "plain_text", "content": title}},
+                "elements": [{"tag": "markdown", "content": body}],
+            },
+        }
+    return {"subject": title, "text": body}
+
+
+def _format_send_payload(series, week, markdown, payload_format) -> dict:
+    """T-1458：按 payload_format 组装 webhook 请求体（raw 保持 v0.3 三字段结构）。"""
+    pf = str(payload_format or "raw").strip().lower()
+    if pf == "raw":
+        return {"series": series, "week": week, "markdown": markdown or ""}
+    title = f"FDE 周报 {series} {week}"
+    if pf == "feishu":
+        return {
+            "msg_type": "interactive",
+            "card": {
+                "header": {"title": {"tag": "plain_text", "content": title}},
+                "elements": [{"tag": "markdown", "content": markdown or ""}],
+            },
+        }
+    if pf == "email":
+        return {"subject": title, "text": markdown or ""}
+    raise NotifyError("bad_payload_format", "payload-format 只支持 raw / feishu / email")
+
+
 def _outbox_id(sub_id: str, series: str, week: str) -> str:
     raw = f"{sub_id}|{series}|{week}".encode("utf-8")
     return "ob_" + hashlib.sha1(raw).hexdigest()[:12]
@@ -412,13 +460,22 @@ def send_webhook(url, payload, timeout=2.0) -> dict:
     return result
 
 
-def send_outbox(week=None, subscription=None, timeout=2.0, outbox_path=None) -> dict:
-    """T-1428：处理 outbox 中 channel=webhook 且尚未 sent_ok 的条目。
+def send_outbox(week=None, subscription=None, timeout=2.0, outbox_path=None,
+                retries=0, backoff=0.2, payload_format="raw") -> dict:
+    """T-1428/T-1458：处理 outbox 中 channel=webhook 且尚未 sent_ok 的条目。
 
     channel=dry-run 的条目一律跳过并计入 skipped_dry_run，不发起任何请求；
     只把这些发送结果写回 outbox（原子重写），返回投递汇总（schema
     hiveteam.business-notify-send/v1）。通过模块级 send_webhook 发送，
     便于测试 monkeypatch。
+
+    T-1458：
+      * retries（默认 0）：首次失败后再重试的次数；总尝试 = 1 + retries。
+        重试前等待 min(5, backoff * 2^(k-1)) 秒（k=1 即第一次重试，backoff<=0 不等待）。
+        retries=0 且失败 → status="sent_fail"（与 v0.3 一致）；
+        retries>0 且全部失败 → status="dead_letter"，attempts 累计总尝试次数，
+        last_error 记最后一次简短原因；成功 → status="sent_ok"。
+      * payload_format：raw（默认，v0.3 三字段）| feishu | email（用周报模板作为请求体）。
     """
     wk = validate_week(week) if week else None
     sub_filter = str(subscription or "").strip()
@@ -426,10 +483,26 @@ def send_outbox(week=None, subscription=None, timeout=2.0, outbox_path=None) -> 
         timeout_val = float(timeout)
     except (TypeError, ValueError):
         raise NotifyError("bad_timeout", "timeout 必须是数字（秒）")
+    try:
+        retries_val = int(retries)
+    except (TypeError, ValueError):
+        raise NotifyError("bad_retries", "retries 必须是 >=0 的整数")
+    if retries_val < 0:
+        raise NotifyError("bad_retries", "retries 必须是 >=0 的整数")
+    try:
+        backoff_val = float(backoff)
+    except (TypeError, ValueError):
+        raise NotifyError("bad_backoff", "backoff 必须是 >=0 的数字（秒）")
+    if backoff_val < 0:
+        raise NotifyError("bad_backoff", "backoff 必须是 >=0 的数字（秒）")
+    pf = str(payload_format or "raw").strip().lower()
+    if pf not in PAYLOAD_FORMATS:
+        raise NotifyError("bad_payload_format", "payload-format 只支持 raw / feishu / email")
     records = read_outbox(outbox_path)
     attempted = 0
     sent_ok = 0
     sent_fail = 0
+    dead_letter = 0
     skipped_dry_run = 0
     skipped_sent = 0
     results = []
@@ -448,7 +521,7 @@ def send_outbox(week=None, subscription=None, timeout=2.0, outbox_path=None) -> 
         if sub_filter and sub_filter not in (str(rec.get("subscription_id") or ""),
                                             str(rec.get("id") or "")):
             continue
-        if rec.get("status") == "sent_ok":
+        if rec.get("status") in ("sent_ok", "dead_letter"):
             skipped_sent += 1
             results.append({
                 "id": rec.get("id"), "subscription_id": rec.get("subscription_id"),
@@ -458,19 +531,32 @@ def send_outbox(week=None, subscription=None, timeout=2.0, outbox_path=None) -> 
             })
             continue
         attempted += 1
-        payload = {
-            "series": rec.get("series"),
-            "week": rec.get("week"),
-            "markdown": rec.get("markdown", ""),
-        }
         target = str(rec.get("target") or "")
         try:
-            res = send_webhook(target, payload, timeout_val)
-        except Exception as exc:  # noqa: BLE001 - monkeypatch 抛错也按失败落 outbox
-            res = {"ok": False, "status": None, "error": f"{type(exc).__name__}: {exc}"[:120]}
-        if not isinstance(res, dict):
-            res = {"ok": False, "status": None, "error": "bad_sender_result"}
-        rec["attempts"] = int(rec.get("attempts") or 0) + 1
+            payload = _format_send_payload(
+                rec.get("series"), rec.get("week"), rec.get("markdown", ""), pf)
+        except NotifyError:
+            payload = {"series": rec.get("series"), "week": rec.get("week"),
+                       "markdown": rec.get("markdown", "")}
+        max_attempts = 1 + retries_val
+        last_err = ""
+        res = None
+        for attempt_i in range(max_attempts):
+            try:
+                res = send_webhook(target, payload, timeout_val)
+            except Exception as exc:  # noqa: BLE001 - monkeypatch 抛错也按失败落 outbox
+                res = {"ok": False, "status": None,
+                       "error": f"{type(exc).__name__}: {exc}"[:120]}
+            if not isinstance(res, dict):
+                res = {"ok": False, "status": None, "error": "bad_sender_result"}
+            rec["attempts"] = int(rec.get("attempts") or 0) + 1
+            if res.get("ok") is True:
+                break
+            last_err = str(res.get("error") or "send_failed")[:120]
+            if attempt_i < max_attempts - 1 and backoff_val > 0:
+                delay = min(5.0, backoff_val * (2 ** attempt_i))
+                if delay > 0:
+                    time.sleep(delay)
         if res.get("ok") is True:
             rec["status"] = "sent_ok"
             rec["sent_at"] = _now_iso()
@@ -482,14 +568,19 @@ def send_outbox(week=None, subscription=None, timeout=2.0, outbox_path=None) -> 
                 "status": "sent_ok", "attempts": rec["attempts"], "error": "",
             })
         else:
-            err = str(res.get("error") or "send_failed")[:120]
-            rec["status"] = "sent_fail"
-            rec["last_error"] = err
-            sent_fail += 1
+            rec["last_error"] = last_err
+            if retries_val > 0:
+                rec["status"] = "dead_letter"
+                dead_letter += 1
+                final_status = "dead_letter"
+            else:
+                rec["status"] = "sent_fail"
+                sent_fail += 1
+                final_status = "sent_fail"
             results.append({
                 "id": rec.get("id"), "subscription_id": rec.get("subscription_id"),
                 "series": rec.get("series"), "week": rec.get("week"),
-                "status": "sent_fail", "attempts": rec["attempts"], "error": err,
+                "status": final_status, "attempts": rec["attempts"], "error": last_err,
             })
         changed = True
     if changed:
@@ -498,9 +589,13 @@ def send_outbox(week=None, subscription=None, timeout=2.0, outbox_path=None) -> 
         "schema": SEND_SCHEMA,
         "week": wk,
         "timeout": timeout_val,
+        "retries": retries_val,
+        "backoff": backoff_val,
+        "payload_format": pf,
         "attempted": attempted,
         "sent_ok": sent_ok,
         "sent_fail": sent_fail,
+        "dead_letter": dead_letter,
         "skipped_dry_run": skipped_dry_run,
         "skipped_sent": skipped_sent,
         "results": results,
@@ -540,10 +635,20 @@ def _main(argv=None) -> int:
     p_run.add_argument("--outbox", default="")
     p_run.add_argument("--json", action="store_true")
 
+    p_format = sub.add_parser("format", help="生成飞书/邮件周报模板（不写 outbox）")
+    p_format.add_argument("--series", required=True)
+    p_format.add_argument("--week", required=True)
+    p_format.add_argument("--format", required=True, help="feishu | email")
+    p_format.add_argument("--hive-dir", default="", help="协调仓目录（缺省当前目录）")
+    p_format.add_argument("--json", action="store_true")
+
     p_send = sub.add_parser("send", help="webhook 发送桩（默认仅显式 send 才发请求）")
     p_send.add_argument("--week", default="")
     p_send.add_argument("--subscription", default="")
     p_send.add_argument("--timeout", type=float, default=2.0)
+    p_send.add_argument("--retries", type=int, default=0, help="首次失败后的重试次数（默认 0）")
+    p_send.add_argument("--backoff", type=float, default=0.2, help="指数退避基数秒（默认 0.2，上限 5s）")
+    p_send.add_argument("--payload-format", default="raw", help="raw | feishu | email（默认 raw）")
     p_send.add_argument("--outbox", default="")
     p_send.add_argument("--json", action="store_true")
 
@@ -564,20 +669,36 @@ def _main(argv=None) -> int:
                 if not data["subscriptions"]:
                     print("暂无订阅")
             return 0
+        if args.cmd == "format":
+            payload = format_weekly(args.series, args.week, args.format,
+                                    hive_dir=args.hive_dir or None)
+            if args.json:
+                print(json.dumps(payload, ensure_ascii=False))
+            elif args.format.strip().lower() == "email":
+                print(payload["subject"])
+                print(payload["text"])
+            else:
+                print(payload["card"]["header"]["title"]["content"])
+                print(payload["card"]["elements"][0]["content"])
+            return 0
         if args.cmd == "send":
             out = send_outbox(week=args.week or None,
                               subscription=args.subscription or None,
                               timeout=args.timeout,
-                              outbox_path=args.outbox or None)
+                              outbox_path=args.outbox or None,
+                              retries=args.retries,
+                              backoff=args.backoff,
+                              payload_format=args.payload_format)
             if args.json:
                 print(json.dumps(out, ensure_ascii=False))
             else:
                 print(f"week={out['week']} attempted={out['attempted']} "
                       f"sent_ok={out['sent_ok']} sent_fail={out['sent_fail']} "
+                      f"dead_letter={out['dead_letter']} "
                       f"skipped_dry_run={out['skipped_dry_run']}")
                 for r in out["results"]:
                     print(f"{r.get('id')} {r.get('series')} {r.get('week')} {r.get('status')}")
-            return 1 if out["sent_fail"] > 0 else 0
+            return 1 if (out["sent_fail"] > 0 or out["dead_letter"] > 0) else 0
         if args.cmd == "run":
             out = run_week(args.week, series=args.series or None,
                            hive_dir=args.hive_dir or None, dry_run=bool(args.dry_run),
