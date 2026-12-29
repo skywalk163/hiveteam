@@ -1,0 +1,1613 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "HiveTeam 业务视图 API",
+    "version": "0.5.0",
+    "description": "业务视图 v0.5 只读接口契约（分享令牌 bs_ 只读受限；审计/统计/订阅/OpenAPI 不对 share 开放）"
+  },
+  "servers": [
+    {
+      "url": "/"
+    }
+  ],
+  "paths": {
+    "/api/business": {
+      "get": {
+        "tags": [
+          "business"
+        ],
+        "operationId": "getBusinessView",
+        "summary": "业务视图总览/单组三问（?overview=1 为组列表）",
+        "parameters": [
+          {
+            "name": "series",
+            "in": "query",
+            "required": false,
+            "description": "业务组名（小写字母/数字/连字符，1-32 位）",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "description": "租户 id（可选；未知租户 404 tenant_not_found）",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "share",
+            "in": "query",
+            "required": false,
+            "description": "只读分享令牌（bs_ 前缀）",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "overview",
+            "in": "query",
+            "required": false,
+            "description": "1/true 返回组总览",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/business/diff": {
+      "get": {
+        "tags": [
+          "business"
+        ],
+        "operationId": "getBusinessDiff",
+        "summary": "业务周对比",
+        "parameters": [
+          {
+            "name": "series",
+            "in": "query",
+            "required": false,
+            "description": "业务组名（小写字母/数字/连字符，1-32 位）",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "description": "租户 id（可选；未知租户 404 tenant_not_found）",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "share",
+            "in": "query",
+            "required": false,
+            "description": "只读分享令牌（bs_ 前缀）",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessDiff"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/business/metrics": {
+      "get": {
+        "tags": [
+          "business"
+        ],
+        "operationId": "getBusinessMetrics",
+        "summary": "业务健康度指标",
+        "parameters": [
+          {
+            "name": "series",
+            "in": "query",
+            "required": false,
+            "description": "业务组名（小写字母/数字/连字符，1-32 位）",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "description": "租户 id（可选；未知租户 404 tenant_not_found）",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "share",
+            "in": "query",
+            "required": false,
+            "description": "只读分享令牌（bs_ 前缀）",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessMetrics"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/business/audit": {
+      "get": {
+        "tags": [
+          "business"
+        ],
+        "operationId": "getBusinessAudit",
+        "summary": "内部只读分享访问审计（share 禁止）",
+        "parameters": [
+          {
+            "name": "series",
+            "in": "query",
+            "required": false,
+            "description": "业务组名（小写字母/数字/连字符，1-32 位）",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "jti",
+            "in": "query",
+            "required": false,
+            "description": "按 jti 过滤",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ok",
+            "in": "query",
+            "required": false,
+            "description": "true/false 过滤结果",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "起始时间 ISO 日期/时间（含）",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "description": "结束时间 ISO 日期/时间（含）",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "分页大小",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "分页偏移",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "description": "租户 id（可选；未知租户 404 tenant_not_found）",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessAuditView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/business/report": {
+      "get": {
+        "tags": [
+          "business"
+        ],
+        "operationId": "getBusinessReport",
+        "summary": "业务周报导出（md/json）",
+        "parameters": [
+          {
+            "name": "series",
+            "in": "query",
+            "required": false,
+            "description": "业务组名（小写字母/数字/连字符，1-32 位）",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "description": "md | json",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "description": "租户 id（可选；未知租户 404 tenant_not_found）",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "share",
+            "in": "query",
+            "required": false,
+            "description": "只读分享令牌（bs_ 前缀）",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/business/history": {
+      "get": {
+        "tags": [
+          "business"
+        ],
+        "operationId": "getBusinessHistory",
+        "summary": "业务周报历史（列表或单周 markdown）",
+        "parameters": [
+          {
+            "name": "series",
+            "in": "query",
+            "required": false,
+            "description": "业务组名（小写字母/数字/连字符，1-32 位）",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "week",
+            "in": "query",
+            "required": false,
+            "description": "YYYY-Www 单周",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "分页大小",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "description": "租户 id（可选；未知租户 404 tenant_not_found）",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "share",
+            "in": "query",
+            "required": false,
+            "description": "只读分享令牌（bs_ 前缀）",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessHistory"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/business/health": {
+      "get": {
+        "tags": [
+          "business"
+        ],
+        "operationId": "getBusinessHealth",
+        "summary": "业务健康检查（当前时点）",
+        "parameters": [
+          {
+            "name": "series",
+            "in": "query",
+            "required": false,
+            "description": "业务组名（小写字母/数字/连字符，1-32 位）",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "description": "租户 id（可选；未知租户 404 tenant_not_found）",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "share",
+            "in": "query",
+            "required": false,
+            "description": "只读分享令牌（bs_ 前缀）",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessHealth"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/business/card": {
+      "get": {
+        "tags": [
+          "business"
+        ],
+        "operationId": "getBusinessCard",
+        "summary": "业务卡片详情（外部安全字段）",
+        "parameters": [
+          {
+            "name": "series",
+            "in": "query",
+            "required": true,
+            "description": "业务组名（必填）",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
+            "description": "卡片编号 T-xxxx",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "description": "租户 id（可选；未知租户 404 tenant_not_found）",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "share",
+            "in": "query",
+            "required": false,
+            "description": "只读分享令牌（bs_ 前缀）",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessCardDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/business/share/stats": {
+      "get": {
+        "tags": [
+          "business"
+        ],
+        "operationId": "getBusinessShareStats",
+        "summary": "分享访问统计（share 禁止）",
+        "parameters": [
+          {
+            "name": "series",
+            "in": "query",
+            "required": true,
+            "description": "业务组名（必填）",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "description": "租户 id（可选；未知租户 404 tenant_not_found）",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessShareStats"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/business/cards": {
+      "get": {
+        "tags": [
+          "business"
+        ],
+        "operationId": "listBusinessCards",
+        "summary": "业务卡片搜索/筛选/分页（外部安全字段）",
+        "parameters": [
+          {
+            "name": "series",
+            "in": "query",
+            "required": true,
+            "description": "业务组名（必填）",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "description": "外部状态标签过滤",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "标题/业务结果关键词（大小写不敏感）",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "分页大小",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "分页偏移",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "description": "租户 id（可选；未知租户 404 tenant_not_found）",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "share",
+            "in": "query",
+            "required": false,
+            "description": "只读分享令牌（bs_ 前缀）",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessCards"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/business/subscriptions": {
+      "get": {
+        "tags": [
+          "business"
+        ],
+        "operationId": "listBusinessSubscriptions",
+        "summary": "只读订阅清单（目标脱敏；share 禁止）",
+        "parameters": [
+          {
+            "name": "series",
+            "in": "query",
+            "required": true,
+            "description": "业务组名（必填）",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tenant",
+            "in": "query",
+            "required": false,
+            "description": "租户 id（可选；未知租户 404 tenant_not_found）",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BusinessSubscriptions"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/business/openapi": {
+      "get": {
+        "tags": [
+          "business"
+        ],
+        "operationId": "getBusinessOpenApi",
+        "summary": "业务视图 OpenAPI 契约（share 禁止）",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenApiDocument"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "错误响应（error 字段为稳定错误码）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "BusinessView": {
+        "type": "object",
+        "properties": {
+          "series": {
+            "type": "string"
+          },
+          "group": {
+            "type": "string"
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "ready": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "blocked": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "validating": {
+            "type": "object"
+          },
+          "out_of_scope": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "meta": {
+            "type": "object"
+          },
+          "freshness": {
+            "type": "object"
+          }
+        }
+      },
+      "BusinessDiff": {
+        "type": "object",
+        "properties": {
+          "schema": {
+            "type": "string"
+          },
+          "available": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "BusinessMetrics": {
+        "type": "object",
+        "properties": {
+          "schema": {
+            "type": "string",
+            "enum": [
+              "hiveteam.business-metrics/v1"
+            ]
+          },
+          "series": {
+            "type": "string"
+          },
+          "cards_total": {
+            "type": "integer",
+            "nullable": true
+          },
+          "done": {
+            "type": "integer"
+          },
+          "blocked": {
+            "type": "integer"
+          },
+          "demo_coverage": {
+            "type": "number",
+            "nullable": true
+          },
+          "avg_done_seconds": {
+            "type": "number",
+            "nullable": true
+          },
+          "stale_signed_days": {
+            "type": "integer",
+            "nullable": true
+          }
+        }
+      },
+      "BusinessAuditView": {
+        "type": "object",
+        "properties": {
+          "schema": {
+            "type": "string",
+            "enum": [
+              "hiveteam.business-audit-view/v1"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "total": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          }
+        }
+      },
+      "BusinessReport": {
+        "type": "object",
+        "properties": {
+          "series": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          }
+        }
+      },
+      "BusinessHistory": {
+        "type": "object",
+        "properties": {
+          "schema": {
+            "type": "string",
+            "enum": [
+              "hiveteam.business-history/v1"
+            ]
+          },
+          "series": {
+            "type": "string"
+          },
+          "weeks": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "BusinessHealth": {
+        "type": "object",
+        "properties": {
+          "schema": {
+            "type": "string",
+            "enum": [
+              "hiveteam.business-health/v1"
+            ]
+          },
+          "series": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "warn"
+            ]
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "BusinessCardDetail": {
+        "type": "object",
+        "properties": {
+          "schema": {
+            "type": "string",
+            "enum": [
+              "hiveteam.business-card/v1"
+            ]
+          },
+          "series": {
+            "type": "string"
+          },
+          "card": {
+            "type": "object"
+          }
+        }
+      },
+      "BusinessShareStats": {
+        "type": "object",
+        "properties": {
+          "schema": {
+            "type": "string",
+            "enum": [
+              "hiveteam.business-share-stats/v1"
+            ]
+          },
+          "series": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "ok": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          }
+        }
+      },
+      "BusinessCards": {
+        "type": "object",
+        "properties": {
+          "schema": {
+            "type": "string",
+            "enum": [
+              "hiveteam.business-cards/v1"
+            ]
+          },
+          "series": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "cards": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "BusinessSubscriptions": {
+        "type": "object",
+        "properties": {
+          "schema": {
+            "type": "string",
+            "enum": [
+              "hiveteam.business-subscriptions/v1"
+            ]
+          },
+          "series": {
+            "type": "string"
+          },
+          "subscriptions": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "OpenApiDocument": {
+        "type": "object",
+        "properties": {
+          "openapi": {
+            "type": "string"
+          },
+          "info": {
+            "type": "object"
+          },
+          "paths": {
+            "type": "object"
+          },
+          "components": {
+            "type": "object"
+          }
+        }
+      }
+    }
+  }
+}

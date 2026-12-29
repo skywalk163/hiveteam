@@ -2206,6 +2206,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/business/report":
             self._handle_business_report(parsed.query)
             return
+        if path == "/api/business/openapi":
+            self._handle_business_openapi(parsed.query)
+            return
         if path == "/api/business/health":
             self._handle_business_health(parsed.query)
             return
@@ -2597,6 +2600,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
         hive_dir = getattr(self.server, "hive_dir", "") or ""
         self._send_json(_business_view.check_business_health(
             effective_series, hive_dir=hive_dir))
+
+    def _handle_business_openapi(self, query=""):
+        """T-1502：业务视图 OpenAPI 3.0 契约 GET /api/business/openapi。
+
+        返回与 scripts/business_openapi.py 同结构的 JSON（openapi 3.0.3 / info.version 0.5.x）；
+        任何带 share 参数调用 → 403 {"error":"audit_forbidden"}（内部契约，不对分享对象暴露）。
+        """
+        qs = parse_qs(query or "", keep_blank_values=True)
+        if "share" in qs:
+            self._send_json({"error": "audit_forbidden"}, code=403)
+            return
+        import business_openapi as _business_openapi
+        self._send_json(_business_openapi.build_openapi())
 
     def _handle_business_share_stats(self, query=""):
         """T-1464：分享访问统计 GET /api/business/share/stats?series=<组>。
