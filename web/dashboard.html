@@ -724,6 +724,18 @@
   .biz-health-list{margin:0;padding-left:18px}
   .biz-health-list li{margin:0}
   .biz-tenant-select{max-width:160px;padding:2px 6px;border-radius:999px;border:1px solid #d0d7de;background:#fff;color:inherit;font:inherit;font-size:12px;cursor:pointer}
+  .biz-detail-btn{border:1px solid #d0d7de;background:#fff;color:#333;border-radius:999px;padding:1px 8px;font-size:12px;cursor:pointer;margin-left:6px}
+  .biz-pending-item,.biz-blocked-item{cursor:pointer}
+  .biz-drawer-mask{position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:50;display:flex;justify-content:flex-end}
+  .biz-drawer-mask[hidden]{display:none !important}
+  .biz-drawer{width:min(420px,92vw);height:100%;background:#fff;box-shadow:-4px 0 18px rgba(0,0,0,.18);display:flex;flex-direction:column}
+  .biz-drawer-head{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid #e5e7eb}
+  .biz-drawer-head h2{margin:0;font-size:16px}
+  .biz-drawer-close{border:0;background:transparent;font-size:22px;line-height:1;cursor:pointer;color:#555}
+  .biz-drawer-body{padding:14px 16px;overflow:auto}
+  .biz-detail-list{display:grid;grid-template-columns:88px 1fr;gap:8px 10px;margin:0;font-size:13px}
+  .biz-detail-list dt{color:#666}
+  .biz-detail-list dd{margin:0;word-break:break-word}
   .biz-metric{flex:1 1 120px;min-width:110px;border:1px solid var(--line-soft);border-radius:10px;padding:8px 12px;background:var(--panel-2)}
   .biz-metric-label{display:block;font-size:12px;color:var(--muted)}
   .biz-metric-value{display:block;font-size:17px;font-weight:600;color:var(--text);margin-top:2px}
@@ -1117,6 +1129,16 @@
     <div class="biz-glossary-wrap" id="bizHistoryWrap" hidden></div>
 
     <div class="biz-empty" id="bizEmptyState" hidden>暂无业务数据</div>
+  </div>
+
+  <div class="biz-drawer-mask" id="bizCardDrawer" hidden role="dialog" aria-modal="true" aria-labelledby="bizCardDrawerTitle">
+    <div class="biz-drawer">
+      <div class="biz-drawer-head">
+        <h2 id="bizCardDrawerTitle">业务详情</h2>
+        <button type="button" class="biz-drawer-close" id="bizCardDrawerClose" aria-label="关闭详情">×</button>
+      </div>
+      <div class="biz-drawer-body" id="bizCardDrawerBody"><p class="biz-empty">正在读取…</p></div>
+    </div>
   </div>
 </div>
 
@@ -3502,6 +3524,7 @@
   /* ======================= T-1383：业务视图 ?view=business（只读） ======================= */
   var bizShareValue = "";
   var bizTenantValue = "";
+  var bizSeriesValue = "";
   var BIZ_SHARE_EXPIRED_TEXT = "链接已失效或已撤销，请联系您的对接人";
 
   function isBusinessView() {
@@ -3757,6 +3780,7 @@
         '<span class="biz-card-title">' + esc(title) + '</span>' +
         '<span class="biz-tag biz-ready">' + esc(status) + '</span>' +
         '<span class="biz-acceptor">验收人：' + esc(r.acceptor || r.owner || "待记录") + '</span>' +
+        '<button type="button" class="biz-detail-btn" data-biz-detail="1" data-tid="' + esc(r.id || "") + '">查看详情</button>' +
         '</summary>' +
         '<div class="biz-card-body">' +
         (r.business_outcome ? '<p class="biz-card-outcome">' + esc(r.business_outcome) + '</p>' : "") +
@@ -3772,7 +3796,7 @@
     if (wrap) wrap.hidden = rows.length === 0;
     if (!list) return;
     list.innerHTML = rows.map(function (p) {
-      return '<div class="biz-pending-item" data-tid="' + esc(p.id || "") + '">' +
+      return '<div class="biz-pending-item" data-tid="' + esc(p.id || "") + '" data-biz-detail="1">' +
         '<span class="biz-card-title">' + esc(p.title || p.business_title || "未命名结果") + '</span>' +
         '<span class="biz-tag biz-pending">' + esc(p.status_label || p.status || "待补 demo") + '</span></div>';
     }).join("");
@@ -3789,7 +3813,7 @@
     list.innerHTML = rows.map(function (b) {
       var needs = b.needs_you === true;
       var badge = needs ? '<span class="biz-needs-you">' + esc(b.needs_you_label || "需要您确认") + '</span>' : "";
-      return '<div class="biz-blocked-item' + (needs ? " needs-you" : "") + '" data-tid="' + esc(b.id || "") + '">' +
+      return '<div class="biz-blocked-item' + (needs ? " needs-you" : "") + '" data-tid="' + esc(b.id || "") + '" data-biz-detail="1">' +
         '<div class="biz-blocked-top"><span class="biz-card-title">' + esc(b.title || b.biz_title || "未命名任务") + '</span>' + badge + '</div>' +
         '<p class="biz-blocked-reason">' + esc(b.business_reason || b.reason_text || "状态待确认") + '</p>' +
         '</div>';
@@ -3960,6 +3984,90 @@
       renderBusinessDiff(series, data);
     }).catch(function () {
       if (wrap) { wrap.hidden = true; wrap.innerHTML = ""; }
+    });
+  }
+
+  function bizCardDetailUrl(tid) {
+    var series = bizSeriesValue || bizSeriesFromUrl();
+    var base = "/api/business/card?series=" + encodeURIComponent(series) +
+      "&id=" + encodeURIComponent(tid);
+    if (bizShareValue) base += "&share=" + encodeURIComponent(bizShareValue);
+    return bizWithTenant(base);
+  }
+
+  function closeBusinessCardDrawer() {
+    var mask = $("bizCardDrawer");
+    if (mask) mask.hidden = true;
+    var body = $("bizCardDrawerBody");
+    if (body) body.innerHTML = "";
+  }
+
+  function renderBusinessCardDetail(data) {
+    var body = $("bizCardDrawerBody");
+    if (!body) return;
+    var c = (data && data.card) || {};
+    var demoStatusText = "";
+    if (c.demo_status && typeof c.demo_status === "object") {
+      if (c.demo_status.shape_ok) {
+        demoStatusText = (c.demo_status.kind === "url") ? "可访问链接" : "仓库内文件";
+      } else {
+        demoStatusText = "待补充或格式待确认";
+      }
+    }
+    var rows = [
+      ["标题", c.title || "暂无"],
+      ["业务结果", c.business_outcome || "暂无"],
+      ["状态", c.state_label || "状态待确认"],
+      ["demo", c.demo_ref || "暂无"],
+      ["demo 状态", demoStatusText || "暂无"],
+      ["更新时间", c.updated_at || "暂无"],
+      ["任务编号", c.id || ""]
+    ];
+    var html = '<dl class="biz-detail-list">';
+    rows.forEach(function (pair) {
+      html += '<dt>' + esc(pair[0]) + '</dt><dd>' + esc(String(pair[1] || "")) + '</dd>';
+    });
+    html += '</dl>';
+    body.innerHTML = html;
+  }
+
+  function openBusinessCardDetail(tid) {
+    var mask = $("bizCardDrawer");
+    var body = $("bizCardDrawerBody");
+    if (!mask || !body) return;
+    mask.hidden = false;
+    body.innerHTML = '<p class="biz-empty">正在读取…</p>';
+    return bizFetch(bizCardDetailUrl(tid)).then(function (data) {
+      renderBusinessCardDetail(data);
+    }).catch(function () {
+      body.innerHTML = '<p class="biz-empty">详情暂时读不到，请稍后重试</p>';
+    });
+  }
+
+  function bindBusinessCardDetail() {
+    var content = $("bizContent");
+    if (content && content.getAttribute("data-detail-bound") !== "1") {
+      content.setAttribute("data-detail-bound", "1");
+      content.addEventListener("click", function (ev) {
+        var target = ev.target;
+        if (!target || !target.closest) return;
+        if (target.closest("a")) return;
+        var hit = target.closest("[data-biz-detail]");
+        if (!hit) return;
+        if (target.closest("button")) {
+          ev.preventDefault();
+          ev.stopPropagation();
+        }
+        var tid = hit.getAttribute("data-tid") || "";
+        if (!tid) return;
+        openBusinessCardDetail(tid);
+      });
+    }
+    var closeBtn = $("bizCardDrawerClose");
+    if (closeBtn) closeBtn.addEventListener("click", closeBusinessCardDrawer);
+    var mask = $("bizCardDrawer");
+    if (mask) mask.addEventListener("click", function (ev) {
+      if (ev.target === mask) closeBusinessCardDrawer();
     });
   }
 
@@ -4169,6 +4277,7 @@
   function renderBusiness(d) {
     d = d || {};
     var groupName = d.group || d.series || "";
+    bizSeriesValue = groupName;
     if (!bizShareValue) renderBizGroupList(d.groups || [], groupName);
     renderBizTenant(d);
     renderBizFreshness(d);
@@ -4324,6 +4433,7 @@
     if (app) app.hidden = false;
     document.title = "业务视图 · 蜂巢任务看板";
     bindBusinessEvents();
+    bindBusinessCardDetail();
     bizShareValue = bizShareFromUrl();
     bizTenantValue = bizTenantFromUrl();
     renderBizTenant(null);

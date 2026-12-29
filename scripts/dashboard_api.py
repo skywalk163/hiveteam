@@ -2209,6 +2209,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/business/health":
             self._handle_business_health(parsed.query)
             return
+        if path == "/api/business/card":
+            self._handle_business_card(parsed.query)
+            return
         if path == "/api/business/history":
             self._handle_business_history(parsed.query)
             return
@@ -2591,6 +2594,72 @@ class DashboardHandler(BaseHTTPRequestHandler):
         hive_dir = getattr(self.server, "hive_dir", "") or ""
         self._send_json(_business_view.check_business_health(
             effective_series, hive_dir=hive_dir))
+
+    def _handle_business_card(self, query=""):
+        """T-1463：业务卡片详情 GET /api/business/card?series=<组>&id=<T-xxxx>[&share=]。
+
+        返回 {"schema":"hiveteam.business-card/v1","series":"…","card":{"id","series",
+        "title","state_label","business_outcome","demo_ref","demo_status","updated_at"}}；
+        仅外部安全字段：不返回 state（原始枚举）/blocked_reason/card_title/内部路径。
+        内部缺 series 或 id → 400 {"error":"bad_request"}；
+        share 模式只允许 series == token.series（不一致或跨组 → 403 share_scope_denied；
+        series 缺省时用 token.series，绝不回跨组卡）；卡不存在 → 404 {"error":"card_not_found"}；
+        可选 tenant 与其他接口同口径校验。
+        """
+        qs = parse_qs(query or "", keep_blank_values=True)
+        raw_series = (qs.get("series") or [""])[0].strip()
+        card_id = (qs.get("id") or [""])[0].strip()
+        has_share = "share" in qs
+        share_token = (qs.get("share") or [""])[0].strip() if has_share else ""
+        import business_view as _business_view
+        if has_share:
+            import business_share as _business_share
+            try:
+                token_payload = _business_share.verify(share_token)
+            except Exception:  # noqa: BLE001 - 统一 401
+                self._send_json({"error": "share_invalid"}, code=401)
+                return
+            token_series = str(token_payload.get("series") or "")
+            if raw_series and raw_series != token_series:
+                self._send_json({"error": "share_scope_denied"}, code=403)
+                return
+            effective_series = token_series
+        else:
+            effective_series = raw_series
+        if not effective_series or not card_id:
+            self._send_json({"error": "bad_request"}, code=400)
+            return
+        if not _business_view.REPORT_SERIES_RE.fullmatch(effective_series):
+            self._send_json({"error": "bad_request"}, code=400)
+            return
+        tenant_id = (qs.get("tenant") or [""])[0].strip()
+        if tenant_id:
+            scope = _business_view.resolve_tenant_scope(tenant_id, effective_series)
+            if not scope.get("ok"):
+                if scope.get("error") == "tenant_not_found":
+                    self._send_json({"error": "tenant_not_found"}, code=404)
+                else:
+                    self._send_json({
+                        "error": "share_scope_denied" if has_share else "tenant_scope_denied"
+                    }, code=403)
+                return
+        dashboard = self.server.dashboard
+        snap = dashboard.peek(wait=getattr(self.server, "first_wait", 0.0))
+        if snap is None:
+            self._send_error_json(503, "warming", dashboard.last_error() or "首份快照还没取到",
+                                  hint="稍后重试；/api/healthz 可看取数状态")
+            return
+        cards = [c for c in (getattr(snap, "cards_by_id", {}) or {}).values()
+                 if isinstance(c, dict)]
+        map_path = getattr(self.server, "business_map", "") or ""
+        status_map = _business_view.load_status_map(map_path or None)
+        detail = _business_view.business_card_detail(
+            cards, effective_series, card_id, status_map)
+        if detail is None:
+            self._send_json({"error": "card_not_found"}, code=404)
+            return
+        self._send_json({"schema": _business_view.BUSINESS_CARD_SCHEMA,
+                         "series": effective_series, "card": detail})
 
     def _handle_business_history(self, query=""):
         """T-1459：业务周报历史 GET /api/business/history?series=<组>[&week=YYYY-Www][&limit=N]。

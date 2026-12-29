@@ -1791,6 +1791,52 @@ def _external_ready_item(item: dict) -> dict:
     return out
 
 
+BUSINESS_CARD_SCHEMA = "hiveteam.business-card/v1"
+
+
+def business_card_detail(cards, series, card_id, status_map=None) -> dict | None:
+    """T-1463：外部安全的卡片详情（只读纯函数）。
+
+    仅返回 id/series/title/state_label/business_outcome/demo_ref/demo_status/updated_at；
+    title 用业务口径（business_outcome 优先，不泄露内部工程标题）；不返回 state /
+    blocked_reason / card_title / owner / paths 等工程字段；找不到匹配 series+id → None。
+    """
+    name = str(series or "").strip()
+    tid = str(card_id or "").strip()
+    if not name or not tid:
+        return None
+    if not isinstance(status_map, dict):
+        status_map = load_status_map(status_map)
+    hit = None
+    for c in cards or []:
+        if not isinstance(c, dict):
+            continue
+        if (str(c.get("id") or "").strip() == tid
+                and str(c.get("series") or "").strip() == name):
+            hit = c
+            break
+    if hit is None:
+        return None
+    state = str(hit.get("state") or "").strip().lower()
+    if state in _BLOCKING_STATES:
+        state_label, _ = map_blocked_reason(hit.get("blocked_reason"), status_map)
+    else:
+        state_label = map_card_state_label(state, status_map)
+    raw_demo = str(hit.get("demo_ref") or "").strip()
+    ds = classify_demo_ref(raw_demo)
+    return {
+        "id": _safe(hit.get("id")),
+        "series": _safe(name),
+        "title": _safe(hit.get("business_outcome") or hit.get("title")),
+        "state_label": _safe(state_label),
+        "business_outcome": _safe(hit.get("business_outcome")),
+        "demo_ref": _safe(raw_demo),
+        "demo_status": {"kind": ds.get("kind") or "empty",
+                        "shape_ok": bool(ds.get("shape_ok"))},
+        "updated_at": _safe(hit.get("updated_at") or hit.get("finished_at") or ""),
+    }
+
+
 def _external_blocked_item(item: dict) -> dict:
     return {
         "id": _safe(item.get("id")),
@@ -1964,6 +2010,8 @@ __all__ = [
     "SNAPSHOT_LEDGER_ENV",
     "resolve_snapshot_ledger_path",
     "check_business_health",
+    "BUSINESS_CARD_SCHEMA",
+    "business_card_detail",
     "DEFAULT_AUDIT_PATH",
     "read_audit",
     "query_audit",
