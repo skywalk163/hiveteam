@@ -23,6 +23,8 @@ import os
 import re
 import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -36,6 +38,7 @@ import business_view as _business_view  # noqa: E402
 SUBSCRIPTIONS_SCHEMA = "hiveteam.business-subscriptions/v1"
 OUTBOX_SCHEMA = "hiveteam.business-outbox/v1"
 RUN_SCHEMA = "hiveteam.business-notify-run/v1"
+SEND_SCHEMA = "hiveteam.business-notify-send/v1"
 SUBSCRIPTIONS_ENV = "HIVE_BUSINESS_SUBSCRIPTIONS"
 OUTBOX_ENV = "HIVE_BUSINESS_OUTBOX"
 DEFAULT_SUBSCRIPTIONS_PATH = Path.home() / ".hive" / "business_subscriptions.json"
@@ -338,6 +341,172 @@ def run_week(week, series=None, hive_dir=None, dry_run=False, subs_path=None,
     }
 
 
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """T-1428：只允许重定向到 http(s)://，拒绝跳往 file:// 等非 http(s) 目标。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            scheme = urlparse(newurl).scheme.lower()
+        except Exception:  # noqa: BLE001
+            scheme = ""
+        if scheme not in ("http", "https"):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def send_webhook(url, payload, timeout=2.0) -> dict:
+    """T-1428：可插拔 webhook 发送适配器（独立函数，测试可 monkeypatch）。
+
+    POST JSON payload 到 url（仅允许 http(s)://），超时 timeout 秒；
+    任何失败捕获为结构化结果，不向外抛异常：
+      {"ok": bool, "status": int|None, "error": "<短原因>"}
+    """
+    result = {"ok": False, "status": None, "error": ""}
+    if not isinstance(url, str) or urlparse(url).scheme.lower() not in ("http", "https") \
+            or not urlparse(url).hostname:
+        result["error"] = "bad_url"
+        return result
+    try:
+        body = json.dumps(payload if isinstance(payload, dict) else {},
+                          ensure_ascii=False).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        result["error"] = f"bad_payload: {exc}"[:120]
+        return result
+    req = urllib.request.Request(
+        url, data=body, method="POST",
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "User-Agent": "hiveteam-business-notify/1.0",
+        })
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    try:
+        with opener.open(req, timeout=float(timeout)) as resp:
+            status = getattr(resp, "status", None)
+            if status is None:
+                status = resp.getcode()
+            try:
+                resp.read()
+            except Exception:  # noqa: BLE001
+                pass
+        status_int = int(status) if status is not None else None
+        result["status"] = status_int
+        if status_int is not None and 200 <= status_int < 300:
+            result["ok"] = True
+        else:
+            result["error"] = f"HTTP {status_int}"
+    except urllib.error.HTTPError as exc:
+        code = getattr(exc, "code", None)
+        result["status"] = int(code) if code is not None else None
+        result["error"] = f"HTTP {code}"
+    except urllib.error.URLError as exc:
+        reason = getattr(exc, "reason", exc)
+        if "timed out" in str(reason).lower() or "timeout" in type(reason).__name__.lower():
+            result["error"] = "timeout"
+        else:
+            result["error"] = f"network_error: {reason}"[:120]
+    except Exception as exc:  # noqa: BLE001 - 发送适配器绝不抛异常
+        if "timed out" in str(exc).lower() or "timeout" in type(exc).__name__.lower():
+            result["error"] = "timeout"
+        else:
+            result["error"] = f"{type(exc).__name__}: {exc}"[:120]
+    return result
+
+
+def send_outbox(week=None, subscription=None, timeout=2.0, outbox_path=None) -> dict:
+    """T-1428：处理 outbox 中 channel=webhook 且尚未 sent_ok 的条目。
+
+    channel=dry-run 的条目一律跳过并计入 skipped_dry_run，不发起任何请求；
+    只把这些发送结果写回 outbox（原子重写），返回投递汇总（schema
+    hiveteam.business-notify-send/v1）。通过模块级 send_webhook 发送，
+    便于测试 monkeypatch。
+    """
+    wk = validate_week(week) if week else None
+    sub_filter = str(subscription or "").strip()
+    try:
+        timeout_val = float(timeout)
+    except (TypeError, ValueError):
+        raise NotifyError("bad_timeout", "timeout 必须是数字（秒）")
+    records = read_outbox(outbox_path)
+    attempted = 0
+    sent_ok = 0
+    sent_fail = 0
+    skipped_dry_run = 0
+    skipped_sent = 0
+    results = []
+    changed = False
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        channel = str(rec.get("channel") or "")
+        if channel == "dry-run":
+            skipped_dry_run += 1
+            continue
+        if channel != "webhook":
+            continue
+        if wk and str(rec.get("week") or "") != wk:
+            continue
+        if sub_filter and sub_filter not in (str(rec.get("subscription_id") or ""),
+                                            str(rec.get("id") or "")):
+            continue
+        if rec.get("status") == "sent_ok":
+            skipped_sent += 1
+            results.append({
+                "id": rec.get("id"), "subscription_id": rec.get("subscription_id"),
+                "series": rec.get("series"), "week": rec.get("week"),
+                "status": "skipped_sent", "attempts": rec.get("attempts", 0),
+                "error": "",
+            })
+            continue
+        attempted += 1
+        payload = {
+            "series": rec.get("series"),
+            "week": rec.get("week"),
+            "markdown": rec.get("markdown", ""),
+        }
+        target = str(rec.get("target") or "")
+        try:
+            res = send_webhook(target, payload, timeout_val)
+        except Exception as exc:  # noqa: BLE001 - monkeypatch 抛错也按失败落 outbox
+            res = {"ok": False, "status": None, "error": f"{type(exc).__name__}: {exc}"[:120]}
+        if not isinstance(res, dict):
+            res = {"ok": False, "status": None, "error": "bad_sender_result"}
+        rec["attempts"] = int(rec.get("attempts") or 0) + 1
+        if res.get("ok") is True:
+            rec["status"] = "sent_ok"
+            rec["sent_at"] = _now_iso()
+            rec.pop("last_error", None)
+            sent_ok += 1
+            results.append({
+                "id": rec.get("id"), "subscription_id": rec.get("subscription_id"),
+                "series": rec.get("series"), "week": rec.get("week"),
+                "status": "sent_ok", "attempts": rec["attempts"], "error": "",
+            })
+        else:
+            err = str(res.get("error") or "send_failed")[:120]
+            rec["status"] = "sent_fail"
+            rec["last_error"] = err
+            sent_fail += 1
+            results.append({
+                "id": rec.get("id"), "subscription_id": rec.get("subscription_id"),
+                "series": rec.get("series"), "week": rec.get("week"),
+                "status": "sent_fail", "attempts": rec["attempts"], "error": err,
+            })
+        changed = True
+    if changed:
+        write_outbox(records, outbox_path)
+    return {
+        "schema": SEND_SCHEMA,
+        "week": wk,
+        "timeout": timeout_val,
+        "attempted": attempted,
+        "sent_ok": sent_ok,
+        "sent_fail": sent_fail,
+        "skipped_dry_run": skipped_dry_run,
+        "skipped_sent": skipped_sent,
+        "results": results,
+    }
+
+
 def list_subscriptions(subs_path=None) -> dict:
     return load_subscriptions(subs_path)
 
@@ -371,6 +540,13 @@ def _main(argv=None) -> int:
     p_run.add_argument("--outbox", default="")
     p_run.add_argument("--json", action="store_true")
 
+    p_send = sub.add_parser("send", help="webhook 发送桩（默认仅显式 send 才发请求）")
+    p_send.add_argument("--week", default="")
+    p_send.add_argument("--subscription", default="")
+    p_send.add_argument("--timeout", type=float, default=2.0)
+    p_send.add_argument("--outbox", default="")
+    p_send.add_argument("--json", action="store_true")
+
     args = parser.parse_args(argv)
     try:
         if args.cmd == "subscribe":
@@ -388,6 +564,20 @@ def _main(argv=None) -> int:
                 if not data["subscriptions"]:
                     print("暂无订阅")
             return 0
+        if args.cmd == "send":
+            out = send_outbox(week=args.week or None,
+                              subscription=args.subscription or None,
+                              timeout=args.timeout,
+                              outbox_path=args.outbox or None)
+            if args.json:
+                print(json.dumps(out, ensure_ascii=False))
+            else:
+                print(f"week={out['week']} attempted={out['attempted']} "
+                      f"sent_ok={out['sent_ok']} sent_fail={out['sent_fail']} "
+                      f"skipped_dry_run={out['skipped_dry_run']}")
+                for r in out["results"]:
+                    print(f"{r.get('id')} {r.get('series')} {r.get('week')} {r.get('status')}")
+            return 1 if out["sent_fail"] > 0 else 0
         if args.cmd == "run":
             out = run_week(args.week, series=args.series or None,
                            hive_dir=args.hive_dir or None, dry_run=bool(args.dry_run),
