@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -413,7 +414,50 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def send_webhook(url, payload, timeout=2.0) -> dict:
+SIGNATURE_ALG = "hmac-sha256"
+SIGNATURE_HEADER = "X-Hive-Signature"
+
+
+def load_sign_secret(secret_file) -> bytes:
+    """T-1506：读取 webhook 签名密钥字节；不存在/目录/空文件 → NotifyError(bad_secret_file)。"""
+    raw_path = str(secret_file or "").strip()
+    if not raw_path:
+        raise NotifyError("bad_secret_file", "--secret-file 不能为空")
+    p = Path(raw_path)
+    if not p.exists():
+        raise NotifyError("bad_secret_file", "密钥文件不存在")
+    if p.is_dir():
+        raise NotifyError("bad_secret_file", "密钥路径是目录，不是文件")
+    try:
+        data = p.read_bytes()
+    except OSError as exc:
+        raise NotifyError("bad_secret_file", f"密钥文件读取失败：{exc}") from exc
+    if not data:
+        raise NotifyError("bad_secret_file", "密钥文件为空")
+    return data
+
+
+def payload_bytes(payload) -> bytes:
+    """发送与签名共用的请求体字节（ensure_ascii=False 的 JSON UTF-8 字节）。"""
+    return json.dumps(payload if isinstance(payload, dict) else {},
+                      ensure_ascii=False).encode("utf-8")
+
+
+def sign_payload(secret_bytes: bytes, body: bytes) -> str:
+    """HMAC-SHA256(secret_bytes, body_bytes) 的 hex 摘要。"""
+    return hmac.new(secret_bytes, body, hashlib.sha256).hexdigest()
+
+
+def verify_signature(secret_bytes: bytes, body: bytes, header_value: str) -> bool:
+    """校验 X-Hive-Signature: sha256=<hex>（常量时间比较）。"""
+    text = str(header_value or "").strip()
+    if not text.startswith("sha256="):
+        return False
+    expected = "sha256=" + sign_payload(secret_bytes, body)
+    return hmac.compare_digest(expected, text)
+
+
+def send_webhook(url, payload, timeout=2.0, secret=None) -> dict:
     """T-1428：可插拔 webhook 发送适配器（独立函数，测试可 monkeypatch）。
 
     POST JSON payload 到 url（仅允许 http(s)://），超时 timeout 秒；
@@ -426,17 +470,18 @@ def send_webhook(url, payload, timeout=2.0) -> dict:
         result["error"] = "bad_url"
         return result
     try:
-        body = json.dumps(payload if isinstance(payload, dict) else {},
-                          ensure_ascii=False).encode("utf-8")
+        body = payload_bytes(payload)
     except (TypeError, ValueError) as exc:
         result["error"] = f"bad_payload: {exc}"[:120]
         return result
-    req = urllib.request.Request(
-        url, data=body, method="POST",
-        headers={
-            "Content-Type": "application/json; charset=utf-8",
-            "User-Agent": "hiveteam-business-notify/1.0",
-        })
+    send_headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "User-Agent": "hiveteam-business-notify/1.0",
+    }
+    if secret is not None:
+        # T-1506：对实际发送的 body 字节做 HMAC-SHA256，请求头 sha256=<hex>
+        send_headers[SIGNATURE_HEADER] = "sha256=" + sign_payload(bytes(secret), body)
+    req = urllib.request.Request(url, data=body, method="POST", headers=send_headers)
     opener = urllib.request.build_opener(_SafeRedirectHandler())
     try:
         with opener.open(req, timeout=float(timeout)) as resp:
@@ -472,7 +517,7 @@ def send_webhook(url, payload, timeout=2.0) -> dict:
 
 
 def send_outbox(week=None, subscription=None, timeout=2.0, outbox_path=None,
-                retries=0, backoff=0.2, payload_format="raw") -> dict:
+                retries=0, backoff=0.2, payload_format="raw", secret_file=None) -> dict:
     """T-1428/T-1458：处理 outbox 中 channel=webhook 且尚未 sent_ok 的条目。
 
     channel=dry-run 的条目一律跳过并计入 skipped_dry_run，不发起任何请求；
@@ -509,6 +554,8 @@ def send_outbox(week=None, subscription=None, timeout=2.0, outbox_path=None,
     pf = str(payload_format or "raw").strip().lower()
     if pf not in PAYLOAD_FORMATS:
         raise NotifyError("bad_payload_format", "payload-format 只支持 raw / feishu / email")
+    # T-1506：可选 --secret-file → 发送带 X-Hive-Signature（HMAC-SHA256）；密钥不落 outbox
+    secret_bytes = load_sign_secret(secret_file) if secret_file else None
     records = read_outbox(outbox_path)
     attempted = 0
     sent_ok = 0
@@ -523,6 +570,17 @@ def send_outbox(week=None, subscription=None, timeout=2.0, outbox_path=None,
             continue
         channel = str(rec.get("channel") or "")
         if channel == "dry-run":
+            if secret_bytes is not None:
+                # 不发请求，但按同一口径记录签名供核对（不写 secret 本身）
+                try:
+                    dry_payload = _format_send_payload(
+                        rec.get("series"), rec.get("week"), rec.get("markdown", ""), pf)
+                except NotifyError:
+                    dry_payload = {"series": rec.get("series"), "week": rec.get("week"),
+                                   "markdown": rec.get("markdown", "")}
+                rec["signature_alg"] = SIGNATURE_ALG
+                rec["signature"] = sign_payload(secret_bytes, payload_bytes(dry_payload))
+                changed = True
             skipped_dry_run += 1
             continue
         if channel != "webhook":
@@ -552,9 +610,15 @@ def send_outbox(week=None, subscription=None, timeout=2.0, outbox_path=None,
         max_attempts = 1 + retries_val
         last_err = ""
         res = None
+        if secret_bytes is not None:
+            rec["signature_alg"] = SIGNATURE_ALG
+            rec["signature"] = sign_payload(secret_bytes, payload_bytes(payload))
         for attempt_i in range(max_attempts):
             try:
-                res = send_webhook(target, payload, timeout_val)
+                if secret_bytes is None:
+                    res = send_webhook(target, payload, timeout_val)
+                else:
+                    res = send_webhook(target, payload, timeout_val, secret=secret_bytes)
             except Exception as exc:  # noqa: BLE001 - monkeypatch 抛错也按失败落 outbox
                 res = {"ok": False, "status": None,
                        "error": f"{type(exc).__name__}: {exc}"[:120]}
@@ -596,7 +660,7 @@ def send_outbox(week=None, subscription=None, timeout=2.0, outbox_path=None,
         changed = True
     if changed:
         write_outbox(records, outbox_path)
-    return {
+    out = {
         "schema": SEND_SCHEMA,
         "week": wk,
         "timeout": timeout_val,
@@ -611,6 +675,10 @@ def send_outbox(week=None, subscription=None, timeout=2.0, outbox_path=None,
         "skipped_sent": skipped_sent,
         "results": results,
     }
+    if secret_bytes is not None:
+        out["signed"] = True
+        out["signature_alg"] = SIGNATURE_ALG
+    return out
 
 
 def list_subscriptions(subs_path=None) -> dict:
@@ -663,6 +731,8 @@ def _main(argv=None) -> int:
     p_send.add_argument("--backoff", type=float, default=0.2, help="指数退避基数秒（默认 0.2，上限 5s）")
     p_send.add_argument("--payload-format", default="raw", help="raw | feishu | email（默认 raw）")
     p_send.add_argument("--outbox", default="")
+    p_send.add_argument("--secret-file", default="",
+                        help="T-1506：webhook HMAC-SHA256 签名密钥文件路径（不落 outbox）")
     p_send.add_argument("--json", action="store_true")
 
     args = parser.parse_args(argv)
@@ -701,7 +771,8 @@ def _main(argv=None) -> int:
                               outbox_path=args.outbox or None,
                               retries=args.retries,
                               backoff=args.backoff,
-                              payload_format=args.payload_format)
+                              payload_format=args.payload_format,
+                              secret_file=args.secret_file or None)
             if args.json:
                 print(json.dumps(out, ensure_ascii=False))
             else:
