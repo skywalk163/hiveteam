@@ -2266,6 +2266,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/business/card":
             self._handle_business_card(parsed.query)
             return
+        if path == "/api/business/cards":
+            self._handle_business_cards(parsed.query)
+            return
         if path == "/api/business/history":
             self._handle_business_history(parsed.query)
             return
@@ -2825,6 +2828,83 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     self._send_json({"error": "tenant_scope_denied"}, code=403)
                 return
         self._send_json(_business_view.share_stats_series(series))
+
+    def _handle_business_cards(self, query=""):
+        """T-1509：业务卡片搜索/筛选/分页 GET /api/business/cards?series=<组>[&state=][&q=][&limit=][&offset=][&tenant=][&share=]。
+
+        返回 {"schema":"hiveteam.business-cards/v1","series":"…","total":N,
+        "limit":L,"offset":O,"cards":[...]}；每条与 T-1463 卡片详情同一外部安全字段集，
+        不含 owner/agent/blocked_reason/工程标题/原始 state 枚举。
+        缺 series 400 series_required；非法 series 400 bad_series；
+        非法 limit/offset（非整数/负数/limit<=0 或 >100）→ 400 bad_paging；
+        share 只允许 token.series（跨组 403 share_scope_denied）；tenant 沿用 v0.4 语义。
+        """
+        qs = parse_qs(query or "", keep_blank_values=True)
+        raw_series = (qs.get("series") or [""])[0].strip()
+        has_share = "share" in qs
+        share_token = (qs.get("share") or [""])[0].strip() if has_share else ""
+        import business_view as _business_view
+        if has_share:
+            import business_share as _business_share
+            try:
+                token_payload = _business_share.verify(share_token)
+            except Exception as exc:  # noqa: BLE001 - T-1504：过期/吊销 403，其它 401
+                _share_code, _share_err = _share_error_response(exc)
+                self._send_json({"error": _share_err}, code=_share_code)
+                return
+            token_series = str(token_payload.get("series") or "")
+            if not _share_rate_limit_guard(self, token_payload, token_series):
+                return
+            if raw_series and raw_series != token_series:
+                self._send_json({"error": "share_scope_denied"}, code=403)
+                return
+            effective_series = token_series
+        else:
+            if not raw_series:
+                self._send_json({"error": "series_required"}, code=400)
+                return
+            if not _business_view.REPORT_SERIES_RE.fullmatch(raw_series):
+                self._send_error_json(400, "bad_series",
+                                      "series 参数不合法（小写字母/数字/连字符，1-32 位）")
+                return
+            effective_series = raw_series
+        tenant_id = (qs.get("tenant") or [""])[0].strip()
+        if tenant_id:
+            scope = _business_view.resolve_tenant_scope(tenant_id, effective_series)
+            if not scope.get("ok"):
+                if scope.get("error") == "tenant_not_found":
+                    self._send_json({"error": "tenant_not_found"}, code=404)
+                else:
+                    self._send_json({
+                        "error": "share_scope_denied" if has_share else "tenant_scope_denied"
+                    }, code=403)
+                return
+        raw_limit = (qs.get("limit") or ["20"])[0].strip()
+        raw_offset = (qs.get("offset") or ["0"])[0].strip()
+        try:
+            limit_val = int(raw_limit)
+            offset_val = int(raw_offset)
+        except ValueError:
+            self._send_json({"error": "bad_paging"}, code=400)
+            return
+        if limit_val <= 0 or limit_val > _business_view.CARDS_MAX_LIMIT or offset_val < 0:
+            self._send_json({"error": "bad_paging"}, code=400)
+            return
+        state = (qs.get("state") or [""])[0].strip()
+        keyword = (qs.get("q") or [""])[0].strip()
+        dashboard = self.server.dashboard
+        snap = dashboard.peek(wait=getattr(self.server, "first_wait", 0.0))
+        if snap is None:
+            self._send_error_json(503, "warming", dashboard.last_error() or "首份快照还没取到",
+                                  hint="稍后重试；/api/healthz 可看取数状态")
+            return
+        cards = [c for c in (getattr(snap, "cards_by_id", {}) or {}).values()
+                 if isinstance(c, dict)]
+        map_path = getattr(self.server, "business_map", "") or ""
+        status_map = _business_view.load_status_map(map_path or None)
+        self._send_json(_business_view.list_business_cards(
+            cards, effective_series, state=state, q=keyword,
+            limit=limit_val, offset=offset_val, status_map=status_map))
 
     def _handle_business_card(self, query=""):
         """T-1463：业务卡片详情 GET /api/business/card?series=<组>&id=<T-xxxx>[&share=]。

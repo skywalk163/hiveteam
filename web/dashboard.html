@@ -1079,6 +1079,32 @@
       <div class="biz-metric"><span class="biz-metric-label">平均交付</span><span class="biz-metric-value" id="bizMetricAvg">–</span></div>
       <div class="biz-metric" id="bizMetricStaleWrap" hidden><span class="biz-metric-label">签字已过</span><span class="biz-metric-value" id="bizMetricStale">–</span></div>
     </section>
+    <section class="biz-panel biz-cards-search" id="bizCardsSearchWrap" hidden aria-label="业务卡片搜索">
+      <div class="biz-section-head">
+        <h2>业务卡片</h2>
+        <span class="biz-hint">按状态筛选 / 关键词搜索业务结果</span>
+      </div>
+      <div class="biz-cards-controls">
+        <input type="search" id="bizCardsSearchInput" placeholder="搜索业务结果关键词" aria-label="搜索业务卡片">
+        <select id="bizCardsStateSelect" aria-label="按状态筛选">
+          <option value="">全部状态</option>
+          <option value="已验证可用">已验证可用</option>
+          <option value="正在搭建">正在搭建</option>
+          <option value="待开始">待开始</option>
+          <option value="等待处理">等待处理</option>
+          <option value="已交付业务能力">已交付业务能力</option>
+          <option value="暂缓">暂缓</option>
+          <option value="状态待确认">状态待确认</option>
+        </select>
+        <button type="button" class="biz-link" id="bizCardsSearchBtn">搜索</button>
+      </div>
+      <div id="bizCardsList"></div>
+      <div class="biz-cards-pager">
+        <button type="button" class="biz-link" id="bizCardsPrevBtn" disabled>上一页</button>
+        <span id="bizCardsPageInfo">第 1 页</span>
+        <button type="button" class="biz-link" id="bizCardsNextBtn" disabled>下一页</button>
+      </div>
+    </section>
     <section class="biz-q biz-q-validating" id="bizQValidating" data-question="validating" aria-label="正在验证什么">
       <div class="biz-section-head">
         <h2>正在验证什么</h2>
@@ -4187,6 +4213,90 @@
       .catch(function () { el.hidden = true; el.textContent = ""; });
   }
 
+  var bizCardsState = {series: "", q: "", state: "", limit: 10, offset: 0, total: 0, bound: false};
+
+  function bizCardsQueryUrl() {
+    var base = "/api/business/cards?series=" + encodeURIComponent(bizCardsState.series) +
+      "&limit=" + encodeURIComponent(bizCardsState.limit) +
+      "&offset=" + encodeURIComponent(bizCardsState.offset);
+    if (bizCardsState.state) base += "&state=" + encodeURIComponent(bizCardsState.state);
+    if (bizCardsState.q) base += "&q=" + encodeURIComponent(bizCardsState.q);
+    if (bizShareValue) base += "&share=" + encodeURIComponent(bizShareValue);
+    return bizWithTenant(base);
+  }
+
+  function renderBusinessCards(data) {
+    var wrap = $("bizCardsSearchWrap");
+    var list = $("bizCardsList");
+    if (!wrap || !list) return;
+    if (bizShareValue) { wrap.hidden = true; list.innerHTML = ""; return; }
+    var cards = (data && Array.isArray(data.cards)) ? data.cards : [];
+    var total = (data && typeof data.total === "number") ? data.total : cards.length;
+    bizCardsState.total = total;
+    if (!cards.length) {
+      list.innerHTML = '<p class="biz-empty">没有匹配的业务卡片</p>';
+    } else {
+      list.innerHTML = cards.map(function (c) {
+        return '<div class="biz-card-item" data-biz-detail="1" data-tid="' + esc(String(c.id || "")) + '">' +
+          '<strong>' + esc(String(c.title || c.id || "")) + '</strong>' +
+          '<span class="biz-hint">' + esc(String(c.state_label || "")) +
+          (c.updated_at ? ' · ' + esc(String(c.updated_at)) : '') + '</span></div>';
+      }).join("");
+    }
+    var page = Math.floor(bizCardsState.offset / bizCardsState.limit) + 1;
+    var totalPages = Math.max(1, Math.ceil(total / bizCardsState.limit));
+    if ($("bizCardsPageInfo")) $("bizCardsPageInfo").textContent = "第 " + page + " / " + totalPages + " 页（共 " + total + " 条）";
+    if ($("bizCardsPrevBtn")) $("bizCardsPrevBtn").disabled = bizCardsState.offset <= 0;
+    if ($("bizCardsNextBtn")) $("bizCardsNextBtn").disabled = (bizCardsState.offset + bizCardsState.limit) >= total;
+    wrap.hidden = false;
+  }
+
+  function loadBusinessCards(series) {
+    var wrap = $("bizCardsSearchWrap");
+    if (!wrap) return Promise.resolve();
+    if (bizShareValue || !series) {
+      wrap.hidden = true;
+      if ($("bizCardsList")) $("bizCardsList").innerHTML = "";
+      return Promise.resolve();
+    }
+    bizCardsState.series = series;
+    return bizFetch(bizCardsQueryUrl()).then(function (data) {
+      renderBusinessCards(data);
+    }).catch(function () { wrap.hidden = true; });
+  }
+
+  function bindBusinessCards() {
+    if (bizCardsState.bound) return;
+    bizCardsState.bound = true;
+    var input = $("bizCardsSearchInput");
+    var sel = $("bizCardsStateSelect");
+    var btn = $("bizCardsSearchBtn");
+    var prev = $("bizCardsPrevBtn");
+    var next = $("bizCardsNextBtn");
+    function applySearch() {
+      bizCardsState.q = input ? String(input.value || "").trim() : "";
+      bizCardsState.state = sel ? String(sel.value || "") : "";
+      bizCardsState.offset = 0;
+      loadBusinessCards(bizCardsState.series);
+    }
+    if (btn) btn.addEventListener("click", applySearch);
+    if (input) input.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") { ev.preventDefault(); applySearch(); }
+    });
+    if (input) input.addEventListener("change", applySearch);
+    if (sel) sel.addEventListener("change", applySearch);
+    if (prev) prev.addEventListener("click", function () {
+      bizCardsState.offset = Math.max(0, bizCardsState.offset - bizCardsState.limit);
+      loadBusinessCards(bizCardsState.series);
+    });
+    if (next) next.addEventListener("click", function () {
+      if (bizCardsState.offset + bizCardsState.limit < bizCardsState.total) {
+        bizCardsState.offset += bizCardsState.limit;
+        loadBusinessCards(bizCardsState.series);
+      }
+    });
+  }
+
   function bizHistoryUrl(series) {
     var base = "/api/business/history?series=" + encodeURIComponent(series);
     if (bizShareValue) base += "&share=" + encodeURIComponent(bizShareValue);
@@ -4435,6 +4545,15 @@
     loadBusinessHealth(groupName);
     loadBusinessHealthHistory(groupName);
     loadBusinessSubscriptions(groupName);
+    bindBusinessCards();
+    if (bizCardsState.series !== groupName) {
+      bizCardsState.q = "";
+      bizCardsState.state = "";
+      bizCardsState.offset = 0;
+      if ($("bizCardsSearchInput")) $("bizCardsSearchInput").value = "";
+      if ($("bizCardsStateSelect")) $("bizCardsStateSelect").value = "";
+    }
+    loadBusinessCards(groupName);
     var empty = d.empty === true &&
       !(d.ready || []).length && !(d.blocked || []).length && !(d.out_of_scope || []).length;
     if ($("bizEmptyState")) $("bizEmptyState").hidden = !empty;
@@ -4447,7 +4566,7 @@
     if (content) content.hidden = false;
     var head = $("bizGroupHead");
     if (head) head.hidden = true;
-    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizHealthBar", "bizMetricsBar", "bizSubscriptionsWrap", "bizHealthTrend"].forEach(function (id) {
+    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizHealthBar", "bizMetricsBar", "bizSubscriptionsWrap", "bizHealthTrend", "bizCardsSearchWrap"].forEach(function (id) {
       var el = $(id);
       if (el) el.hidden = true;
     });
@@ -4464,7 +4583,7 @@
     if (content) content.hidden = false;
     var head = $("bizGroupHead");
     if (head) head.hidden = true;
-    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizHealthBar", "bizMetricsBar", "bizSubscriptionsWrap", "bizHealthTrend"].forEach(function (id) {
+    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizHealthBar", "bizMetricsBar", "bizSubscriptionsWrap", "bizHealthTrend", "bizCardsSearchWrap"].forEach(function (id) {
       var el = $(id);
       if (el) el.hidden = true;
     });
@@ -4490,7 +4609,7 @@
       bizSetStatus("数据暂时读不到");
       var content = $("bizContent");
       if (content) content.hidden = false;
-      ["bizGroupHead", "bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizHealthBar", "bizMetricsBar", "bizSubscriptionsWrap", "bizHealthTrend"].forEach(function (id) {
+      ["bizGroupHead", "bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizHealthBar", "bizMetricsBar", "bizSubscriptionsWrap", "bizHealthTrend", "bizCardsSearchWrap"].forEach(function (id) {
         var el = $(id);
         if (el) el.hidden = true;
       });

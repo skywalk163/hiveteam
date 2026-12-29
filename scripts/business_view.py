@@ -2139,6 +2139,67 @@ def business_card_detail(cards, series, card_id, status_map=None) -> dict | None
     }
 
 
+BUSINESS_CARDS_SCHEMA = "hiveteam.business-cards/v1"
+CARDS_MAX_LIMIT = 100
+
+
+def list_business_cards(cards, series, state=None, q=None, limit=20, offset=0,
+                        status_map=None) -> dict:
+    """T-1509：业务卡片搜索/筛选/分页（只读纯函数，外部安全字段）。
+
+    每条字段与 T-1463 business_card_detail 同一安全集：
+    id/series/title/state_label/business_outcome/demo_ref/demo_status/updated_at；
+    state 按外部状态文案（state_label，大小写不敏感）过滤；
+    q 匹配业务口径 title 与 business_outcome（大小写不敏感）；
+    排序：updated_at 倒序、id 倒序，再 offset/limit 分页。
+    """
+    name = str(series or "").strip()
+    if not isinstance(status_map, dict):
+        status_map = load_status_map(status_map)
+    state_filter = str(state or "").strip().lower()
+    keyword = str(q or "").strip().lower()
+    items = []
+    for c in cards or []:
+        if not isinstance(c, dict):
+            continue
+        if str(c.get("series") or "").strip() != name:
+            continue
+        detail = business_card_detail([c], name, str(c.get("id") or ""), status_map)
+        if detail is None:
+            continue
+        if not str(detail.get("business_outcome") or "").strip():
+            # T-1509：无业务结果时不回落到工程标题，避免泄露内部工程字段
+            detail["title"] = ""
+        if state_filter and str(detail.get("state_label") or "").strip().lower() != state_filter:
+            continue
+        if keyword:
+            hay = (str(detail.get("title") or "") + "\n" +
+                   str(detail.get("business_outcome") or "")).lower()
+            if keyword not in hay:
+                continue
+        items.append(detail)
+    items.sort(key=lambda d: (str(d.get("updated_at") or ""), str(d.get("id") or "")),
+               reverse=True)
+    total = len(items)
+    try:
+        lim = int(limit)
+    except (TypeError, ValueError):
+        lim = 20
+    try:
+        off = int(offset)
+    except (TypeError, ValueError):
+        off = 0
+    page = items[off:off + lim] if lim > 0 and off >= 0 else []
+    return {
+        "schema": BUSINESS_CARDS_SCHEMA,
+        "series": name,
+        "total": total,
+        "limit": lim,
+        "offset": off,
+        "cards": page,
+    }
+
+
 def _external_blocked_item(item: dict) -> dict:
     return {
         "id": _safe(item.get("id")),
