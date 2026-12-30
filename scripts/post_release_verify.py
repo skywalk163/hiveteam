@@ -347,6 +347,47 @@ def check_business_audit_chain(base: str, series: str = DEFAULT_BUSINESS_SERIES)
                 schema, data.get("ok"), data.get("checked"))}
 
 
+def _check_schema_endpoint(base: str, name: str, path: str,
+                           expected_schema: str,
+                           series: str = DEFAULT_BUSINESS_SERIES) -> dict:
+    """通用：GET 业务只读接口 → 200 且 schema 匹配（T-1570）。"""
+    url = (base.rstrip("/") + path + "?series=" + str(series or ""))
+    status, body = http_get(url, accept="application/json")
+    if status != 200:
+        return {"name": name, "ok": False,
+                "detail": "%s 返回 %s（期望 200）" % (path, status)}
+    try:
+        data = json.loads(body)
+    except Exception as exc:  # noqa: BLE001
+        return {"name": name, "ok": False,
+                "detail": "%s 不是 JSON：%s" % (path, exc)}
+    if not isinstance(data, dict) or data.get("schema") != expected_schema:
+        return {"name": name, "ok": False,
+                "detail": "%s schema 不符（期望 %s）" % (path, expected_schema)}
+    return {"name": name, "ok": True,
+            "detail": "%s 200：schema=%s" % (path, expected_schema)}
+
+
+def check_business_ops(base: str, series: str = DEFAULT_BUSINESS_SERIES) -> dict:
+    """T-1570：GET /api/business/ops → 200 且 schema=hiveteam.business-ops/v1。"""
+    return _check_schema_endpoint(base, "business_ops", "/api/business/ops",
+                                  "hiveteam.business-ops/v1", series)
+
+
+def check_business_share_tokens(base: str, series: str = DEFAULT_BUSINESS_SERIES) -> dict:
+    """T-1570：GET /api/business/share/tokens → 200 且 schema=hiveteam.business-share-tokens/v1。"""
+    return _check_schema_endpoint(base, "business_share_tokens",
+                                  "/api/business/share/tokens",
+                                  "hiveteam.business-share-tokens/v1", series)
+
+
+def check_business_audit_stats(base: str, series: str = DEFAULT_BUSINESS_SERIES) -> dict:
+    """T-1570：GET /api/business/audit/stats → 200 且 schema=hiveteam.business-audit-stats/v1。"""
+    return _check_schema_endpoint(base, "business_audit_stats",
+                                  "/api/business/audit/stats",
+                                  "hiveteam.business-audit-stats/v1", series)
+
+
 def evaluate(base: str, expect: str, tid: str, max_age_min: float,
              business_series: str = DEFAULT_BUSINESS_SERIES) -> dict:
     base = base.rstrip("/")
@@ -359,6 +400,9 @@ def evaluate(base: str, expect: str, tid: str, max_age_min: float,
     business_health = check_business_health(base, business_series)
     business_openapi = check_business_openapi(base)
     business_audit_chain = check_business_audit_chain(base, business_series)
+    business_ops = check_business_ops(base, business_series)
+    business_share_tokens = check_business_share_tokens(base, business_series)
+    business_audit_stats = check_business_audit_stats(base, business_series)
     checks = [
         {"name": "release_verify", "ok": rv_ok, "detail": rv_detail,
          "lines": rv_lines[-40:]},
@@ -370,6 +414,9 @@ def evaluate(base: str, expect: str, tid: str, max_age_min: float,
         business_health,
         business_openapi,
         business_audit_chain,
+        business_ops,
+        business_share_tokens,
+        business_audit_stats,
     ]
     return {
         "schema": SCHEMA,
@@ -397,7 +444,9 @@ class StubState:
                  business_api=True, business_page=True,
                  business_diff=True, business_metrics=True,
                  business_health=True, business_health_status="ok",
-                 business_openapi=True, business_audit_chain=True):
+                 business_openapi=True, business_audit_chain=True,
+                 business_ops=True, business_share_tokens=True,
+                 business_audit_stats=True):
         self.page_commit = commit
         self.contract = contract
         self.version_commit = commit if version_commit is None else version_commit
@@ -413,6 +462,9 @@ class StubState:
         self.business_health_status = business_health_status
         self.business_openapi = business_openapi
         self.business_audit_chain = business_audit_chain
+        self.business_ops = business_ops
+        self.business_share_tokens = business_share_tokens
+        self.business_audit_stats = business_audit_stats
 
 
 def _make_handler(state: StubState):
@@ -498,6 +550,30 @@ def _make_handler(state: StubState):
                         "ok": True, "checked": 0,
                         "broken_index": None, "detail": "empty",
                     }), "application/json")
+            elif path == "/api/business/ops":
+                if not state.business_ops:
+                    self._send(404, json.dumps({"error": "not_found"}), "application/json")
+                else:
+                    self._send(200, json.dumps({
+                        "schema": "hiveteam.business-ops/v1",
+                        "series": "fde-v03", "cards": {"total": 1, "done": 1},
+                    }), "application/json")
+            elif path == "/api/business/share/tokens":
+                if not state.business_share_tokens:
+                    self._send(404, json.dumps({"error": "not_found"}), "application/json")
+                else:
+                    self._send(200, json.dumps({
+                        "schema": "hiveteam.business-share-tokens/v1",
+                        "series": "fde-v03", "tokens": [],
+                    }), "application/json")
+            elif path == "/api/business/audit/stats":
+                if not state.business_audit_stats:
+                    self._send(404, json.dumps({"error": "not_found"}), "application/json")
+                else:
+                    self._send(200, json.dumps({
+                        "schema": "hiveteam.business-audit-stats/v1",
+                        "series": "fde-v03", "total": 0, "by_reason": {},
+                    }), "application/json")
             elif path == "/api/version":
                 self._send(200, json.dumps({
                     "commit": state.version_commit,
@@ -574,6 +650,12 @@ def selftest() -> int:
         ("/api/business/openapi 缺失", StubState(commit=commit, business_openapi=False), 1),
         ("/api/business/audit/verify 缺失",
          StubState(commit=commit, business_audit_chain=False), 1),
+        ("/api/business/ops 缺失",
+         StubState(commit=commit, business_ops=False), 1),
+        ("/api/business/share/tokens 缺失",
+         StubState(commit=commit, business_share_tokens=False), 1),
+        ("/api/business/audit/stats 缺失",
+         StubState(commit=commit, business_audit_stats=False), 1),
     ]
     failed = 0
     with tempfile.TemporaryDirectory(prefix="prv-selftest-") as tmp:
