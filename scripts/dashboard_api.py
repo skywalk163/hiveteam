@@ -3181,9 +3181,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         import business_view as _business_view
         fmt = ((qs.get("format") or ["json"])[0] or "json").strip().lower() or "json"
-        if fmt not in ("json", "csv"):
-            self._send_error_json(400, "bad_format", "format 只支持 json 或 csv")
+        if fmt not in ("json", "csv", "jsonl"):
+            self._send_error_json(400, "bad_format", "format 只支持 json、csv 或 jsonl")
             return
+        chain_flag = ((qs.get("include_chain") or [""])[0] or "").strip().lower()
+        include_chain = chain_flag in ("1", "true", "yes")
         tenant_id = (qs.get("tenant") or [""])[0].strip()
         scope = None
         if tenant_id:
@@ -3224,6 +3226,40 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_text(
                 csv_text, content_type="text/csv; charset=utf-8",
                 headers={"Content-Disposition": 'attachment; filename="business-audit.csv"'})
+            return
+        if fmt == "jsonl":
+            items = list(payload.get("items") or [])
+            if include_chain:
+                chain = _business_view.verify_audit_chain(
+                    series=series or None,
+                    series_list=scope["allowed"] if scope is not None else None)
+                verify_header = "ok" if chain.get("ok") else "broken"
+                # 每条补齐链字段（对外字段集 = 当前导出条目 + prev_hash/entry_hash）
+                audit_by_key = {}
+                for rec in _business_view.read_audit():
+                    key = (str(rec.get("at") or ""), str(rec.get("jti") or ""),
+                           str(rec.get("series") or ""))
+                    audit_by_key[key] = rec
+                enriched = []
+                for item in items:
+                    key = (str(item.get("at") or ""), str(item.get("jti") or ""),
+                           str(item.get("series") or ""))
+                    rec = audit_by_key.get(key) or {}
+                    row = dict(item)
+                    row["prev_hash"] = str(rec.get("prev_hash") or "")
+                    row["entry_hash"] = str(rec.get("entry_hash") or "")
+                    enriched.append(row)
+                items = enriched
+            else:
+                verify_header = None
+            lines = "\n".join(json.dumps(it, ensure_ascii=False, sort_keys=True)
+                              for it in items)
+            body = (lines + "\n") if lines else ""
+            headers = {"Content-Disposition": 'attachment; filename="business-audit.jsonl"'}
+            if verify_header:
+                headers["X-Hive-Audit-Verify"] = verify_header
+            self._send_text(body, content_type="application/x-ndjson; charset=utf-8",
+                            headers=headers)
             return
         self._send_json(payload)
 
