@@ -2242,6 +2242,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/agent/inbox":
             self._handle_agent_inbox(parsed.query)
             return
+        if path == "/api/agent/submissions":
+            self._handle_agent_submissions_list(parsed.query)
+            return
+        if path.startswith("/api/agent/submissions/"):
+            self._handle_agent_submission_get(path[len("/api/agent/submissions/"):], parsed.query)
+            return
         if path == "/api/agent/tasks":
             self._handle_agent_tasks(parsed.query)
             return
@@ -4130,6 +4136,80 @@ class DashboardHandler(BaseHTTPRequestHandler):
             remaining -= len(chunk)
         return b"".join(chunks)
 
+    def _handle_agent_submissions_list(self, query=""):
+        """T-1620：GET /api/agent/submissions（只列本 agent，支持 card/status/limit）。"""
+        import agent_gateway as _gw
+        path = "/api/agent/submissions"
+        auth = self._agent_gateway_auth(["submissions:read"], path)
+        if auth is None:
+            return
+        qs = parse_qs(query or "", keep_blank_values=True)
+        card = (qs.get("card") or [""])[0].strip()
+        status = (qs.get("status") or [""])[0].strip()
+        raw_limit = (qs.get("limit") or [""])[0].strip()
+        try:
+            limit = int(raw_limit) if raw_limit != "" else 50
+        except ValueError:
+            self._send_agent_error(400, "bad_limit", "limit 必须是整数")
+            return
+        try:
+            rows = _gw.query_submissions(
+                auth["agent_id"], card=card, status=status, limit=limit,
+                runtime_dir=getattr(self.server, "agent_runtime_dir", "") or None,
+            )
+        except _gw.GatewayError as exc:
+            self._send_agent_error(exc.status, exc.error, exc.detail)
+            return
+        _gw.audit_event("agent.submissions.list", agent_id=auth["agent_id"], ok=True,
+                        method="GET", path=path, count=len(rows), card=card,
+                        status=status)
+        self._send_json({"schema": _gw.SUBMISSIONS_SCHEMA, "count": len(rows),
+                         "submissions": rows})
+
+    def _handle_agent_submission_get(self, sid, query=""):
+        """T-1620：GET /api/agent/submissions/<id>（跨 agent 统一 404）。"""
+        import agent_gateway as _gw
+        sid = str(sid or "")
+        path = "/api/agent/submissions/" + sid
+        auth = self._agent_gateway_auth(["submissions:read"], path)
+        if auth is None:
+            return
+        if "/" in sid or not sid:
+            self._send_agent_error(404, "not_found", "提交不存在")
+            return
+        try:
+            meta = _gw.get_submission_for_agent(
+                sid, auth["agent_id"],
+                runtime_dir=getattr(self.server, "agent_runtime_dir", "") or None,
+            )
+        except _gw.GatewayError as exc:
+            self._send_agent_error(exc.status, exc.error, exc.detail)
+            return
+        _gw.audit_event("agent.submission.get", agent_id=auth["agent_id"], ok=True,
+                        method="GET", path=path, submission_id=sid)
+        self._send_json({"schema": _gw.SUBMISSION_SCHEMA,
+                         "submission": _gw.submission_public_view(meta)})
+
+    def _handle_agent_submission_cancel(self, sid, path):
+        """T-1620：POST /api/agent/submissions/<id>/cancel。"""
+        import agent_gateway as _gw
+        auth = self._agent_gateway_auth(["submissions:write"], path, method="POST")
+        if auth is None:
+            return
+        try:
+            meta = _gw.cancel_submission(
+                sid, auth["agent_id"],
+                runtime_dir=getattr(self.server, "agent_runtime_dir", "") or None,
+            )
+        except _gw.GatewayError as exc:
+            _gw.audit_event("agent.submission.cancel.denied", agent_id=auth["agent_id"],
+                            ok=False, reason=exc.error, method="POST", path=path,
+                            submission_id=str(sid or ""))
+            self._send_agent_error(exc.status, exc.error, exc.detail)
+            return
+        self._send_json({"ok": True, "schema": _gw.SUBMISSION_SCHEMA,
+                         "submission": _gw.submission_public_view(meta)})
+
     def _handle_agent_submissions_post(self, query=""):
         """T-1619：POST /api/agent/submissions（zip/git bundle + manifest 头校验）。"""
         import base64
@@ -4279,6 +4359,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         path = unquote(parsed.path or "/")
         if len(path) > 1 and path.endswith("/"):
             path = path.rstrip("/")
+        m_sub_cancel = re.fullmatch(r"/api/agent/submissions/([^/]+)/cancel", path)
+        if m_sub_cancel:
+            self._handle_agent_submission_cancel(m_sub_cancel.group(1), path)
+            return
         if path == "/api/agent/submissions":
             self._handle_agent_submissions_post(parsed.query)
             return

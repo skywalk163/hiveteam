@@ -968,6 +968,80 @@ def create_submission(cards, card_id, agent_id, base, sha256_value, message, dat
 
 
 # --------------------------------------------------------------------------- #
+# 提交查询与取消（T-1620）
+# --------------------------------------------------------------------------- #
+SUBMISSION_STATUSES = ("pending_review", "accepted", "rejected", "cancelled")
+
+
+def submission_public_view(meta: dict) -> dict:
+    """外网查询返回字段白名单（不含内部审核人/落盘路径）。"""
+    meta = meta or {}
+    return {
+        "submission_id": str(meta.get("submission_id") or ""),
+        "card_id": str(meta.get("card_id") or ""),
+        "status": str(meta.get("status") or ""),
+        "created_at": str(meta.get("created_at") or ""),
+        "sha256": str(meta.get("sha256") or ""),
+        "size": int(meta.get("size") or 0),
+        "message": str(meta.get("message") or ""),
+        "review_note": str(meta.get("review_note") or ""),
+        "base": str(meta.get("base") or ""),
+        "bundle_type": str(meta.get("bundle_type") or ""),
+    }
+
+
+def query_submissions(agent_id, *, card="", status="", limit=50, runtime_dir=None) -> list:
+    """只查询本 agent 的提交；支持 card/status 过滤与 limit 上限 200。"""
+    agent_id = str(agent_id or "").strip()
+    card = str(card or "").strip()
+    status = str(status or "").strip()
+    if status and status not in SUBMISSION_STATUSES:
+        raise GatewayError(400, "bad_status", "未知提交状态")
+    try:
+        limit_val = int(limit)
+    except (TypeError, ValueError):
+        raise GatewayError(400, "bad_limit", "limit 必须是整数")
+    if limit_val < 1 or limit_val > 200:
+        raise GatewayError(400, "bad_limit", "limit 必须在 1..200")
+    rows = []
+    for meta in list_submission_metas(runtime_dir):
+        if str(meta.get("agent_id") or "") != agent_id:
+            continue
+        if card and str(meta.get("card_id") or "") != card:
+            continue
+        if status and str(meta.get("status") or "") != status:
+            continue
+        rows.append(meta)
+    rows.sort(key=lambda r: (str(r.get("created_at") or ""),
+                             str(r.get("submission_id") or "")), reverse=True)
+    return [submission_public_view(m) for m in rows[:limit_val]]
+
+
+def get_submission_for_agent(submission_id, agent_id, *, runtime_dir=None) -> dict:
+    """取本 agent 的单条提交；跨 agent / 不存在统一 404（不泄漏存在性）。"""
+    meta = load_submission_meta(submission_id, runtime_dir)
+    if not meta or str(meta.get("agent_id") or "") != str(agent_id or ""):
+        raise GatewayError(404, "not_found", "提交不存在")
+    return meta
+
+
+def cancel_submission(submission_id, agent_id, *, runtime_dir=None, now=None) -> dict:
+    """仅 pending_review 可取消为 cancelled；终态 409；跨 agent 404。"""
+    with _FILE_LOCK:
+        meta = get_submission_for_agent(submission_id, agent_id, runtime_dir=runtime_dir)
+        if str(meta.get("status") or "") != "pending_review":
+            raise GatewayError(409, "not_cancellable", "只有 pending_review 的提交可以取消")
+        meta["status"] = "cancelled"
+        meta["cancelled_at"] = iso_time(current_time(now))
+        _zip_path, meta_path = submission_paths(submission_id, runtime_dir)
+        atomic_write_json(meta_path, meta)
+        out = dict(meta)
+    audit_event("agent.submission.cancel", agent_id=agent_id, ok=True,
+                card_id=out.get("card_id"), submission_id=out.get("submission_id"))
+    return out
+
+
+# --------------------------------------------------------------------------- #
 # 任务投影（外部安全字段）
 # --------------------------------------------------------------------------- #
 def project_task(card: dict) -> dict:
@@ -1072,4 +1146,6 @@ __all__ = [
     "max_submit_bytes", "validate_sha256", "submission_paths",
     "load_submission_meta", "list_submission_metas", "validate_zip_bytes",
     "check_submission_card", "create_submission",
+    "SUBMISSION_STATUSES", "submission_public_view", "query_submissions",
+    "get_submission_for_agent", "cancel_submission",
 ]
