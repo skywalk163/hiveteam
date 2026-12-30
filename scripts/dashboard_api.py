@@ -2248,6 +2248,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/proposals":
             self._handle_proposals_list(parsed.query)
             return
+        if path == "/api/business/ops":
+            self._handle_business_ops(parsed.query)
+            return
         if path == "/api/business/report":
             self._handle_business_report(parsed.query)
             return
@@ -3222,6 +3225,51 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 csv_text, content_type="text/csv; charset=utf-8",
                 headers={"Content-Disposition": 'attachment; filename="business-audit.csv"'})
             return
+        self._send_json(payload)
+
+    def _handle_business_ops(self, query=""):
+        """T-1559：运营总览 GET /api/business/ops?series=<组>[&tenant=]。
+
+        返回 schema hiveteam.business-ops/v1：卡总数/done/blocked、demo 覆盖、
+        健康状态、近 24h 审计失败数、活跃分享令牌数、订阅数、verify 卡完成数。
+        任何带 share → 403 audit_forbidden；缺 series → 400 series_required；
+        非法 series → 400 bad_series；非法 tenant 按既有口径（404/403）。
+        """
+        qs = parse_qs(query or "", keep_blank_values=True)
+        if "share" in qs:
+            self._send_json({"error": "audit_forbidden"}, code=403)
+            return
+        import business_view as _business_view
+        import business_ops as _business_ops
+        series = (qs.get("series") or [""])[0].strip()
+        if not series:
+            self._send_json({"error": "series_required"}, code=400)
+            return
+        if not _business_view.REPORT_SERIES_RE.fullmatch(series):
+            self._send_error_json(400, "bad_series",
+                                  "series 参数不合法（小写字母/数字/连字符，1-32 位）")
+            return
+        tenant_id = (qs.get("tenant") or [""])[0].strip()
+        if tenant_id:
+            scope = _business_view.resolve_tenant_scope(tenant_id, series)
+            if not scope.get("ok"):
+                if scope.get("error") == "tenant_not_found":
+                    self._send_json({"error": "tenant_not_found"}, code=404)
+                else:
+                    self._send_json({"error": "tenant_scope_denied"}, code=403)
+                return
+        dashboard = self.server.dashboard
+        snap = dashboard.peek(wait=getattr(self.server, "first_wait", 0.0))
+        if snap is None:
+            self._send_error_json(503, "warming", dashboard.last_error() or "首份快照还没取到")
+            return
+        cards = [c for c in (getattr(snap, "cards_by_id", {}) or {}).values()
+                 if isinstance(c, dict)]
+        status_map = _business_view.load_status_map(
+            (getattr(self.server, "business_map", "") or "") or None)
+        payload = _business_ops.build_business_ops(
+            cards, series, hive_dir=getattr(self.server, "hive_dir", "") or None,
+            status_map=status_map)
         self._send_json(payload)
 
     def _handle_business_report(self, query=""):
