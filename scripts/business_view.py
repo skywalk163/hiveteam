@@ -1781,9 +1781,26 @@ def mask_target(channel, target) -> str:
     return "***"
 
 
-def list_business_subscriptions(series, subs_path=None) -> dict:
-    """T-1507：只读订阅清单（按 series 过滤；target 一律脱敏，绝不回原文/secret）。"""
+SUBSCRIPTION_CHANNELS = ("webhook", "email", "dingtalk", "wecom", "sms")
+SUBSCRIPTION_WEEK_RE = re.compile(r"^\d{4}-W\d{2}$")
+
+
+def list_business_subscriptions(series, subs_path=None, channel=None, week=None,
+                                q=None) -> dict:
+    """T-1507/T-1563：只读订阅清单（按 series 过滤；target 一律脱敏，绝不回原文/secret）。
+
+    T-1563 可选筛选：channel（精确，大小写不敏感）、week（YYYY-WNN）、
+    q（对已脱敏字段做子串匹配，绝不回查原文 target）；返回 total 字段；
+    非法 channel / week 抛 ValueError('bad_channel'|'bad_week')。
+    """
     name = str(series or "").strip()
+    channel_filter = "" if channel is None else str(channel).strip().lower()
+    if channel_filter and channel_filter not in SUBSCRIPTION_CHANNELS:
+        raise ValueError("bad_channel")
+    week_filter = "" if week is None else str(week).strip()
+    if week_filter and not SUBSCRIPTION_WEEK_RE.fullmatch(week_filter):
+        raise ValueError("bad_week")
+    q_filter = "" if q is None else str(q).strip().lower()
     rows = []
     try:
         import business_notify as _bn
@@ -1795,14 +1812,25 @@ def list_business_subscriptions(series, subs_path=None) -> dict:
             continue
         if str(item.get("series") or "") != name:
             continue
-        rows.append({
+        row = {
             "series": name,
             "channel": str(item.get("channel") or ""),
             "target_masked": mask_target(item.get("channel"), item.get("target")),
             "week": str(item.get("week") or ""),
             "created_at": str(item.get("created_at") or ""),
-        })
-    return {"schema": SUBSCRIPTIONS_VIEW_SCHEMA, "series": name, "subscriptions": rows}
+        }
+        if channel_filter and row["channel"].lower() != channel_filter:
+            continue
+        if week_filter and row["week"] != week_filter:
+            continue
+        if q_filter:
+            haystack = " ".join(str(row.get(k) or "") for k in
+                                ("channel", "week", "target_masked", "created_at")).lower()
+            if q_filter not in haystack:
+                continue
+        rows.append(row)
+    return {"schema": SUBSCRIPTIONS_VIEW_SCHEMA, "series": name,
+            "total": len(rows), "subscriptions": rows}
 
 
 SHARE_STATS_SCHEMA = "hiveteam.business-share-stats/v1"

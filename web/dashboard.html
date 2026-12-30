@@ -4142,15 +4142,30 @@
       });
   }
 
+  var bizSubsFilter = { channel: "", week: "", q: "" };
+
   function renderBusinessSubscriptions(series, data) {
     var wrap = $("bizSubscriptionsWrap");
     if (!wrap) return;
     if (bizShareValue) { wrap.hidden = true; wrap.innerHTML = ""; return; }
     var items = (data && Array.isArray(data.subscriptions)) ? data.subscriptions : [];
+    var total = (data && typeof data.total === "number") ? data.total : items.length;
     var html = '<div class="biz-section-head"><h2>订阅清单</h2>' +
-      '<span class="biz-hint">谁在订阅这一组的周报（目标地址已脱敏）</span></div>';
+      '<span class="biz-hint">谁在订阅这一组的周报（目标地址已脱敏） · 共 ' + total + ' 条</span></div>';
+    html += '<div class="biz-subs-controls">' +
+      '<select id="bizSubsChannelSelect" aria-label="按渠道筛选">' +
+      '<option value="">全部渠道</option>' +
+      '<option value="webhook">webhook</option>' +
+      '<option value="email">email</option>' +
+      '<option value="dingtalk">dingtalk</option>' +
+      '<option value="wecom">wecom</option>' +
+      '<option value="sms">sms</option></select>' +
+      '<input id="bizSubsWeekInput" placeholder="周次 2026-W53" aria-label="按周次筛选">' +
+      '<input id="bizSubsQInput" placeholder="关键词（脱敏内容）" aria-label="按关键词筛选">' +
+      '<button type="button" class="biz-link" id="bizSubsFilterBtn">筛选</button>' +
+      '<button type="button" class="biz-link" id="bizSubsResetBtn">重置</button></div>';
     if (!items.length) {
-      html += '<p class="biz-empty">暂无订阅</p>';
+      html += '<p class="biz-empty">暂无符合条件的订阅</p>';
     } else {
       html += '<ul class="biz-subscription-list">';
       items.forEach(function (it) {
@@ -4161,6 +4176,27 @@
       html += '</ul>';
     }
     wrap.innerHTML = html;
+    var sel = $("bizSubsChannelSelect");
+    var weekIn = $("bizSubsWeekInput");
+    var qIn = $("bizSubsQInput");
+    if (sel) sel.value = bizSubsFilter.channel;
+    if (weekIn) weekIn.value = bizSubsFilter.week;
+    if (qIn) qIn.value = bizSubsFilter.q;
+    var btn = $("bizSubsFilterBtn");
+    if (btn && !btn.dataset.bizBound) {
+      btn.dataset.bizBound = "1";
+      btn.addEventListener("click", function () {
+        bizSubsFilter.channel = sel ? String(sel.value || "") : "";
+        bizSubsFilter.week = weekIn ? String(weekIn.value || "").trim() : "";
+        bizSubsFilter.q = qIn ? String(qIn.value || "").trim() : "";
+        loadBusinessSubscriptions(series);
+      });
+      var reset = $("bizSubsResetBtn");
+      if (reset) reset.addEventListener("click", function () {
+        bizSubsFilter = { channel: "", week: "", q: "" };
+        loadBusinessSubscriptions(series);
+      });
+    }
     wrap.hidden = false;
   }
 
@@ -4172,7 +4208,11 @@
       wrap.innerHTML = "";
       return Promise.resolve();
     }
-    return bizFetch(bizWithTenant("/api/business/subscriptions?series=" + encodeURIComponent(series)))
+    var url = "/api/business/subscriptions?series=" + encodeURIComponent(series);
+    if (bizSubsFilter.channel) url += "&channel=" + encodeURIComponent(bizSubsFilter.channel);
+    if (bizSubsFilter.week) url += "&week=" + encodeURIComponent(bizSubsFilter.week);
+    if (bizSubsFilter.q) url += "&q=" + encodeURIComponent(bizSubsFilter.q);
+    return bizFetch(bizWithTenant(url))
       .then(function (data) { renderBusinessSubscriptions(series, data); })
       .catch(function () { wrap.hidden = true; wrap.innerHTML = ""; });
   }

@@ -2781,7 +2781,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 else:
                     self._send_json({"error": "tenant_scope_denied"}, code=403)
                 return
-        self._send_json(_business_view.list_business_subscriptions(series))
+        channel = (qs.get("channel") or [""])[0].strip() or None
+        week = (qs.get("week") or [""])[0].strip() or None
+        q = (qs.get("q") or [""])[0].strip() or None
+        try:
+            payload = _business_view.list_business_subscriptions(
+                series, channel=channel, week=week, q=q)
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, code=400)
+            return
+        self._send_json(payload)
 
     def _handle_business_openapi(self, query=""):
         """T-1502：业务视图 OpenAPI 3.0 契约 GET /api/business/openapi。
