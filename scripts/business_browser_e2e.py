@@ -45,6 +45,24 @@ V3_SHARE_FORBIDDEN = ("blocked_reason", "card_title", "owner", "priority", "path
 V3_SEARCH_KEYWORD = "业务方"
 V3_SHARE_EXPIRED_TEXT = "链接已过期"
 V3_SHARE_REVOKED_TEXT = "链接已吊销"
+V4_STEP_NAMES = ("internal_ops_api", "internal_share_tokens_section",
+                 "internal_health_svg", "internal_cards_export_entry",
+                 "share_v4_internal_api_forbidden")
+V4_OPS_SCHEMA = "hiveteam.business-ops/v1"
+V4_TOKENS_SCHEMA = "hiveteam.business-share-tokens/v1"
+
+
+def _http_probe(url: str) -> tuple[int, str, str]:
+    """只读 HTTP 探针（stdlib，不经过浏览器导航，保证 403/CSV 契约可被 E2E 核对）。"""
+    import urllib.error
+    import urllib.request
+    try:
+        with urllib.request.urlopen(url, timeout=5) as resp:
+            return resp.status, resp.headers.get("Content-Type", ""), \
+                resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.headers.get("Content-Type", ""), \
+            exc.read().decode("utf-8", errors="replace")
 
 
 def _load_sync_playwright():
@@ -423,6 +441,69 @@ def run_walkthrough(base_url: str, share_token: str, timeout: float = 30.0,
                             ttext[:120] if ok else "健康趋势摘要缺少文案")
                 except Exception as exc:  # noqa: BLE001
                     add("internal_health_trend", False, f"健康趋势检查失败：{exc}")
+
+            # ---- T-1569：v0.6 新界面（运营总览 / 分享令牌区 / 健康 SVG / 卡片导出入口） ----
+            page_html = str(getattr(page, "html", "") or "")
+            try:
+                code, _ct, body = _http_probe(f"{base_url}/api/business/ops?series=alpha")
+                got = json.loads(body) if body.startswith("{") else {}
+                ok = code == 200 and got.get("schema") == V4_OPS_SCHEMA
+                add("internal_ops_api", ok,
+                    f"运营总览 schema={got.get('schema')}" if ok else f"ops HTTP {code}")
+            except Exception as exc:  # noqa: BLE001
+                add("internal_ops_api", False, f"运营总览检查失败：{exc}")
+            try:
+                code, _ct, body = _http_probe(
+                    f"{base_url}/api/business/share/tokens?series=alpha")
+                got = json.loads(body) if body.startswith("{") else {}
+                ok = (code == 200 and got.get("schema") == V4_TOKENS_SCHEMA
+                      and 'id="bizTokensWrap"' in page_html)
+                add("internal_share_tokens_section", ok,
+                    "分享令牌状态区与只读接口就绪" if ok else
+                    f"令牌区/接口异常 HTTP {code}")
+            except Exception as exc:  # noqa: BLE001
+                add("internal_share_tokens_section", False, f"分享令牌区检查失败：{exc}")
+            try:
+                svg_ok = ("biz-health-spark" in page_html and "<svg" in page_html)
+                ttext = _element_text(page, "#bizHealthTrend")
+                ok = svg_ok and (not ttext or "健康趋势" in ttext)
+                add("internal_health_svg", ok,
+                    "健康趋势内联 SVG 已渲染" if ok else "页面缺少内联 SVG 健康趋势")
+            except Exception as exc:  # noqa: BLE001
+                add("internal_health_svg", False, f"健康 SVG 检查失败：{exc}")
+            try:
+                code, ctype, body = _http_probe(
+                    f"{base_url}/api/business/cards/export?format=csv&series=alpha")
+                ok = (code == 200 and "text/csv" in ctype
+                      and body.splitlines()[:1] == [
+                          "id,series,title,state_label,business_outcome,demo_ref,demo_status,updated_at"])
+                add("internal_cards_export_entry", ok,
+                    "卡片 CSV 导出入口就绪" if ok else f"卡片导出异常 HTTP {code}")
+            except Exception as exc:  # noqa: BLE001
+                add("internal_cards_export_entry", False, f"卡片导出检查失败：{exc}")
+            try:
+                forbidden = []
+                for path in ("/api/business/ops?series=alpha",
+                             "/api/business/share/tokens?series=alpha"):
+                    code, _ct, body = _http_probe(
+                        f"{base_url}{path}&share={share_token}")
+                    if code != 403 or '"audit_forbidden"' not in body:
+                        forbidden.append(path)
+                code, ctype, body = _http_probe(
+                    f"{base_url}/api/business/cards/export?format=csv&series=alpha&share={share_token}")
+                if code != 200 or "text/csv" not in ctype:
+                    forbidden.append("/api/business/cards/export(same-series)")
+                code, _ct, body = _http_probe(
+                    f"{base_url}/api/business/cards/export?format=csv&series=other&share={share_token}")
+                if code != 403 or '"share_scope_denied"' not in body:
+                    forbidden.append("/api/business/cards/export(cross-series)")
+                ok = not forbidden
+                add("share_v4_internal_api_forbidden", ok,
+                    "只读页内部接口均拒绝访问" if ok else
+                    "内部接口未拦截：" + "、".join(forbidden))
+            except Exception as exc:  # noqa: BLE001
+                add("share_v4_internal_api_forbidden", False,
+                    f"只读页接口守卫检查失败：{exc}")
 
             # ---- 客户 share 只读页 ----
             share_url = f"{base_url}/dashboard.html?view=business&share={share_token}"
