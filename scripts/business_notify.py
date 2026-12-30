@@ -695,6 +695,109 @@ def send_outbox(week=None, subscription=None, timeout=2.0, outbox_path=None,
     return out
 
 
+DEAD_LETTER_SCHEMA = "hiveteam.business-dead-letter/v1"
+DEAD_LETTER_RETRY_SCHEMA = "hiveteam.business-dead-letter-retry/v1"
+
+
+def list_dead_letters(outbox_path=None) -> dict:
+    """T-1567：只读列出 outbox 中 status=dead_letter 的条目（不回传签名/密钥）。"""
+    items = []
+    for rec in read_outbox(outbox_path):
+        if not isinstance(rec, dict) or str(rec.get("status") or "") != "dead_letter":
+            continue
+        items.append({
+            "id": rec.get("id"),
+            "subscription_id": rec.get("subscription_id"),
+            "series": rec.get("series"),
+            "week": rec.get("week"),
+            "attempts": int(rec.get("attempts") or 0),
+            "last_error": str(rec.get("last_error") or ""),
+        })
+    return {"schema": DEAD_LETTER_SCHEMA, "total": len(items), "items": items}
+
+
+def retry_dead_letters(outbox_path=None, record_id=None, max_attempts=1,
+                       dry_run=True, timeout=2.0, secret_file=None) -> dict:
+    """T-1567：仅重投 dead_letter 条目；成功标 delivered(sent_ok)，失败保留并累计 attempts。"""
+    try:
+        cap = int(max_attempts)
+    except (TypeError, ValueError):
+        raise NotifyError("bad_max_attempts", "max-attempts 必须是 >=1 的整数")
+    if cap < 1:
+        raise NotifyError("bad_max_attempts", "max-attempts 必须是 >=1 的整数")
+    try:
+        timeout_val = float(timeout)
+    except (TypeError, ValueError):
+        raise NotifyError("bad_timeout", "timeout 必须是数字（秒）")
+    rid = str(record_id or "").strip()
+    secret_bytes = load_sign_secret(secret_file) if secret_file else None
+    records = read_outbox(outbox_path)
+    results = []
+    changed = False
+    delivered = 0
+    still_dead = 0
+    for rec in records:
+        if not isinstance(rec, dict) or str(rec.get("status") or "") != "dead_letter":
+            continue
+        if rid and rid not in (str(rec.get("id") or ""), str(rec.get("subscription_id") or "")):
+            continue
+        attempts_before = int(rec.get("attempts") or 0)
+        if dry_run:
+            results.append({
+                "id": rec.get("id"), "series": rec.get("series"), "week": rec.get("week"),
+                "status": "would_retry", "attempts": attempts_before, "error": "",
+            })
+            continue
+        payload = _format_send_payload(
+            rec.get("series"), rec.get("week"), rec.get("markdown", ""), "raw")
+        last_err = ""
+        ok = False
+        for _ in range(cap):
+            try:
+                if secret_bytes is None:
+                    res = send_webhook(str(rec.get("target") or ""), payload, timeout_val)
+                else:
+                    res = send_webhook(str(rec.get("target") or ""), payload, timeout_val,
+                                       secret=secret_bytes)
+            except Exception as exc:  # noqa: BLE001 - stub 抛错按失败处理
+                res = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:120]}
+            if not isinstance(res, dict):
+                res = {"ok": False, "error": "bad_sender_result"}
+            rec["attempts"] = int(rec.get("attempts") or 0) + 1
+            if res.get("ok") is True:
+                ok = True
+                break
+            last_err = str(res.get("error") or "send_failed")[:120]
+        if ok:
+            rec["status"] = "sent_ok"
+            rec["sent_at"] = _now_iso()
+            rec.pop("last_error", None)
+            delivered += 1
+            status = "delivered"
+        else:
+            rec["status"] = "dead_letter"
+            rec["last_error"] = last_err
+            still_dead += 1
+            status = "dead_letter"
+        changed = True
+        results.append({
+            "id": rec.get("id"), "series": rec.get("series"), "week": rec.get("week"),
+            "status": status, "attempts": rec["attempts"], "error": last_err,
+        })
+    if changed:
+        write_outbox(records, outbox_path)
+    return {
+        "schema": DEAD_LETTER_RETRY_SCHEMA,
+        "dry_run": bool(dry_run),
+        "id": rid or None,
+        "max_attempts": cap,
+        "attempted": len(results),
+        "delivered": delivered,
+        "still_dead": still_dead,
+        "results": results,
+    }
+
+
 def list_subscriptions(subs_path=None) -> dict:
     return load_subscriptions(subs_path)
 
@@ -737,6 +840,22 @@ def _main(argv=None) -> int:
     p_format.add_argument("--hive-dir", default="", help="协调仓目录（缺省当前目录）")
     p_format.add_argument("--json", action="store_true")
 
+    p_dl = sub.add_parser("dead-letter", help="死信列表与定向重投（T-1567）")
+    dl_sub = p_dl.add_subparsers(dest="dl_cmd")
+    p_dl_list = dl_sub.add_parser("list", help="列出 dead_letter 条目")
+    p_dl_list.add_argument("--outbox", default="")
+    p_dl_list.add_argument("--json", action="store_true")
+    p_dl_retry = dl_sub.add_parser("retry", help="定向重投 dead_letter 条目")
+    p_dl_retry.add_argument("--outbox", required=True, help="outbox JSONL 路径")
+    p_dl_retry.add_argument("--id", default="", help="只重投指定 id / subscription_id")
+    p_dl_retry.add_argument("--max-attempts", type=int, default=1,
+                            help="单条最大尝试次数（默认 1）")
+    p_dl_retry.add_argument("--apply", action="store_true",
+                            help="真正重投；缺省 dry-run 不写 outbox")
+    p_dl_retry.add_argument("--timeout", type=float, default=2.0)
+    p_dl_retry.add_argument("--secret-file", default="")
+    p_dl_retry.add_argument("--json", action="store_true")
+
     p_send = sub.add_parser("send", help="webhook 发送桩（默认仅显式 send 才发请求）")
     p_send.add_argument("--week", default="")
     p_send.add_argument("--subscription", default="")
@@ -778,6 +897,34 @@ def _main(argv=None) -> int:
                 print(payload["card"]["header"]["title"]["content"])
                 print(payload["card"]["elements"][0]["content"])
             return 0
+        if args.cmd == "dead-letter":
+            if args.dl_cmd == "list":
+                data = list_dead_letters(args.outbox or None)
+                if args.json:
+                    print(json.dumps(data, ensure_ascii=False))
+                else:
+                    for it in data["items"]:
+                        print(f"{it['id']}  {it['series']}  {it['week']}  "
+                              f"attempts={it['attempts']}  {it['last_error']}")
+                    if not data["items"]:
+                        print("暂无死信")
+                return 0
+            if args.dl_cmd == "retry":
+                out = retry_dead_letters(
+                    outbox_path=args.outbox, record_id=args.id or None,
+                    max_attempts=args.max_attempts,
+                    dry_run=not args.apply, timeout=args.timeout,
+                    secret_file=args.secret_file or None)
+                if args.json:
+                    print(json.dumps(out, ensure_ascii=False))
+                else:
+                    print(f"dry_run={out['dry_run']} attempted={out['attempted']} "
+                          f"delivered={out['delivered']} still_dead={out['still_dead']}")
+                    for r in out["results"]:
+                        print(f"{r.get('id')} {r.get('status')} attempts={r.get('attempts')}")
+                return 0 if out["dry_run"] or out["still_dead"] == 0 else 1
+            parser.print_help()
+            return 2
         if args.cmd == "send":
             out = send_outbox(week=args.week or None,
                               subscription=args.subscription or None,
