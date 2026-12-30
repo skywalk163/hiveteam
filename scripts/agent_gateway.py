@@ -218,11 +218,28 @@ def atomic_write_json(path, obj) -> None:
 # 脱敏
 # --------------------------------------------------------------------------- #
 _BEARER_RE = re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+")
-_SECRET_KEY_RE = re.compile(r"(?i)(token|secret|password|passwd|authorization|cookie)")
-_SECRET_VALUE_RE = re.compile(r"(?i)(token|secret|password|passwd|authorization)\s*[=:]\s*\S+")
+_SECRET_KEY_RE = re.compile(
+    r"(?i)(token|secret|password|passwd|authorization|cookie|api[_-]?key|access[_-]?key|credential)")
+_SECRET_VALUE_RE = re.compile(
+    r"(?i)(token|secret|password|passwd|authorization|api[_-]?key|access[_-]?key|credential)"
+    r"\s*[=:]\s*\S+")
+# T-1630：错误响应/审计不得回显本机绝对路径（API 路径如 /api/agent/tasks 不受影响）。
+_FILE_URL_RE = re.compile(r"(?i)file://[^\s\"'<>|,;)]+")
+_ABS_PATH_RE = re.compile(
+    r"""(?ix)
+    (?<![\w:/])
+    (?:
+      /(?:Users|home|root|tmp|var|etc|opt|private|mnt|Volumes|srv|proc|sys|dev|run|data|workspace)
+        (?:/[^\s"'<>|,;)]*)?
+      | [A-Za-z]:[\\/][^\s"'<>|,;)]*
+      | \\\\[^\s"'<>|,;)]+
+    )
+    """
+)
 _REDACT_KEYS = {
     "authorization", "token", "access_token", "refresh_token", "secret",
     "password", "passwd", "cookie", "set-cookie", "x-hive-token",
+    "api_key", "apikey", "access_key", "credential", "credentials",
 }
 
 
@@ -234,11 +251,13 @@ def _redact_assignment(match) -> str:
 
 
 def redact_text(text: str) -> str:
-    """把文本里的 Bearer 头 / token=xxx 形式替换成 ***，避免回显凭据。"""
+    """把文本里的 Bearer 头 / token=xxx / 绝对路径替换成 ***，避免回显凭据与内网路径。"""
     if not isinstance(text, str):
         text = str(text)
     text = _BEARER_RE.sub(r"\1***", text)
     text = _SECRET_VALUE_RE.sub(_redact_assignment, text)
+    text = _FILE_URL_RE.sub("***", text)
+    text = _ABS_PATH_RE.sub("***", text)
     return text
 
 
@@ -1059,7 +1078,8 @@ _ARTIFACT_BINARY_KEYS = {
     "binary", "bytes", "file", "file_content",
 }
 _SENSITIVE_TEXT_RE = re.compile(
-    r"(?i)(bearer\s+\S+|(?:token|secret|password|passwd|authorization)\s*[=:]\s*\S+)"
+    r"(?i)(bearer\s+\S+|(?:token|secret|password|passwd|authorization|api[_-]?key|access[_-]?key|credential)"
+    r"\s*[=:]\s*\S+)"
 )
 _ARTIFACT_ALLOWED_KEYS = ("card_id", "kind", "backend", "name", "remote_ref",
                           "sha256", "size", "note")
