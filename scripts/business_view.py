@@ -1830,6 +1830,52 @@ def diff_report_weeks(series, from_week, to_week, reports_dir=None) -> dict:
     }
 
 
+AUDIT_STATS_SCHEMA = "hiveteam.business-audit-stats/v1"
+AUDIT_STATS_TOP_N = 10
+
+
+def audit_stats_series(series, days=7, audit_path=None, now=None) -> dict:
+    """T-1568：按 series 聚合近 N 天分享访问审计失败原因统计（只读纯函数）。"""
+    try:
+        days_val = int(days)
+    except (TypeError, ValueError):
+        raise ValueError("bad_days")
+    if days_val < 1 or days_val > 365:
+        raise ValueError("bad_days")
+    name = str(series or "").strip()
+    import datetime as _dt
+    end_dt = _health_now(now)
+    start_dt = end_dt - _dt.timedelta(days=days_val)
+    total = ok_n = failed_n = 0
+    reasons = {}
+    for rec in read_audit(audit_path):
+        if str(rec.get("series") or "") != name:
+            continue
+        at_dt = parse_audit_time(rec.get("at"))
+        if at_dt is None or at_dt < start_dt or at_dt > end_dt:
+            continue
+        total += 1
+        if rec.get("ok") is True:
+            ok_n += 1
+        else:
+            failed_n += 1
+            reason = str(rec.get("reason") or "").strip() or "unknown"
+            reasons[reason] = reasons.get(reason, 0) + 1
+    ordered = sorted(reasons.items(), key=lambda kv: (-kv[1], kv[0]))[:AUDIT_STATS_TOP_N]
+    return {
+        "schema": AUDIT_STATS_SCHEMA,
+        "series": name,
+        "days": days_val,
+        "window_from": start_dt.isoformat(timespec="seconds"),
+        "window_to": end_dt.isoformat(timespec="seconds"),
+        "total": total,
+        "ok": ok_n,
+        "failed": failed_n,
+        "by_reason": dict(ordered),
+        "top_reasons": [{"reason": r, "count": c} for r, c in ordered],
+    }
+
+
 SUBSCRIPTIONS_VIEW_SCHEMA = "hiveteam.business-subscriptions/v1"
 
 
@@ -1864,26 +1910,9 @@ def mask_target(channel, target) -> str:
     return "***"
 
 
-SUBSCRIPTION_CHANNELS = ("webhook", "email", "dingtalk", "wecom", "sms")
-SUBSCRIPTION_WEEK_RE = re.compile(r"^\d{4}-W\d{2}$")
-
-
-def list_business_subscriptions(series, subs_path=None, channel=None, week=None,
-                                q=None) -> dict:
-    """T-1507/T-1563：只读订阅清单（按 series 过滤；target 一律脱敏，绝不回原文/secret）。
-
-    T-1563 可选筛选：channel（精确，大小写不敏感）、week（YYYY-WNN）、
-    q（对已脱敏字段做子串匹配，绝不回查原文 target）；返回 total 字段；
-    非法 channel / week 抛 ValueError('bad_channel'|'bad_week')。
-    """
+def list_business_subscriptions(series, subs_path=None) -> dict:
+    """T-1507：只读订阅清单（按 series 过滤；target 一律脱敏，绝不回原文/secret）。"""
     name = str(series or "").strip()
-    channel_filter = "" if channel is None else str(channel).strip().lower()
-    if channel_filter and channel_filter not in SUBSCRIPTION_CHANNELS:
-        raise ValueError("bad_channel")
-    week_filter = "" if week is None else str(week).strip()
-    if week_filter and not SUBSCRIPTION_WEEK_RE.fullmatch(week_filter):
-        raise ValueError("bad_week")
-    q_filter = "" if q is None else str(q).strip().lower()
     rows = []
     try:
         import business_notify as _bn
@@ -1895,25 +1924,14 @@ def list_business_subscriptions(series, subs_path=None, channel=None, week=None,
             continue
         if str(item.get("series") or "") != name:
             continue
-        row = {
+        rows.append({
             "series": name,
             "channel": str(item.get("channel") or ""),
             "target_masked": mask_target(item.get("channel"), item.get("target")),
             "week": str(item.get("week") or ""),
             "created_at": str(item.get("created_at") or ""),
-        }
-        if channel_filter and row["channel"].lower() != channel_filter:
-            continue
-        if week_filter and row["week"] != week_filter:
-            continue
-        if q_filter:
-            haystack = " ".join(str(row.get(k) or "") for k in
-                                ("channel", "week", "target_masked", "created_at")).lower()
-            if q_filter not in haystack:
-                continue
-        rows.append(row)
-    return {"schema": SUBSCRIPTIONS_VIEW_SCHEMA, "series": name,
-            "total": len(rows), "subscriptions": rows}
+        })
+    return {"schema": SUBSCRIPTIONS_VIEW_SCHEMA, "series": name, "subscriptions": rows}
 
 
 SHARE_STATS_SCHEMA = "hiveteam.business-share-stats/v1"
@@ -2309,24 +2327,6 @@ def list_business_cards(cards, series, state=None, q=None, limit=20, offset=0,
         "offset": off,
         "cards": page,
     }
-
-
-CARDS_CSV_FIELDS = ("id", "series", "title", "state_label", "business_outcome",
-                    "demo_ref", "demo_status", "updated_at")
-
-
-def cards_to_csv(items) -> str:
-    """T-1565：把外部安全字段卡片列表转 CSV（逗号/换行/UTF-8 正确转义）。"""
-    import csv
-    import io
-    buf = io.StringIO(newline="")
-    writer = csv.writer(buf, lineterminator="\n")
-    writer.writerow(CARDS_CSV_FIELDS)
-    for item in items or []:
-        if not isinstance(item, dict):
-            continue
-        writer.writerow([str(item.get(k) or "") for k in CARDS_CSV_FIELDS])
-    return buf.getvalue()
 
 
 def _external_blocked_item(item: dict) -> dict:
