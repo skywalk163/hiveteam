@@ -2269,6 +2269,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/business/card":
             self._handle_business_card(parsed.query)
             return
+        if path == "/api/business/cards/export":
+            self._handle_business_cards_export(parsed.query)
+            return
         if path == "/api/business/cards":
             self._handle_business_cards(parsed.query)
             return
@@ -2876,6 +2879,74 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     self._send_json({"error": "tenant_scope_denied"}, code=403)
                 return
         self._send_json(_business_view.share_stats_series(series))
+
+    def _handle_business_cards_export(self, query=""):
+        """T-1565：卡片 CSV 导出 GET /api/business/cards/export?format=csv&series=<组>。
+
+        导出与 /api/business/cards 同一外部安全字段集（不含 owner/agent/内部字段）；
+        CSV 正确处理逗号/换行/UTF-8；share 仅允许 token.series（跨组 403
+        share_scope_denied）；非法 format → 400 bad_format；缺 series → 400
+        series_required；非法 series → 400 bad_series；tenant 沿用既有口径。
+        """
+        qs = parse_qs(query or "", keep_blank_values=True)
+        fmt = ((qs.get("format") or ["csv"])[0] or "csv").strip().lower() or "csv"
+        if fmt != "csv":
+            self._send_error_json(400, "bad_format", "format 只支持 csv")
+            return
+        raw_series = (qs.get("series") or [""])[0].strip()
+        has_share = "share" in qs
+        share_token = (qs.get("share") or [""])[0].strip() if has_share else ""
+        import business_view as _business_view
+        if has_share:
+            import business_share as _business_share
+            try:
+                token_payload = _business_share.verify(share_token)
+            except Exception as exc:  # noqa: BLE001 - T-1504：过期/吊销 403，其它 401
+                _share_code, _share_err = _share_error_response(exc)
+                self._send_json({"error": _share_err}, code=_share_code)
+                return
+            token_series = str(token_payload.get("series") or "")
+            if not _share_rate_limit_guard(self, token_payload, token_series):
+                return
+            if raw_series and raw_series != token_series:
+                self._send_json({"error": "share_scope_denied"}, code=403)
+                return
+            effective_series = token_series
+        else:
+            if not raw_series:
+                self._send_json({"error": "series_required"}, code=400)
+                return
+            if not _business_view.REPORT_SERIES_RE.fullmatch(raw_series):
+                self._send_error_json(400, "bad_series",
+                                      "series 参数不合法（小写字母/数字/连字符，1-32 位）")
+                return
+            effective_series = raw_series
+        tenant_id = (qs.get("tenant") or [""])[0].strip()
+        if tenant_id:
+            scope = _business_view.resolve_tenant_scope(tenant_id, effective_series)
+            if not scope.get("ok"):
+                if scope.get("error") == "tenant_not_found":
+                    self._send_json({"error": "tenant_not_found"}, code=404)
+                else:
+                    self._send_json({
+                        "error": "share_scope_denied" if has_share else "tenant_scope_denied"
+                    }, code=403)
+                return
+        dashboard = self.server.dashboard
+        snap = dashboard.peek(wait=getattr(self.server, "first_wait", 0.0))
+        if snap is None:
+            self._send_error_json(503, "warming", dashboard.last_error() or "首份快照还没取到")
+            return
+        cards = [c for c in (getattr(snap, "cards_by_id", {}) or {}).values()
+                 if isinstance(c, dict)]
+        map_path = getattr(self.server, "business_map", "") or ""
+        status_map = _business_view.load_status_map(map_path or None)
+        payload = _business_view.list_business_cards(
+            cards, effective_series, limit=10000, offset=0, status_map=status_map)
+        csv_text = _business_view.cards_to_csv(payload.get("cards") or [])
+        self._send_text(csv_text, content_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition":
+                                 'attachment; filename="business-cards-%s.csv"' % effective_series})
 
     def _handle_business_cards(self, query=""):
         """T-1509：业务卡片搜索/筛选/分页 GET /api/business/cards?series=<组>[&state=][&q=][&limit=][&offset=][&tenant=][&share=]。

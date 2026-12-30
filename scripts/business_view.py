@@ -2228,6 +2228,24 @@ def list_business_cards(cards, series, state=None, q=None, limit=20, offset=0,
     }
 
 
+CARDS_CSV_FIELDS = ("id", "series", "title", "state_label", "business_outcome",
+                    "demo_ref", "demo_status", "updated_at")
+
+
+def cards_to_csv(items) -> str:
+    """T-1565：把外部安全字段卡片列表转 CSV（逗号/换行/UTF-8 正确转义）。"""
+    import csv
+    import io
+    buf = io.StringIO(newline="")
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(CARDS_CSV_FIELDS)
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        writer.writerow([str(item.get(k) or "") for k in CARDS_CSV_FIELDS])
+    return buf.getvalue()
+
+
 def _external_blocked_item(item: dict) -> dict:
     return {
         "id": _safe(item.get("id")),
