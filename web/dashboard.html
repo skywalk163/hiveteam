@@ -1170,6 +1170,19 @@
     <div class="biz-empty" id="bizEmptyState" hidden>暂无业务数据</div>
   </div>
 
+  <section class="biz-panel biz-ext-submissions" id="bizExtSubmissionsWrap" data-panel="external-submissions" aria-label="外网提交（只读）">
+    <div class="biz-section-head">
+      <h2>外网提交（只读）</h2>
+      <span class="biz-hint">只读列表 · 审核/导入请走 CLI/API</span>
+    </div>
+    <div class="biz-ext-token-row">
+      <input type="password" id="bizExtAdminToken" autocomplete="off" placeholder="管理员令牌（仅本页内存，不保存）" aria-label="管理员令牌">
+      <span class="biz-hint" id="bizExtTokenHint">粘贴令牌后回车加载；未提供令牌时显示空态</span>
+    </div>
+    <p class="biz-empty" id="bizExtSubmissionsEmpty">暂无外网提交（未配置管理令牌或接口暂不可用）</p>
+    <div id="bizExtSubmissionsList"></div>
+  </section>
+
   <div class="biz-drawer-mask" id="bizCardDrawer" hidden role="dialog" aria-modal="true" aria-labelledby="bizCardDrawerTitle">
     <div class="biz-drawer">
       <div class="biz-drawer-head">
@@ -4755,6 +4768,7 @@
     bindBusinessCardDetail();
     bizShareValue = bizShareFromUrl();
     bizTenantValue = bizTenantFromUrl();
+    initBizExternalSubmissions();
     renderBizTenant(null);
     if (bizShareValue) {
       var shareTenantSel = $("bizTenantSelect");
@@ -4823,6 +4837,101 @@
       // 接口没起：先用示例数据把页面点亮（不打 SSE，避免对不存在的 /api/stream 空转重连）
       loadDemo();
     });
+  }
+
+  /* T-1627：业务视图管理区只读「外网提交」列表（无写操作；审核/导入仍走 CLI/API） */
+  function bizExtFormatSize(n) {
+    var num = Number(n);
+    if (!isFinite(num) || num < 0) return "–";
+    if (num < 1024) return num + " B";
+    if (num < 1024 * 1024) return (num / 1024).toFixed(1) + " KB";
+    return (num / 1024 / 1024).toFixed(2) + " MB";
+  }
+
+  function renderBizExternalSubmissions(data) {
+    var list = $("bizExtSubmissionsList");
+    var empty = $("bizExtSubmissionsEmpty");
+    if (!list || !empty) return;
+    var rows = (data && Array.isArray(data.submissions)) ? data.submissions : [];
+    if (!rows.length) {
+      list.innerHTML = "";
+      empty.textContent = "暂无外网提交";
+      empty.hidden = false;
+      return;
+    }
+    empty.hidden = true;
+    list.innerHTML = '<table class="biz-ext-table"><thead><tr>' +
+      '<th>submission_id</th><th>card</th><th>agent</th><th>status</th><th>大小</th><th>时间</th>' +
+      '</tr></thead><tbody>' + rows.map(function (s) {
+        s = (s && typeof s === "object") ? s : {};
+        return '<tr>' +
+          '<td><code>' + esc(String(s.submission_id || "")) + '</code></td>' +
+          '<td>' + esc(String(s.card_id || "")) + '</td>' +
+          '<td>' + esc(String(s.agent_id || "")) + '</td>' +
+          '<td>' + esc(String(s.status || "")) + '</td>' +
+          '<td>' + esc(bizExtFormatSize(s.size)) + '</td>' +
+          '<td>' + esc(String(s.created_at || s.updated_at || "")) + '</td>' +
+          '</tr>';
+      }).join("") + '</tbody></table>';
+  }
+
+  function loadBizExternalSubmissions() {
+    var wrap = $("bizExtSubmissionsWrap");
+    var list = $("bizExtSubmissionsList");
+    var empty = $("bizExtSubmissionsEmpty");
+    var input = $("bizExtAdminToken");
+    if (!wrap) return Promise.resolve();
+    if (bizShareValue) {
+      wrap.hidden = true;
+      return Promise.resolve();
+    }
+    wrap.hidden = false;
+    var value = input ? String(input.value || "").trim() : "";
+    if (!value) {
+      if (list) list.innerHTML = "";
+      if (empty) {
+        empty.textContent = "暂无外网提交（未配置管理令牌）";
+        empty.hidden = false;
+      }
+      return Promise.resolve();
+    }
+    if (list) list.innerHTML = "";
+    if (empty) {
+      empty.textContent = "正在加载外网提交…";
+      empty.hidden = false;
+    }
+    return fetch("/api/agent/admin/submissions", {
+      cache: "no-store",
+      headers: {"Authorization": "Bearer " + value}
+    }).then(function (resp) {
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      return resp.json();
+    }).then(function (data) {
+      renderBizExternalSubmissions(data);
+    }).catch(function () {
+      if (list) list.innerHTML = "";
+      if (empty) {
+        empty.textContent = "暂无外网提交（令牌无效或接口暂不可用）";
+        empty.hidden = false;
+      }
+    });
+  }
+
+  function initBizExternalSubmissions() {
+    var wrap = $("bizExtSubmissionsWrap");
+    var input = $("bizExtAdminToken");
+    if (!wrap) return;
+    if (input && !input.getAttribute("data-bound")) {
+      input.setAttribute("data-bound", "1");
+      input.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          loadBizExternalSubmissions();
+        }
+      });
+      input.addEventListener("change", function () { loadBizExternalSubmissions(); });
+    }
+    loadBizExternalSubmissions();
   }
 
   /* T-1562：业务视图分享令牌只读状态区（内部接口，share 模式不展示） */
