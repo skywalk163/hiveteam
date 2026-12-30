@@ -46,8 +46,34 @@ def _resolve_now(now=None) -> datetime.datetime:
     return dt
 
 
-def prune_audit(audit_path, days, dry_run=True, now=None) -> dict:
-    """按天数清理审计文件；返回统计字典（dry_run 时不写文件）。"""
+class ArchiveWriteError(RuntimeError):
+    """归档写入失败：此时绝不裁剪原审计文件。"""
+
+
+def _write_archive(archive_path, records, archived_at) -> None:
+    """原子写归档 JSONL；每条附 archived_at。失败抛 ArchiveWriteError。"""
+    path = Path(str(archive_path))
+    lines = []
+    for rec in records:
+        row = dict(rec)
+        row["archived_at"] = archived_at
+        lines.append(json.dumps(row, ensure_ascii=False, sort_keys=True))
+    text = ("\n".join(lines) + "\n") if lines else ""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    except (OSError, ValueError) as exc:
+        raise ArchiveWriteError("archive_write_failed: %s" % exc) from exc
+
+
+def prune_audit(audit_path, days, dry_run=True, now=None, archive_path=None) -> dict:
+    """按天数清理审计文件；可选先把待删条目写归档 JSONL（含 archived_at）。
+
+    T-1561：归档先于裁剪；归档写失败抛 ArchiveWriteError，原审计文件保持不动。
+    dry_run 时既不写归档也不裁剪。
+    """
     try:
         days_val = int(days)
     except (TypeError, ValueError):
@@ -55,11 +81,14 @@ def prune_audit(audit_path, days, dry_run=True, now=None) -> dict:
     if days_val <= 0:
         raise ValueError("bad_days")
     path = Path(str(audit_path))
+    arch = str(archive_path or "").strip()
     base = {
         "schema": PRUNE_SCHEMA,
         "audit": str(path),
         "days": days_val,
         "dry_run": bool(dry_run),
+        "archive": arch or None,
+        "archived": 0,
         "total": 0,
         "keep": 0,
         "delete": 0,
@@ -75,6 +104,7 @@ def prune_audit(audit_path, days, dry_run=True, now=None) -> dict:
         return base
     total = keep = delete = skipped = 0
     kept_lines = []
+    deleted_rows = []
     for line in lines:
         if not line.strip():
             continue
@@ -94,17 +124,26 @@ def prune_audit(audit_path, days, dry_run=True, now=None) -> dict:
         # 「晚于 now-N 天」才保留：at <= cutoff 视为过期删除
         if at_dt <= cutoff:
             delete += 1
+            deleted_rows.append(rec)
         else:
             keep += 1
             kept_lines.append(line)
     if not dry_run:
+        # 先归档再裁剪：任何归档写失败都直接中断，不触碰原文件
+        if arch and deleted_rows:
+            archived_at = now_dt.astimezone().isoformat(timespec="seconds")
+            _write_archive(arch, deleted_rows, archived_at)
+            base["archived"] = len(deleted_rows)
         if kept_lines:
             text = "\n".join(kept_lines) + "\n"
         else:
             text = ""
         tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, path)
+        try:
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError as exc:
+            raise ArchiveWriteError("audit_write_failed: %s" % exc) from exc
     base.update({"total": total, "keep": keep, "delete": delete, "skipped": skipped})
     return base
 
@@ -113,6 +152,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="清理业务分享访问审计日志（按保留天数）")
     parser.add_argument("--audit", required=True, help="审计 JSONL 文件路径")
     parser.add_argument("--days", required=True, type=int, help="保留最近 N 天（正整数）")
+    parser.add_argument("--archive", default=None,
+                        help="待删条目归档 JSONL 路径（--apply 时先归档再裁剪；dry-run 不写）")
     parser.add_argument("--now", default=None,
                         help="基准时间 ISO8601（缺省当前时间；非法值 exit 2）")
     group = parser.add_mutually_exclusive_group()
@@ -141,7 +182,8 @@ def main(argv=None) -> int:
                 print("now 必须是 ISO8601 时间")
             return 2
     try:
-        out = prune_audit(args.audit, args.days, dry_run=dry_run, now=now_dt)
+        out = prune_audit(args.audit, args.days, dry_run=dry_run, now=now_dt,
+                          archive_path=args.archive)
     except ValueError as exc:
         if str(exc) == "bad_days":
             if args.json:
@@ -151,12 +193,20 @@ def main(argv=None) -> int:
                 print("days 必须是正整数")
             return 2
         raise
+    except ArchiveWriteError as exc:
+        if args.json:
+            print(json.dumps({"error": "archive_write_failed", "message": str(exc)},
+                             ensure_ascii=False))
+        else:
+            print("归档写失败，未裁剪：%s" % exc)
+        return 3
     if args.json:
         print(json.dumps(out, ensure_ascii=False))
     else:
         print(f"audit={out['audit']} days={out['days']} dry_run={out['dry_run']} "
               f"total={out['total']} keep={out['keep']} delete={out['delete']} "
-              f"skipped={out['skipped']}")
+              f"skipped={out['skipped']} archive={out.get('archive') or '-'} "
+              f"archived={out['archived']}")
     return 0
 
 
