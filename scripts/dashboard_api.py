@@ -2275,6 +2275,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/business/cards":
             self._handle_business_cards(parsed.query)
             return
+        if path == "/api/business/history/diff":
+            self._handle_business_history_diff(parsed.query)
+            return
         if path == "/api/business/history":
             self._handle_business_history(parsed.query)
             return
@@ -3093,6 +3096,52 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         self._send_json({"schema": _business_view.BUSINESS_CARD_SCHEMA,
                          "series": effective_series, "card": detail})
+
+    def _handle_business_history_diff(self, query=""):
+        """T-1566：周报历史 diff GET /api/business/history/diff?from=<week>&to=<week>[&series=]。
+
+        对比两份归档周报，返回卡总数/done/blocked/demo 覆盖率变化与新增完成卡号；
+        缺周 404 history_not_found；非法 week 400 bad_week；share → 403 audit_forbidden；
+        缺 series 400 series_required；tenant 沿用既有口径；既有 history 接口不变。
+        """
+        qs = parse_qs(query or "", keep_blank_values=True)
+        if "share" in qs:
+            self._send_json({"error": "audit_forbidden"}, code=403)
+            return
+        import business_view as _business_view
+        raw_series = (qs.get("series") or [""])[0].strip()
+        w_from = (qs.get("from") or [""])[0].strip()
+        w_to = (qs.get("to") or [""])[0].strip()
+        if not raw_series:
+            self._send_json({"error": "series_required"}, code=400)
+            return
+        if not _business_view.REPORT_SERIES_RE.fullmatch(raw_series):
+            self._send_error_json(400, "bad_series",
+                                  "series 参数不合法（小写字母/数字/连字符，1-32 位）")
+            return
+        if not w_from or not w_to:
+            self._send_json({"error": "bad_request"}, code=400)
+            return
+        if (not _business_view.REPORT_WEEK_RE.fullmatch(w_from)
+                or not _business_view.REPORT_WEEK_RE.fullmatch(w_to)):
+            self._send_json({"error": "bad_week"}, code=400)
+            return
+        tenant_id = (qs.get("tenant") or [""])[0].strip()
+        if tenant_id:
+            scope = _business_view.resolve_tenant_scope(tenant_id, raw_series)
+            if not scope.get("ok"):
+                if scope.get("error") == "tenant_not_found":
+                    self._send_json({"error": "tenant_not_found"}, code=404)
+                else:
+                    self._send_json({"error": "tenant_scope_denied"}, code=403)
+                return
+        try:
+            payload = _business_view.diff_report_weeks(raw_series, w_from, w_to)
+        except ValueError as exc:
+            self._send_json({"error": str(exc)},
+                            code=404 if str(exc) == "history_not_found" else 400)
+            return
+        self._send_json(payload)
 
     def _handle_business_history(self, query=""):
         """T-1459：业务周报历史 GET /api/business/history?series=<组>[&week=YYYY-Www][&limit=N]。
