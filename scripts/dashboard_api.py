@@ -2275,6 +2275,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/business/history":
             self._handle_business_history(parsed.query)
             return
+        if path == "/api/business/share/tokens":
+            self._handle_business_share_tokens(parsed.query)
+            return
         if path == "/api/business/share/stats":
             self._handle_business_share_stats(parsed.query)
             return
@@ -2798,6 +2801,39 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         import business_openapi as _business_openapi
         self._send_json(_business_openapi.build_openapi())
+
+    def _handle_business_share_tokens(self, query=""):
+        """T-1562：只读分享令牌状态 GET /api/business/share/tokens?series=<组>[&tenant=]。
+
+        返回 schema hiveteam.business-share-tokens/v1：jti 脱敏、状态
+        active/expired/revoked、expires_at、created_at；不含签名 secret 或令牌正文。
+        任何带 share → 403 audit_forbidden；缺 series → 400 series_required；
+        非法 series → 400 bad_series；非法 tenant 按既有口径。
+        """
+        qs = parse_qs(query or "", keep_blank_values=True)
+        if "share" in qs:
+            self._send_json({"error": "audit_forbidden"}, code=403)
+            return
+        import business_view as _business_view
+        import business_share as _business_share
+        series = (qs.get("series") or [""])[0].strip()
+        if not series:
+            self._send_json({"error": "series_required"}, code=400)
+            return
+        if not _business_view.REPORT_SERIES_RE.fullmatch(series):
+            self._send_error_json(400, "bad_series",
+                                  "series 参数不合法（小写字母/数字/连字符，1-32 位）")
+            return
+        tenant_id = (qs.get("tenant") or [""])[0].strip()
+        if tenant_id:
+            scope = _business_view.resolve_tenant_scope(tenant_id, series)
+            if not scope.get("ok"):
+                if scope.get("error") == "tenant_not_found":
+                    self._send_json({"error": "tenant_not_found"}, code=404)
+                else:
+                    self._send_json({"error": "tenant_scope_denied"}, code=403)
+                return
+        self._send_json(_business_share.list_token_status(series))
 
     def _handle_business_share_stats(self, query=""):
         """T-1464：分享访问统计 GET /api/business/share/stats?series=<组>。

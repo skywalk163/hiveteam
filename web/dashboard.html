@@ -1155,6 +1155,13 @@
     <div class="biz-glossary-wrap" id="bizAuditWrap" hidden></div>
 
     <div class="biz-glossary-wrap" id="bizSubscriptionsWrap" hidden></div>
+    <div class="biz-share-tokens" id="bizTokensWrap" hidden aria-label="分享令牌状态">
+      <div class="biz-section-head">
+        <h2>分享令牌状态</h2>
+        <span class="biz-hint">只读 · 仅显示脱敏标识与有效/过期/吊销状态</span>
+      </div>
+      <div id="bizTokenList"></div>
+    </div>
 
     <div class="biz-glossary-wrap" id="bizDiffWrap" hidden></div>
 
@@ -4554,6 +4561,7 @@
       if ($("bizCardsStateSelect")) $("bizCardsStateSelect").value = "";
     }
     loadBusinessCards(groupName);
+    loadBusinessShareTokens(groupName);
     var empty = d.empty === true &&
       !(d.ready || []).length && !(d.blocked || []).length && !(d.out_of_scope || []).length;
     if ($("bizEmptyState")) $("bizEmptyState").hidden = !empty;
@@ -4566,7 +4574,7 @@
     if (content) content.hidden = false;
     var head = $("bizGroupHead");
     if (head) head.hidden = true;
-    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizHealthBar", "bizMetricsBar", "bizSubscriptionsWrap", "bizHealthTrend", "bizCardsSearchWrap"].forEach(function (id) {
+    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizHealthBar", "bizMetricsBar", "bizSubscriptionsWrap", "bizHealthTrend", "bizCardsSearchWrap", "bizTokensWrap"].forEach(function (id) {
       var el = $(id);
       if (el) el.hidden = true;
     });
@@ -4583,7 +4591,7 @@
     if (content) content.hidden = false;
     var head = $("bizGroupHead");
     if (head) head.hidden = true;
-    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizHealthBar", "bizMetricsBar", "bizSubscriptionsWrap", "bizHealthTrend", "bizCardsSearchWrap"].forEach(function (id) {
+    ["bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizHealthBar", "bizMetricsBar", "bizSubscriptionsWrap", "bizHealthTrend", "bizCardsSearchWrap", "bizTokensWrap"].forEach(function (id) {
       var el = $(id);
       if (el) el.hidden = true;
     });
@@ -4609,7 +4617,7 @@
       bizSetStatus("数据暂时读不到");
       var content = $("bizContent");
       if (content) content.hidden = false;
-      ["bizGroupHead", "bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizHealthBar", "bizMetricsBar", "bizSubscriptionsWrap", "bizHealthTrend", "bizCardsSearchWrap"].forEach(function (id) {
+      ["bizGroupHead", "bizQValidating", "bizQReady", "bizQBlocked", "bizOutOfScope", "bizChanges", "bizGlossaryWrap", "bizAuditWrap", "bizDiffWrap", "bizHistoryWrap", "bizHealthBar", "bizMetricsBar", "bizSubscriptionsWrap", "bizHealthTrend", "bizCardsSearchWrap", "bizTokensWrap"].forEach(function (id) {
         var el = $(id);
         if (el) el.hidden = true;
       });
@@ -4749,6 +4757,43 @@
       }
       // 接口没起：先用示例数据把页面点亮（不打 SSE，避免对不存在的 /api/stream 空转重连）
       loadDemo();
+    });
+  }
+
+  /* T-1562：业务视图分享令牌只读状态区（内部接口，share 模式不展示） */
+  function renderBusinessShareTokens(data) {
+    var wrap = $("bizTokensWrap");
+    var list = $("bizTokenList");
+    if (!wrap || !list) return;
+    if (bizShareValue) { wrap.hidden = true; list.innerHTML = ""; return; }
+    var tokens = (data && Array.isArray(data.tokens)) ? data.tokens : [];
+    if (!tokens.length) {
+      list.innerHTML = '<p class="biz-empty">当前组暂无分享令牌记录</p>';
+    } else {
+      list.innerHTML = '<ul class="biz-token-status">' + tokens.map(function (t) {
+        var label = t.status === "active" ? "有效" : (t.status === "revoked" ? "已吊销" : "已过期");
+        var cls = "biz-token-" + String(t.status || "").replace(/[^a-z]/gi, "");
+        return '<li class="' + cls + '"><code>' + esc(String(t.jti_masked || "****")) +
+          '</code><span class="biz-hint">' + label +
+          (t.created_at ? ' · 创建于 ' + esc(String(t.created_at)) : '') +
+          (t.expires_at ? ' · 到期 ' + esc(String(t.expires_at)) : '') +
+          '</span></li>';
+      }).join("") + '</ul>';
+    }
+    wrap.hidden = false;
+  }
+
+  function loadBusinessShareTokens(series) {
+    var wrap = $("bizTokensWrap");
+    if (!wrap) return Promise.resolve();
+    if (bizShareValue || !series) {
+      wrap.hidden = true;
+      if ($("bizTokenList")) $("bizTokenList").innerHTML = "";
+      return Promise.resolve();
+    }
+    var url = bizWithTenant("/api/business/share/tokens?series=" + encodeURIComponent(series));
+    return bizFetch(url).then(renderBusinessShareTokens).catch(function () {
+      wrap.hidden = true;
     });
   }
 

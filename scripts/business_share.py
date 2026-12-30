@@ -581,6 +581,62 @@ def list_shares(ledger_path=None) -> list:
     return [row for row in ledger.get("shares", []) if isinstance(row, dict)]
 
 
+TOKEN_STATUS_SCHEMA = "hiveteam.business-share-tokens/v1"
+
+
+def mask_jti(jti) -> str:
+    """脱敏 jti：仅保留前 6 后 4 位，中间以 **** 替代。"""
+    text = str(jti or "")
+    if len(text) <= 8:
+        return "****"
+    return text[:6] + "****" + text[-4:]
+
+
+def _iso_from_ts(value) -> str:
+    if value in (None, ""):
+        return ""
+    try:
+        ts = float(value)
+    except (TypeError, ValueError):
+        return ""
+    try:
+        return datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc).isoformat(
+            timespec="seconds").replace("+00:00", "Z")
+    except (OverflowError, OSError, ValueError):
+        return ""
+
+
+def list_token_status(series, ledger_path=None, revoked_path=None, now=None) -> dict:
+    """T-1562：只读分享令牌状态总览（jti 脱敏；不含 token/secret/label）。"""
+    name = str(series or "").strip()
+    now_ts = float(now if now is not None else current_time())
+    try:
+        shares = list_shares(ledger_path)
+        revoked = load_revoked(revoked_path)
+    except BusinessShareError:
+        shares, revoked = [], {}
+    tokens = []
+    for row in shares:
+        if str(row.get("series") or "") != name:
+            continue
+        jti = str(row.get("jti") or "")
+        revoked_hit = (bool(revoked.get(jti)) if isinstance(revoked, dict) else False) \
+            or row.get("revoked_at") not in (None, "")
+        exp = row.get("exp")
+        try:
+            expired = exp is not None and float(exp) <= now_ts
+        except (TypeError, ValueError):
+            expired = False
+        status = "revoked" if revoked_hit else ("expired" if expired else "active")
+        tokens.append({
+            "jti_masked": mask_jti(jti),
+            "status": status,
+            "expires_at": _iso_from_ts(exp),
+            "created_at": _iso_from_ts(row.get("iat")),
+        })
+    return {"schema": TOKEN_STATUS_SCHEMA, "series": name, "tokens": tokens}
+
+
 # --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
