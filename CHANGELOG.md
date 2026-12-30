@@ -2,6 +2,13 @@
 
 只记「行为变了」的改动；纯文档整理不进来。格式：`类型(卡号): 一句话`，后面跟一句「为什么」。
 
+## 2026-12-30（0.8.1 收官发布）
+
+- `release(FDE v0.8 / R238)`：hiveteam 收官小版本，`bridge/hive_buzz_bridge.py` 的 `VERSION` 由 0.8.0 递增为 **0.8.1**，`--version` 输出同步；client/comms 等其它 VERSION 常量保持各自独立版本不动。
+  为什么：第十轮收官按约定四仓 patch +0.0.1，便于定位发布版本与桥接进程版本。
+- `docs/verify(FDE v0.7 收口)`：本版涵盖 FDE v0.7 已合入的外网 Agent 网关能力（令牌哈希鉴权/限流/审计、任务 feed、预留、提交包上传/查询/取消、artifact 指针 API、admin 审核、CLI 与审核面板、post-release 核验），以及安全加固/安全文档与部署核验记录（T-1616 ~ T-1655 系列）。
+  为什么：收官版需要一份与代码一致的发布说明，历史 docs 中的 0.8.0 引用如实保留不改。
+
 ## 2026-12-16
 
 - `feat(T-0922)`：省时账本：任务卡可选 `est_saved_minutes`（正整数，1..10080）+ 必填 `est_basis`（≤200 字符口径）；`dashboard_api` 新增 `SavedTimeIndex`（只读 tasks 卡面，TTL 60s）与 `/api/summary.saved_time`（`saved_minutes_total` / `saved_hours_total` / `cards_with_estimate` / `cards_done` / `coverage` / `basis` / `note`），仅统计 done 且字段齐全的卡，无估算时零值 + `basis:"no_estimates"`；`dashboard.html` 新增「已记录节省 N 小时（覆盖 X/Y 张完成卡）」账本条与 N=0 空态，`report.html` 同步展示/导出；`value.html` 注明计算器为估算示例、与真实账本分开；新增 `scripts/backfill_saved_estimates.py`（默认 dry-run，`--apply` 才写，统一示例口径「非实测」）。判据：`python -m pytest -q tests/test_saved_time.py tests/test_dashboard_api.py tests/test_dashboard_html.py`。

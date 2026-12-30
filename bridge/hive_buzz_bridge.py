@@ -49,7 +49,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 CONTRACT_VERSION = "hive.v0"
 
 # 契约校验时把事件类型落到 schema 的具体分支，报错才能点到字段
