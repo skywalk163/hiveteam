@@ -43,7 +43,7 @@ BACKUP_ROOT="${BACKUP_ROOT:-$API_DIR/.deploy-backups}"
 FILES=(scripts/dashboard_api.py scripts/agent_inbox.py scripts/agent_token.py scripts/agent_quota.py
        scripts/public_projection.py scripts/business_view.py scripts/business_share.py
        scripts/business_snapshot.py scripts/business_notify.py
-       scripts/business_audit_prune.py scripts/business_openapi.py
+       scripts/business_audit_prune.py scripts/business_openapi.py scripts/business_ops.py
        scripts/proposals_api.py
        scripts/proposal_intake.py scripts/validate_contract.py
        config/business-status-map.json config/tenants.json
@@ -76,6 +76,12 @@ FILES=(scripts/dashboard_api.py scripts/agent_inbox.py scripts/agent_token.py sc
 #   （GET /api/business/openapi lazy import 生成 OpenAPI 文档），随看板落到
 #   $API_DIR/scripts/；其余 v0.5 改动在既有 business_view.py / business_share.py /
 #   business_audit_prune.py / business_notify.py / web/dashboard.html 内。
+# T-1570（业务视图 v0.6）：
+#   按 dashboard_api 本地 import 闭包补齐新增的 scripts/business_ops.py
+#   （GET /api/business/ops lazy import 生成运营总览），随看板一起落到
+#   $API_DIR/scripts/；其余 v0.6 改动在既有 business_view.py /
+#   business_share.py / business_notify.py / business_audit_prune.py /
+#   web/dashboard.html 内。
 
 SRC=""
 STAGE=""
@@ -231,6 +237,8 @@ targets_for() {
     scripts/business_audit_prune.py) printf '%s\n' "$API_DIR/scripts/business_audit_prune.py" ;;
     # T-1511：/api/business/openapi lazy import business_openapi，必须随看板一起发。
     scripts/business_openapi.py)    printf '%s\n' "$API_DIR/scripts/business_openapi.py" ;;
+    # T-1570：/api/business/ops lazy import business_ops，必须随看板一起发。
+    scripts/business_ops.py)        printf '%s\n' "$API_DIR/scripts/business_ops.py" ;;
     config/tenants.json)          printf '%s\n' "$API_DIR/config/tenants.json" ;;
     scripts/proposals_api.py)     printf '%s\n' "$API_DIR/scripts/proposals_api.py" ;;
     scripts/proposal_intake.py)   printf '%s\n' "$API_DIR/scripts/proposal_intake.py" ;;
