@@ -26,15 +26,19 @@
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
+import io
 import json
 import math
 import os
 import re
 import secrets
+import stat
 import threading
 import time
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -70,6 +74,15 @@ RESERVATIONS_SCHEMA = "hiveteam.agent.reservations/v1"
 RESERVATION_SCHEMA = "hiveteam.agent.reservation/v1"
 RESERVE_TTL_ENV = "HIVE_AGENT_RESERVE_TTL"
 MAX_RESERVE_TTL_S = 86400
+SUBMISSION_SCHEMA = "hiveteam.agent.submission/v1"
+SUBMISSIONS_SCHEMA = "hiveteam.agent.submissions/v1"
+MAX_SUBMIT_BYTES_ENV = "HIVE_AGENT_MAX_SUBMIT_BYTES"
+DEFAULT_MAX_SUBMIT_BYTES = 5 * 1024 * 1024
+MAX_ZIP_ENTRIES_ENV = "HIVE_AGENT_MAX_ZIP_ENTRIES"
+DEFAULT_MAX_ZIP_ENTRIES = 1000
+MAX_ZIP_UNCOMPRESSED_ENV = "HIVE_AGENT_MAX_ZIP_UNCOMPRESSED_BYTES"
+DEFAULT_MAX_ZIP_UNCOMPRESSED = 50 * 1024 * 1024
+SUBMISSION_ID_RE = re.compile(r"^sub_[A-Za-z0-9]{8,64}$")
 
 _STATE_LABELS = {
     "ready": "ready",
@@ -692,6 +705,269 @@ def cancel_reservation(card_id, agent_id, *, reservation_id=None, runtime_dir=No
 
 
 # --------------------------------------------------------------------------- #
+# 提交包（T-1619）：上传 zip/git bundle/patch，落本机 runtime/external_inbox
+# --------------------------------------------------------------------------- #
+def max_submit_bytes() -> int:
+    raw = (os.environ.get(MAX_SUBMIT_BYTES_ENV) or "").strip()
+    if raw:
+        try:
+            val = int(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    return DEFAULT_MAX_SUBMIT_BYTES
+
+
+def max_zip_entries() -> int:
+    raw = (os.environ.get(MAX_ZIP_ENTRIES_ENV) or "").strip()
+    if raw:
+        try:
+            val = int(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    return DEFAULT_MAX_ZIP_ENTRIES
+
+
+def max_zip_uncompressed_bytes() -> int:
+    raw = (os.environ.get(MAX_ZIP_UNCOMPRESSED_ENV) or "").strip()
+    if raw:
+        try:
+            val = int(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    return DEFAULT_MAX_ZIP_UNCOMPRESSED
+
+
+def validate_sha256(value, field: str = "sha256") -> str:
+    """规范化并校验 64 位十六进制 sha256；非法 → 400 bad_sha256。"""
+    text = str(value or "").strip()
+    if text.lower().startswith("sha256:"):
+        text = text[len("sha256:"):]
+    text = text.lower()
+    if not SHA256_RE.fullmatch(text):
+        raise GatewayError(400, "bad_sha256", f"{field} 必须是 64 位十六进制")
+    return text
+
+
+def submission_paths(submission_id, runtime_dir=None):
+    sid = str(submission_id or "")
+    if not SUBMISSION_ID_RE.fullmatch(sid):
+        raise GatewayError(404, "not_found", "提交不存在")
+    base = external_inbox_dir(runtime_dir)
+    return base / (sid + ".zip"), base / (sid + ".json")
+
+
+def load_submission_meta(submission_id, runtime_dir=None):
+    try:
+        _zip_path, meta_path = submission_paths(submission_id, runtime_dir)
+    except GatewayError:
+        return None
+    data = read_json_file(meta_path, None)
+    if not isinstance(data, dict):
+        return None
+    if data.get("schema") != SUBMISSION_SCHEMA:
+        return None
+    if str(data.get("submission_id") or "") != str(submission_id or ""):
+        return None
+    return data
+
+
+def list_submission_metas(runtime_dir=None, *, status=None) -> list:
+    """列出收件箱内全部提交元数据（内部审核/CLI 用；外网查询需自行按 agent 过滤）。"""
+    inbox = external_inbox_dir(runtime_dir)
+    rows = []
+    try:
+        files = sorted(inbox.glob("*.json"))
+    except OSError:
+        return []
+    for fp in files:
+        data = read_json_file(fp, None)
+        if not isinstance(data, dict) or data.get("schema") != SUBMISSION_SCHEMA:
+            continue
+        if status and str(data.get("status") or "") != str(status):
+            continue
+        rows.append(data)
+    rows.sort(key=lambda r: (str(r.get("created_at") or ""), str(r.get("submission_id") or "")))
+    return rows
+
+
+def _zip_name_unsafe(name: str) -> bool:
+    if not name or "\x00" in name:
+        return True
+    norm = name.replace("\\", "/")
+    if norm.startswith("/"):
+        return True
+    if re.match(r"^[A-Za-z]:", norm):
+        return True
+    parts = norm.split("/")
+    return any(part == ".." for part in parts)
+
+
+def validate_zip_bytes(data: bytes, *, max_bytes=None) -> dict:
+    """校验提交 zip 的安全基线：非空、无路径穿越/符号链接、解压前大小与条目数限制。"""
+    limit = int(max_bytes) if max_bytes is not None else max_submit_bytes()
+    if not data:
+        raise GatewayError(400, "empty_submission", "提交包为空")
+    if len(data) > limit:
+        raise GatewayError(413, "body_too_large", f"提交包超过上限 {limit} 字节")
+    bio = io.BytesIO(data)
+    if not zipfile.is_zipfile(bio):
+        raise GatewayError(400, "bad_archive", "提交包必须是 zip（可内含 git bundle 或 unified patch）")
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except (zipfile.BadZipFile, OSError, ValueError):
+        raise GatewayError(400, "bad_archive", "zip 无法解析")
+    types = set()
+    total = 0
+    with zf:
+        infos = zf.infolist()
+        if not infos:
+            raise GatewayError(400, "empty_archive", "zip 是空包")
+        if len(infos) > max_zip_entries():
+            raise GatewayError(400, "zip_bomb", "zip 条目数超过上限")
+        has_file = False
+        max_unc = max_zip_uncompressed_bytes()
+        for info in infos:
+            if _zip_name_unsafe(info.filename):
+                raise GatewayError(400, "path_traversal", "zip 内存在路径穿越或绝对路径")
+            mode = (info.external_attr >> 16) & 0xFFFF
+            if stat.S_ISLNK(mode):
+                raise GatewayError(400, "symlink_not_allowed", "zip 内不允许符号链接")
+            if info.flag_bits & 0x1:
+                raise GatewayError(400, "encrypted_zip", "不支持加密 zip")
+            size = int(info.file_size or 0)
+            if size < 0 or size > max_unc:
+                raise GatewayError(400, "zip_bomb", "zip 单条目解压大小超过上限")
+            total += size
+            if total > max_unc:
+                raise GatewayError(400, "zip_bomb", "zip 解压总大小超过上限")
+            if not info.is_dir():
+                has_file = True
+                lower = info.filename.lower()
+                if lower.endswith(".bundle"):
+                    types.add("git_bundle")
+                elif lower.endswith(".patch") or lower.endswith(".diff"):
+                    types.add("patch")
+        if not has_file:
+            raise GatewayError(400, "empty_archive", "zip 内没有文件")
+        try:
+            bad = zf.testzip()
+        except (zipfile.BadZipFile, OSError, ValueError, RuntimeError):
+            raise GatewayError(400, "bad_archive", "zip 损坏")
+        if bad is not None:
+            raise GatewayError(400, "bad_archive", "zip CRC 校验失败")
+    if "git_bundle" in types:
+        bundle_type = "git_bundle"
+    elif "patch" in types:
+        bundle_type = "patch"
+    else:
+        bundle_type = "zip"
+    return {"bundle_type": bundle_type, "entries": len(infos), "uncompressed_size": total}
+
+
+def check_submission_card(cards, card_id, agent_id, *, runtime_dir=None, now=None):
+    """提交前置校验：卡存在(404)、ready(409)、有本 agent 未过期预约(409)。"""
+    card_id = str(card_id or "").strip()
+    card = cards.get(card_id) if isinstance(cards, dict) else None
+    if not isinstance(card, dict):
+        raise GatewayError(404, "not_found", "任务不存在")
+    state = str(card.get("state") or "").strip().lower()
+    if state != "ready":
+        raise GatewayError(409, "card_not_available", "任务当前不可提交")
+    now_ts = current_time(now)
+    with _FILE_LOCK:
+        data = _load_reservations_unlocked(runtime_dir)
+        changed = _refresh_reservations_unlocked(data, now_ts)
+        if changed:
+            _save_reservations_unlocked(data, runtime_dir)
+        active = [rec for rec in (data.get("reservations") or [])
+                  if isinstance(rec, dict) and rec.get("card_id") == card_id
+                  and _is_active_reservation(rec, now_ts)]
+    if not active:
+        raise GatewayError(409, "reservation_required", "提交前需先预约该任务")
+    mine = [rec for rec in active if rec.get("agent_id") == str(agent_id or "")]
+    if not mine:
+        raise GatewayError(409, "reserved_by_other", "任务已被其他 agent 预约")
+    return card
+
+
+def create_submission(cards, card_id, agent_id, base, sha256_value, message, data,
+                      *, runtime_dir=None, now=None, max_bytes=None):
+    """校验并保存提交包；同 agent+card+sha256+base 重复提交幂等返回旧记录。
+
+    返回 (metadata, replayed: bool)。
+    """
+    card_id = str(card_id or "").strip()
+    agent_id = str(agent_id or "").strip()
+    base = str(base or "").strip()
+    message = str(message or "").strip()
+    if not AGENT_ID_RE.fullmatch(card_id):
+        raise GatewayError(400, "bad_card_id", "卡号不合法")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,127}", base) or ".." in base:
+        raise GatewayError(400, "bad_base", "base 不合法")
+    if not message or len(message) > 1000:
+        raise GatewayError(400, "bad_message", "message 长度必须在 1..1000")
+    sha = validate_sha256(sha256_value, "X-Hive-Sha256")
+    limit = int(max_bytes) if max_bytes is not None else max_submit_bytes()
+    if not data:
+        raise GatewayError(400, "empty_submission", "提交包为空")
+    if len(data) > limit:
+        raise GatewayError(413, "body_too_large", f"提交包超过上限 {limit} 字节")
+    actual = sha256_hex(data)
+    if not hmac.compare_digest(actual, sha):
+        raise GatewayError(400, "sha_mismatch", "X-Hive-Sha256 与提交包内容不一致")
+    info = validate_zip_bytes(data, max_bytes=limit)
+    now_ts = current_time(now)
+    with _FILE_LOCK:
+        for old in list_submission_metas(runtime_dir):
+            if (str(old.get("agent_id") or "") == agent_id
+                    and str(old.get("card_id") or "") == card_id
+                    and str(old.get("sha256") or "") == sha
+                    and str(old.get("base") or "") == base):
+                return dict(old), True
+        check_submission_card(cards, card_id, agent_id, runtime_dir=runtime_dir, now=now_ts)
+        sid = "sub_" + secrets.token_hex(12)
+        zip_path, meta_path = submission_paths(sid, runtime_dir)
+        meta = {
+            "schema": SUBMISSION_SCHEMA,
+            "submission_id": sid,
+            "card_id": card_id,
+            "agent_id": agent_id,
+            "base": base,
+            "sha256": sha,
+            "size": len(data),
+            "message": message,
+            "bundle_type": info["bundle_type"],
+            "status": "pending_review",
+            "created_at": iso_time(now_ts),
+            "review_by": "",
+            "review_at": "",
+            "review_note": "",
+        }
+        meta_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_zip = zip_path.with_name(zip_path.name + f".tmp.{os.getpid()}.{threading.get_ident()}")
+        tmp_zip.write_bytes(data)
+        os.replace(tmp_zip, zip_path)
+        try:
+            atomic_write_json(meta_path, meta)
+        except OSError:
+            try:
+                zip_path.unlink()
+            except OSError:
+                pass
+            raise GatewayError(500, "storage_error", "提交包落盘失败")
+    audit_event("agent.submission.create", agent_id=agent_id, ok=True, card_id=card_id,
+                submission_id=sid, sha256=sha, size=len(data), base=base,
+                bundle_type=meta["bundle_type"])
+    return meta, False
+
+
+# --------------------------------------------------------------------------- #
 # 任务投影（外部安全字段）
 # --------------------------------------------------------------------------- #
 def project_task(card: dict) -> dict:
@@ -792,4 +1068,8 @@ __all__ = [
     "list_tasks", "get_task",
     "RESERVATIONS_SCHEMA", "RESERVATION_SCHEMA", "RESERVE_TTL_ENV",
     "reservations_path", "reserve_task", "list_reservations", "cancel_reservation",
+    "SUBMISSION_SCHEMA", "SUBMISSIONS_SCHEMA", "MAX_SUBMIT_BYTES_ENV",
+    "max_submit_bytes", "validate_sha256", "submission_paths",
+    "load_submission_meta", "list_submission_metas", "validate_zip_bytes",
+    "check_submission_card", "create_submission",
 ]

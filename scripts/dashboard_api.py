@@ -4088,6 +4088,126 @@ class DashboardHandler(BaseHTTPRequestHandler):
             raise _gw.GatewayError(400, "bad_json", "body 必须是 JSON 对象")
         return obj
 
+    def _agent_header_text(self, name):
+        """取请求头并按 UTF-8 兜底解码（http.server 默认按 latin-1 读）。"""
+        raw = self.headers.get(name)
+        if raw is None:
+            return ""
+        try:
+            return raw.encode("latin-1").decode("utf-8").strip()
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            return str(raw).strip()
+
+    def _agent_read_body(self, max_bytes):
+        """流式读取外网提交 body，超限提前 413 并截断（不把超大包读进内存）。"""
+        import agent_gateway as _gw
+        raw_cl = self.headers.get("Content-Length")
+        if raw_cl in (None, ""):
+            raise _gw.GatewayError(400, "content_length_required", "需要 Content-Length")
+        try:
+            length = int(raw_cl)
+        except ValueError:
+            raise _gw.GatewayError(400, "bad_content_length", "Content-Length 非法")
+        if length < 0:
+            raise _gw.GatewayError(400, "bad_content_length", "Content-Length 非法")
+        if length > max_bytes:
+            self.close_connection = True
+            raise _gw.GatewayError(413, "body_too_large", f"body 超过上限 {max_bytes} 字节")
+        if length == 0:
+            return b""
+        chunks = []
+        remaining = length
+        total = 0
+        while remaining > 0:
+            chunk = self.rfile.read(min(remaining, 65536))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                self.close_connection = True
+                raise _gw.GatewayError(413, "body_too_large", f"body 超过上限 {max_bytes} 字节")
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+
+    def _handle_agent_submissions_post(self, query=""):
+        """T-1619：POST /api/agent/submissions（zip/git bundle + manifest 头校验）。"""
+        import base64
+        import agent_gateway as _gw
+        path = "/api/agent/submissions"
+        auth = self._agent_gateway_auth(["submissions:write"], path, method="POST")
+        if auth is None:
+            return
+        try:
+            card = self._agent_header_text("X-Hive-Card")
+            agent_hdr = self._agent_header_text("X-Hive-Agent")
+            base = self._agent_header_text("X-Hive-Base")
+            sha_hdr = self._agent_header_text("X-Hive-Sha256")
+            message = self._agent_header_text("X-Hive-Message")
+            required = (
+                ("X-Hive-Card", card), ("X-Hive-Agent", agent_hdr),
+                ("X-Hive-Base", base), ("X-Hive-Sha256", sha_hdr),
+                ("X-Hive-Message", message),
+            )
+            missing = [name for name, val in required if not val]
+            if missing:
+                raise _gw.GatewayError(400, "missing_header",
+                                       "缺少必填头: " + ", ".join(missing))
+            if agent_hdr != auth["agent_id"]:
+                raise _gw.GatewayError(403, "agent_mismatch",
+                                       "X-Hive-Agent 与令牌身份不一致")
+            # sha 格式在读 body 前先拒
+            _gw.validate_sha256(sha_hdr, "X-Hive-Sha256")
+            max_bytes = _gw.max_submit_bytes()
+            ctype = (self.headers.get("Content-Type") or "").lower()
+            is_json = "application/json" in ctype
+            wire_max = int(max_bytes * 4 / 3) + 4096 if is_json else max_bytes
+            raw = self._agent_read_body(wire_max)
+            data = raw
+            if is_json:
+                try:
+                    obj = json.loads(raw.decode("utf-8"))
+                except (ValueError, UnicodeDecodeError):
+                    raise _gw.GatewayError(400, "bad_json", "body 必须是合法 JSON")
+                if not isinstance(obj, dict):
+                    raise _gw.GatewayError(400, "bad_json", "body 必须是 JSON 对象")
+                b64 = obj.get("content_base64")
+                if b64 is None:
+                    b64 = obj.get("zip_base64")
+                if not isinstance(b64, str) or not b64.strip():
+                    raise _gw.GatewayError(400, "bad_json", "缺少 content_base64")
+                try:
+                    data = base64.b64decode(b64, validate=True)
+                except Exception:  # noqa: BLE001
+                    raise _gw.GatewayError(400, "bad_base64", "content_base64 不是合法 base64")
+                if len(data) > max_bytes:
+                    raise _gw.GatewayError(413, "body_too_large",
+                                           f"提交包超过上限 {max_bytes} 字节")
+            cards = self._agent_gateway_cards()
+            meta, replayed = _gw.create_submission(
+                cards, card, auth["agent_id"], base, sha_hdr, message, data,
+                runtime_dir=getattr(self.server, "agent_runtime_dir", "") or None,
+                max_bytes=max_bytes,
+            )
+            url = "/api/agent/submissions/" + meta["submission_id"]
+            payload = {
+                "schema": _gw.SUBMISSION_SCHEMA,
+                "submission_id": meta["submission_id"],
+                "status": meta["status"],
+                "url": url,
+                "replayed": bool(replayed),
+                "submission": meta,
+            }
+            headers = {"Location": url}
+            if replayed:
+                headers["Idempotent-Replayed"] = "true"
+            self._send_json(payload, code=200 if replayed else 201, headers=headers)
+        except _gw.GatewayError as exc:
+            _gw.audit_event("agent.submission.create.denied", agent_id=auth["agent_id"],
+                            ok=False, reason=exc.error, method="POST", path=path,
+                            card_id=self._agent_header_text("X-Hive-Card")[:64])
+            self._send_agent_error(exc.status, exc.error, exc.detail)
+
     def _agent_gateway_card_or_error(self, cards, card_id):
         """校验卡存在且 ready；不存在 404，非 ready 409。"""
         import agent_gateway as _gw
@@ -4159,6 +4279,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         path = unquote(parsed.path or "/")
         if len(path) > 1 and path.endswith("/"):
             path = path.rstrip("/")
+        if path == "/api/agent/submissions":
+            self._handle_agent_submissions_post(parsed.query)
+            return
         if path.startswith("/api/agent/tasks/"):
             self._handle_agent_tasks_post(path, parsed.query)
             return
