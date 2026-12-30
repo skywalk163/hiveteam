@@ -83,6 +83,11 @@ DEFAULT_MAX_ZIP_ENTRIES = 1000
 MAX_ZIP_UNCOMPRESSED_ENV = "HIVE_AGENT_MAX_ZIP_UNCOMPRESSED_BYTES"
 DEFAULT_MAX_ZIP_UNCOMPRESSED = 50 * 1024 * 1024
 SUBMISSION_ID_RE = re.compile(r"^sub_[A-Za-z0-9]{8,64}$")
+ARTIFACT_SCHEMA = "hiveteam.agent.artifact/v1"
+ARTIFACTS_SCHEMA = "hiveteam.agent.artifacts/v1"
+ARTIFACT_KINDS = ("dataset", "model")
+ARTIFACT_BACKENDS = ("openi",)
+MAX_ARTIFACT_SIZE = 50 * 1024 * 1024 * 1024
 
 _STATE_LABELS = {
     "ready": "ready",
@@ -1042,6 +1047,170 @@ def cancel_submission(submission_id, agent_id, *, runtime_dir=None, now=None) ->
 
 
 # --------------------------------------------------------------------------- #
+# 制品元数据账本（T-1621）：只收元数据，不收二进制/base64，不落敏感字段
+# --------------------------------------------------------------------------- #
+_ARTIFACT_FORBIDDEN_KEYS = {
+    "token", "access_token", "refresh_token", "secret", "password", "passwd",
+    "authorization", "cookie", "api_key", "apikey", "access_key", "private_key",
+    "credential", "credentials",
+}
+_ARTIFACT_BINARY_KEYS = {
+    "content", "data", "base64", "content_base64", "zip_base64", "blob",
+    "binary", "bytes", "file", "file_content",
+}
+_SENSITIVE_TEXT_RE = re.compile(
+    r"(?i)(bearer\s+\S+|(?:token|secret|password|passwd|authorization)\s*[=:]\s*\S+)"
+)
+_ARTIFACT_ALLOWED_KEYS = ("card_id", "kind", "backend", "name", "remote_ref",
+                          "sha256", "size", "note")
+
+
+def artifacts_path(runtime_dir=None) -> Path:
+    return external_agent_dir(runtime_dir) / "artifacts.json"
+
+
+def _load_artifacts_unlocked(runtime_dir=None) -> dict:
+    data = read_json_file(artifacts_path(runtime_dir), None)
+    if not isinstance(data, dict) or not isinstance(data.get("artifacts"), list):
+        data = {"schema": ARTIFACTS_SCHEMA, "artifacts": []}
+    data["schema"] = ARTIFACTS_SCHEMA
+    return data
+
+
+def _save_artifacts_unlocked(data: dict, runtime_dir=None) -> None:
+    atomic_write_json(artifacts_path(runtime_dir), data)
+
+
+def _check_artifact_text(value, field, *, max_len=2000, required=True):
+    if value is None:
+        value = ""
+    if not isinstance(value, str):
+        raise GatewayError(400, "bad_" + field, f"{field} 必须是字符串")
+    text = value.strip()
+    if required and not text:
+        raise GatewayError(400, "bad_" + field, f"{field} 不能为空")
+    if len(text) > max_len:
+        raise GatewayError(400, "bad_" + field, f"{field} 超过长度上限")
+    if any(ord(ch) < 32 and ch not in ("\t",) for ch in text):
+        raise GatewayError(400, "bad_" + field, f"{field} 含非法控制字符")
+    if _SENSITIVE_TEXT_RE.search(text):
+        raise GatewayError(400, "sensitive_content", f"{field} 含凭据样式文本")
+    return text
+
+
+def _remote_ref_local_unsafe(ref: str) -> bool:
+    low = ref.strip().lower()
+    if not low:
+        return True
+    if low.startswith(("/", "~/", "~\\", "file:", "smb:", "\\")):
+        return True
+    if re.match(r"^[a-z]:[\\/]", low):
+        return True
+    if ".." in ref:
+        return True
+    if "://" in low:
+        scheme = low.split("://", 1)[0]
+        if scheme not in ("https", "http", "openi", "s3", "hf", "huggingface", "git", "ssh"):
+            return True
+    return False
+
+
+def validate_artifact_payload(payload: dict) -> dict:
+    """校验制品元数据：白名单字段、kind/backend、sha256、size、remote_ref、脱敏。"""
+    if not isinstance(payload, dict):
+        raise GatewayError(400, "bad_json", "body 必须是 JSON 对象")
+    for key, value in payload.items():
+        low = str(key).strip().lower()
+        if low in _ARTIFACT_BINARY_KEYS or isinstance(value, (bytes, bytearray)):
+            raise GatewayError(400, "binary_not_allowed", "只接收元数据，不接收 base64/二进制")
+        if low in _ARTIFACT_FORBIDDEN_KEYS or _SECRET_KEY_RE.search(str(key)):
+            raise GatewayError(400, "forbidden_field", "请求包含敏感字段")
+    unknown = [k for k in payload if k not in _ARTIFACT_ALLOWED_KEYS]
+    if unknown:
+        raise GatewayError(400, "unknown_field", "不支持字段: " + ",".join(sorted(map(str, unknown))))
+    card_id = _check_artifact_text(payload.get("card_id"), "card_id", max_len=64)
+    if not AGENT_ID_RE.fullmatch(card_id):
+        raise GatewayError(400, "bad_card_id", "card_id 不合法")
+    kind = _check_artifact_text(payload.get("kind"), "kind", max_len=16).lower()
+    if kind not in ARTIFACT_KINDS:
+        raise GatewayError(400, "bad_kind", "kind 只接受 dataset/model")
+    backend = _check_artifact_text(payload.get("backend"), "backend", max_len=32).lower()
+    if backend not in ARTIFACT_BACKENDS:
+        raise GatewayError(400, "bad_backend", "backend 只接受 openi")
+    name = _check_artifact_text(payload.get("name"), "name", max_len=200)
+    remote_ref = _check_artifact_text(payload.get("remote_ref"), "remote_ref", max_len=512)
+    if _remote_ref_local_unsafe(remote_ref):
+        raise GatewayError(400, "bad_remote_ref", "remote_ref 不能是本地路径或含 ..")
+    sha = validate_sha256(payload.get("sha256"), "sha256")
+    raw_size = payload.get("size")
+    if isinstance(raw_size, bool):
+        raise GatewayError(400, "bad_size", "size 必须是整数")
+    try:
+        if isinstance(raw_size, str):
+            if not raw_size.strip().isdigit():
+                raise ValueError
+            size = int(raw_size.strip())
+        elif isinstance(raw_size, int):
+            size = raw_size
+        else:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise GatewayError(400, "bad_size", "size 必须是整数")
+    if size < 1:
+        raise GatewayError(400, "bad_size", "size 必须 ≥ 1")
+    if size > MAX_ARTIFACT_SIZE:
+        raise GatewayError(400, "size_too_large", "size 超过上限")
+    note = _check_artifact_text(payload.get("note", ""), "note", max_len=500, required=False)
+    return {
+        "card_id": card_id, "kind": kind, "backend": backend, "name": name,
+        "remote_ref": remote_ref, "sha256": sha, "size": size, "note": note,
+    }
+
+
+def create_artifact(cards, payload, agent_id, *, runtime_dir=None, now=None) -> dict:
+    """校验并追加制品元数据；卡必须存在（任意状态，不要求 ready）。"""
+    clean = validate_artifact_payload(payload)
+    if not isinstance(cards, dict) or not isinstance(cards.get(clean["card_id"]), dict):
+        raise GatewayError(404, "not_found", "任务不存在")
+    now_ts = current_time(now)
+    rec = {
+        "schema": ARTIFACT_SCHEMA,
+        "artifact_id": "art_" + secrets.token_hex(12),
+        "card_id": clean["card_id"],
+        "agent_id": str(agent_id or ""),
+        "kind": clean["kind"],
+        "backend": clean["backend"],
+        "name": clean["name"],
+        "remote_ref": clean["remote_ref"],
+        "sha256": clean["sha256"],
+        "size": clean["size"],
+        "note": clean["note"],
+        "created_at": iso_time(now_ts),
+    }
+    with _FILE_LOCK:
+        data = _load_artifacts_unlocked(runtime_dir)
+        data["artifacts"].append(rec)
+        _save_artifacts_unlocked(data, runtime_dir)
+    audit_event("agent.artifact.create", agent_id=rec["agent_id"], ok=True,
+                card_id=rec["card_id"], artifact_id=rec["artifact_id"],
+                kind=rec["kind"], backend=rec["backend"], sha256=rec["sha256"],
+                size=rec["size"])
+    return dict(rec)
+
+
+def list_artifacts(agent_id, *, card="", runtime_dir=None) -> list:
+    agent_id = str(agent_id or "").strip()
+    card = str(card or "").strip()
+    with _FILE_LOCK:
+        data = _load_artifacts_unlocked(runtime_dir)
+        rows = [dict(r) for r in data.get("artifacts") or []
+                if isinstance(r, dict) and r.get("agent_id") == agent_id
+                and (not card or r.get("card_id") == card)]
+    rows.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+    return rows
+
+
+# --------------------------------------------------------------------------- #
 # 任务投影（外部安全字段）
 # --------------------------------------------------------------------------- #
 def project_task(card: dict) -> dict:
@@ -1148,4 +1317,6 @@ __all__ = [
     "check_submission_card", "create_submission",
     "SUBMISSION_STATUSES", "submission_public_view", "query_submissions",
     "get_submission_for_agent", "cancel_submission",
+    "ARTIFACT_SCHEMA", "ARTIFACTS_SCHEMA", "artifacts_path",
+    "validate_artifact_payload", "create_artifact", "list_artifacts",
 ]

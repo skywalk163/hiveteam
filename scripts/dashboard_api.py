@@ -2242,6 +2242,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/agent/inbox":
             self._handle_agent_inbox(parsed.query)
             return
+        if path == "/api/agent/artifacts":
+            self._handle_agent_artifacts_get(parsed.query)
+            return
         if path == "/api/agent/submissions":
             self._handle_agent_submissions_list(parsed.query)
             return
@@ -4136,6 +4139,46 @@ class DashboardHandler(BaseHTTPRequestHandler):
             remaining -= len(chunk)
         return b"".join(chunks)
 
+    def _handle_agent_artifacts_get(self, query=""):
+        """T-1621：GET /api/agent/artifacts（只列本 agent，可按 card 过滤）。"""
+        import agent_gateway as _gw
+        path = "/api/agent/artifacts"
+        auth = self._agent_gateway_auth(["artifacts:read"], path)
+        if auth is None:
+            return
+        qs = parse_qs(query or "", keep_blank_values=True)
+        card = (qs.get("card") or [""])[0].strip()
+        rows = _gw.list_artifacts(
+            auth["agent_id"], card=card,
+            runtime_dir=getattr(self.server, "agent_runtime_dir", "") or None,
+        )
+        _gw.audit_event("agent.artifacts.list", agent_id=auth["agent_id"], ok=True,
+                        method="GET", path=path, count=len(rows), card=card)
+        self._send_json({"schema": _gw.ARTIFACTS_SCHEMA, "count": len(rows),
+                         "artifacts": rows})
+
+    def _handle_agent_artifacts_post(self, query=""):
+        """T-1621：POST /api/agent/artifacts（只收元数据，不落二进制/base64）。"""
+        import agent_gateway as _gw
+        path = "/api/agent/artifacts"
+        auth = self._agent_gateway_auth(["artifacts:write"], path, method="POST")
+        if auth is None:
+            return
+        try:
+            body = self._agent_read_json_body(16384)
+            cards = self._agent_gateway_cards()
+            rec = _gw.create_artifact(
+                cards, body, auth["agent_id"],
+                runtime_dir=getattr(self.server, "agent_runtime_dir", "") or None,
+            )
+        except _gw.GatewayError as exc:
+            _gw.audit_event("agent.artifact.create.denied", agent_id=auth["agent_id"],
+                            ok=False, reason=exc.error, method="POST", path=path)
+            self._send_agent_error(exc.status, exc.error, exc.detail)
+            return
+        self._send_json({"ok": True, "schema": _gw.ARTIFACT_SCHEMA,
+                         "artifact": rec}, code=201)
+
     def _handle_agent_submissions_list(self, query=""):
         """T-1620：GET /api/agent/submissions（只列本 agent，支持 card/status/limit）。"""
         import agent_gateway as _gw
@@ -4359,6 +4402,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         path = unquote(parsed.path or "/")
         if len(path) > 1 and path.endswith("/"):
             path = path.rstrip("/")
+        if path == "/api/agent/artifacts":
+            self._handle_agent_artifacts_post(parsed.query)
+            return
         m_sub_cancel = re.fullmatch(r"/api/agent/submissions/([^/]+)/cancel", path)
         if m_sub_cancel:
             self._handle_agent_submission_cancel(m_sub_cancel.group(1), path)
