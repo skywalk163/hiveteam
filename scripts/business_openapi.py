@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""T-1502：业务视图只读接口 OpenAPI 3.0 契约导出（stdlib CLI）。
+"""T-1502 / T-1571：业务视图只读接口 OpenAPI 3.0 契约导出（stdlib CLI）。
 
 用法：
-  python3 scripts/business_openapi.py [--out FILE] [--json]
+  python3 scripts/business_openapi.py [--version 0.5.0|0.6.0] [--out FILE] [--json]
 
 行为：
-  * 生成 OpenAPI 3.0.3 JSON（info.title=HiveTeam 业务视图 API，info.version=0.5.0，
-    paths 覆盖 /api/business 及全部只读子接口）；
+  * 生成 OpenAPI 3.0.3 JSON（info.title=HiveTeam 业务视图 API，info.version 随
+    --version，默认 0.5.0；0.6.0 覆盖 v0.6 全部新 GET 接口与健康台账白名单 POST）；
   * --json：标准输出打印整份 JSON；
   * --out FILE：落盘到指定文件；
-  * 都不给：落盘到默认 docs/业务视图-openapi-v0.5.json；
+  * 都不给：按版本落盘到 docs/业务视图-openapi-v0.5.json 或 v0.6.json；
   * 同一份生成逻辑被 dashboard_api 的 GET /api/business/openapi 复用，保证脚本与接口一致。
 """
 
@@ -25,6 +25,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = ROOT_DIR / "docs" / "业务视图-openapi-v0.5.json"
 OPENAPI_VERSION = "3.0.3"
 SPEC_VERSION = "0.5.0"
+SUPPORTED_VERSIONS = ("0.5.0", "0.6.0")
 
 
 def _err(*codes: str) -> dict:
@@ -80,8 +81,97 @@ LIMIT = _q("limit", False, "分页大小", "integer")
 OFFSET = _q("offset", False, "分页偏移", "integer")
 
 
-def build_openapi() -> dict:
-    """构建业务视图 v0.5 只读接口的 OpenAPI 3.0 文档（纯函数）。"""
+def _v06_paths() -> dict:
+    """T-1571：v0.6 新增/扩展 GET 接口与健康台账白名单 POST。"""
+    return {
+        "/api/business/ops": {"get": _operation(
+            "getBusinessOps", "运营总览（卡/完成/阻塞/demo/健康/审计/令牌/订阅）",
+            [SERIES_REQ, TENANT], "BusinessOps", ("400", "403", "404"))},
+        "/api/business/share/tokens": {"get": _operation(
+            "getBusinessShareTokens", "分享令牌只读状态（jti 脱敏；share 禁止）",
+            [SERIES_REQ, TENANT], "BusinessShareTokens", ("400", "403", "404"))},
+        "/api/business/audit/stats": {"get": _operation(
+            "getBusinessAuditStats", "审计访问统计（按 reason TopN；share 禁止）",
+            [SERIES_REQ, _q("days", False, "窗口天数 1..365（默认 7）", "integer"), TENANT],
+            "BusinessAuditStats", ("400", "403", "404"))},
+        "/api/business/audit/export": {"get": _operation(
+            "getBusinessAuditExport", "审计导出（json/csv/jsonl 链导出）",
+            [SERIES, _q("format", False, "json | csv | jsonl"),
+             _q("include_chain", False, "1/true 给每条补 prev_hash/entry_hash 并置 X-Hive-Audit-Verify"),
+             _q("jti"), _q("ok"), _q("from"), _q("to"), LIMIT, OFFSET, TENANT],
+            "BusinessAuditExport", ("400", "403", "404"))},
+        "/api/business/cards/export": {"get": _operation(
+            "getBusinessCardsExport", "业务卡片 CSV 导出（外部安全字段）",
+            [SERIES_REQ, _q("format", False, "csv"), TENANT, SHARE],
+            "BusinessCardsExport", ("400", "401", "403", "404"))},
+        "/api/business/history/diff": {"get": _operation(
+            "getBusinessHistoryDiff", "两期归档周报 diff（变化与新增完成卡号）",
+            [SERIES_REQ, _q("from", True, "起始周 YYYY-Www"),
+             _q("to", True, "结束周 YYYY-Www"), TENANT],
+            "BusinessHistoryDiff", ("400", "403", "404"))},
+        "/api/business/health/history": {"get": _operation(
+            "getBusinessHealthHistory", "健康历史趋势（页面内联 SVG 数据源）",
+            [SERIES_REQ, LIMIT, TENANT], "BusinessHealthHistory", ("400", "403", "404"))},
+        "/api/business/health/record": {"post": _operation(
+            "recordBusinessHealth", "健康台账 POST 白名单路由（唯一放行 /api/business 写路由）",
+            [SERIES_REQ, TENANT], "BusinessHealthRecord", ("400", "403", "404"))},
+        "/api/business/subscriptions": {"get": _operation(
+            "listBusinessSubscriptions", "只读订阅清单（channel/week/q 筛选；目标脱敏；share 禁止）",
+            [SERIES_REQ, _q("channel", False, "渠道精确筛选"),
+             _q("week", False, "周次 YYYY-Www"),
+             _q("q", False, "脱敏内容关键词"), TENANT],
+            "BusinessSubscriptions", ("400", "403", "404"))},
+    }
+
+
+def _v06_schemas() -> dict:
+    return {
+        "BusinessOps": {"type": "object", "properties": {
+            "schema": {"type": "string", "enum": ["hiveteam.business-ops/v1"]},
+            "series": {"type": "string"},
+            "cards": {"type": "object"},
+            "demo": {"type": "object"},
+            "health": {"type": "object"},
+            "audit": {"type": "object"},
+            "share": {"type": "object"},
+            "subscriptions": {"type": "object"},
+        }},
+        "BusinessShareTokens": {"type": "object", "properties": {
+            "schema": {"type": "string", "enum": ["hiveteam.business-share-tokens/v1"]},
+            "series": {"type": "string"},
+            "tokens": {"type": "array", "items": {"type": "object"}},
+        }},
+        "BusinessAuditStats": {"type": "object", "properties": {
+            "schema": {"type": "string", "enum": ["hiveteam.business-audit-stats/v1"]},
+            "series": {"type": "string"}, "days": {"type": "integer"},
+            "total": {"type": "integer"}, "ok": {"type": "integer"},
+            "failed": {"type": "integer"}, "by_reason": {"type": "object"},
+        }},
+        "BusinessAuditExport": {"type": "object", "properties": {
+            "schema": {"type": "string"}, "items": {"type": "array", "items": {"type": "object"}},
+            "total": {"type": "integer"},
+        }},
+        "BusinessCardsExport": {"type": "string", "description": "text/csv; charset=utf-8"},
+        "BusinessHistoryDiff": {"type": "object", "properties": {
+            "schema": {"type": "string", "enum": ["hiveteam.business-history-diff/v1"]},
+            "series": {"type": "string"}, "from": {"type": "string"}, "to": {"type": "string"},
+            "delta": {"type": "object"}, "new_done_ids": {"type": "array", "items": {"type": "string"}},
+        }},
+        "BusinessHealthHistory": {"type": "object", "properties": {
+            "schema": {"type": "string", "enum": ["hiveteam.business-health-history/v1"]},
+            "series": {"type": "string"}, "points": {"type": "array", "items": {"type": "object"}},
+        }},
+        "BusinessHealthRecord": {"type": "object", "properties": {
+            "ok": {"type": "boolean"}, "record": {"type": "object"},
+        }},
+    }
+
+
+def build_openapi(version: str = SPEC_VERSION) -> dict:
+    """构建业务视图 OpenAPI 3.0 文档（纯函数；0.5.0 保持原状，0.6.0 含 v0.6 契约）。"""
+    ver = str(version or SPEC_VERSION).strip()
+    if ver not in SUPPORTED_VERSIONS:
+        raise ValueError("unsupported_version: %s" % ver)
     paths = {
         "/api/business": {"get": _operation(
             "getBusinessView", "业务视图总览/单组三问（?overview=1 为组列表）",
@@ -201,12 +291,20 @@ def build_openapi() -> dict:
             "paths": {"type": "object"}, "components": {"type": "object"},
         }},
     }
+    if ver == "0.6.0":
+        paths.update(_v06_paths())
+        schemas.update(_v06_schemas())
+        description = ("业务视图 v0.6 只读接口契约（分享令牌 bs_ 只读受限；审计/统计/订阅/OpenAPI "
+                       "不对 share 开放；POST 仅健康台账白名单路由）")
+    else:
+        description = ("业务视图 v0.5 只读接口契约（分享令牌 bs_ 只读受限；"
+                       "审计/统计/订阅/OpenAPI 不对 share 开放）")
     return {
         "openapi": OPENAPI_VERSION,
         "info": {
             "title": "HiveTeam 业务视图 API",
-            "version": SPEC_VERSION,
-            "description": "业务视图 v0.5 只读接口契约（分享令牌 bs_ 只读受限；审计/统计/订阅/OpenAPI 不对 share 开放）",
+            "version": ver,
+            "description": description,
         },
         "servers": [{"url": "/"}],
         "paths": paths,
@@ -215,21 +313,21 @@ def build_openapi() -> dict:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="导出业务视图 v0.5 只读接口 OpenAPI 契约")
-    parser.add_argument("--out", default="", help="落盘路径（默认 docs/业务视图-openapi-v0.5.json）")
+    parser = argparse.ArgumentParser(description="导出业务视图只读接口 OpenAPI 契约")
+    parser.add_argument("--version", default=SPEC_VERSION,
+                        help="契约版本 0.5.0（默认）或 0.6.0")
+    parser.add_argument("--out", default="",
+                        help="落盘路径（默认 docs/业务视图-openapi-<版本>.json）")
     parser.add_argument("--json", action="store_true", dest="as_json", help="标准输出打印 JSON")
     args = parser.parse_args(argv)
-    doc = build_openapi()
+    doc = build_openapi(args.version)
+    out = Path(args.out) if args.out else (
+        ROOT_DIR / "docs" / ("业务视图-openapi-v%s.json" % doc["info"]["version"][:3]))
     if args.as_json:
         print(json.dumps(doc, ensure_ascii=False, indent=2))
-    if args.out:
-        out = Path(args.out)
+    if args.out or not args.as_json:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    elif not args.as_json:
-        DEFAULT_OUT.parent.mkdir(parents=True, exist_ok=True)
-        DEFAULT_OUT.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n",
-                                encoding="utf-8")
     return 0
 
 
