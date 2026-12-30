@@ -2242,6 +2242,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/agent/inbox":
             self._handle_agent_inbox(parsed.query)
             return
+        if path == "/api/agent/tasks":
+            self._handle_agent_tasks(parsed.query)
+            return
+        if path.startswith("/api/agent/tasks/"):
+            self._handle_agent_task_get(path[len("/api/agent/tasks/"):], parsed.query)
+            return
         if path.startswith("/api/agent/receipt/"):
             self._handle_agent_receipt(path[len("/api/agent/receipt/"):])
             return
@@ -3966,6 +3972,94 @@ class DashboardHandler(BaseHTTPRequestHandler):
                   if token_mod.allows(payload, str(r.get("repo") or ""), str(r.get("tid") or ""))]
         self._send_json({"ok": True, "since": since, "count": len(scoped),
                          "redacted": False, "events": scoped})
+
+    # -- 外网 Agent 网关公共鉴权（T-1617 起） ------------------------------
+    def _agent_gateway_cards(self):
+        """取当前快照的卡片字典；快照未就绪 → GatewayError(503)。"""
+        import agent_gateway as _gw
+        dashboard = self.server.dashboard
+        snap = dashboard.peek(wait=getattr(self.server, "first_wait", 0.0))
+        if snap is None:
+            raise _gw.GatewayError(503, "warming", "任务快照尚未就绪")
+        return getattr(snap, "cards_by_id", {}) or {}
+
+    def _send_agent_error(self, status, error, detail=""):
+        import agent_gateway as _gw
+        self._send_json(_gw.error_payload(status, error, detail), code=int(status))
+
+    def _agent_gateway_auth(self, scopes, path, *, method=None):
+        """校验 Bearer 令牌 + 限流；失败直接写响应并返回 None，成功返回 auth dict。"""
+        import agent_gateway as _gw
+        header = self.headers.get("Authorization") or self.headers.get("authorization") or ""
+        auth = _gw.verify_token(header, scopes)
+        if not auth.get("ok"):
+            status = int(auth.get("status") or 401)
+            _gw.audit_event("agent.access.denied", agent_id=auth.get("agent_id") or "",
+                            ok=False, reason=auth.get("error") or "unauthorized",
+                            method=method or self.command, path=path)
+            self._send_agent_error(status, auth.get("error") or "unauthorized")
+            return None
+        rl = _gw.rate_limit(auth["agent_id"], quota_per_min=auth.get("quota_per_min"))
+        if not rl.get("allowed"):
+            retry = int(rl.get("retry_after") or 1)
+            _gw.audit_event("agent.rate_limited", agent_id=auth["agent_id"], ok=False,
+                            reason="rate_limited", method=method or self.command,
+                            path=path, retry_after=retry)
+            payload = _gw.error_payload(429, "rate_limited", "超过每分钟配额")
+            payload["retry_after"] = retry
+            self._send_json(payload, code=429, headers={"Retry-After": str(retry)})
+            return None
+        return auth
+
+    def _handle_agent_tasks(self, query=""):
+        """T-1617：GET /api/agent/tasks（外部安全字段 + 白名单 state 过滤）。"""
+        import agent_gateway as _gw
+        path = "/api/agent/tasks"
+        auth = self._agent_gateway_auth(["tasks:read"], path)
+        if auth is None:
+            return
+        qs = parse_qs(query or "", keep_blank_values=True)
+        state = (qs.get("state") or ["ready"])[0].strip().lower() or "ready"
+        series = (qs.get("series") or [""])[0].strip()
+        raw_limit = (qs.get("limit") or [""])[0].strip()
+        raw_offset = (qs.get("offset") or [""])[0].strip()
+        try:
+            limit = int(raw_limit) if raw_limit != "" else 20
+            offset = int(raw_offset) if raw_offset != "" else 0
+        except ValueError:
+            self._send_agent_error(400, "bad_pagination", "limit/offset 必须是整数")
+            return
+        try:
+            cards = self._agent_gateway_cards()
+            payload = _gw.list_tasks(cards, state=state, series=series,
+                                     limit=limit, offset=offset)
+        except _gw.GatewayError as exc:
+            self._send_agent_error(exc.status, exc.error, exc.detail)
+            return
+        _gw.audit_event("agent.tasks.list", agent_id=auth["agent_id"], ok=True,
+                        method="GET", path=path, state=state, series=series,
+                        count=payload.get("count"), total=payload.get("total"))
+        self._send_json(payload)
+
+    def _handle_agent_task_get(self, tid, query=""):
+        """T-1617：GET /api/agent/tasks/<id>（只暴露 ready 卡的外部安全字段）。"""
+        import agent_gateway as _gw
+        path = "/api/agent/tasks/" + str(tid or "")
+        auth = self._agent_gateway_auth(["tasks:read"], path)
+        if auth is None:
+            return
+        if "/" in str(tid or "") or not str(tid or "").strip():
+            self._send_agent_error(404, "not_found", "任务不存在")
+            return
+        try:
+            cards = self._agent_gateway_cards()
+            payload = _gw.get_task(cards, tid)
+        except _gw.GatewayError as exc:
+            self._send_agent_error(exc.status, exc.error, exc.detail)
+            return
+        _gw.audit_event("agent.tasks.get", agent_id=auth["agent_id"], ok=True,
+                        method="GET", path=path, card_id=str(tid or ""))
+        self._send_json(payload)
 
     def do_POST(self):  # noqa: N802 - stdlib 约定
         parsed = urlparse(self.path)
