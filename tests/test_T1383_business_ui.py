@@ -247,10 +247,12 @@ def test_business_view_block_has_no_write_action_controls():
         assert forbidden not in biz_js, f"业务视图脚本出现写动作词：{forbidden}"
     # 业务视图只读文案可见
     assert "只读" in block
-    # 后端端点仍只注册 GET（/api/business 不在 do_POST 路由里）
+    # 后端 do_POST 仅放行健康台账白名单路由，不新增其他 /api/business 写路由（T-1558）
     api_src = (ROOT / "scripts" / "dashboard_api.py").read_text(encoding="utf-8")
     post_body = api_src.split("def do_POST", 1)[1].split("def _handle_tasks", 1)[0]
-    assert "/api/business" not in post_body
+    assert '"/api/business/health/record"' in post_body
+    whitelist = "/api/business/health/record"
+    assert post_body.replace(whitelist, "").find("/api/business") < 0
 
 
 # --------------------------------------------------------------------------- #
