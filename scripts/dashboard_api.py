@@ -2278,6 +2278,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/business/audit/export":
             self._handle_business_audit_export(parsed.query)
             return
+        if path == "/api/business/audit/stats":
+            self._handle_business_audit_stats(parsed.query)
+            return
         if path == "/api/business/audit/verify":
             self._handle_business_audit_verify(parsed.query)
             return
@@ -3160,6 +3163,48 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         self._send_json(_business_view.verify_audit_chain(
             series=series or None, series_list=series_list))
+
+    def _handle_business_audit_stats(self, query=""):
+        """T-1568：审计访问统计 GET /api/business/audit/stats?series=<组>[&days=7][&tenant=]。
+
+        返回 schema hiveteam.business-audit-stats/v1：访问总数/成功/失败、
+        按 reason 分组 TopN；share → 403 audit_forbidden；days 非法 → 400 bad_days；
+        缺 series → 400 series_required；无审计文件空态。
+        """
+        qs = parse_qs(query or "", keep_blank_values=True)
+        if "share" in qs:
+            self._send_json({"error": "audit_forbidden"}, code=403)
+            return
+        import business_view as _business_view
+        series = (qs.get("series") or [""])[0].strip()
+        if not series:
+            self._send_json({"error": "series_required"}, code=400)
+            return
+        if not _business_view.REPORT_SERIES_RE.fullmatch(series):
+            self._send_error_json(400, "bad_series",
+                                  "series 参数不合法（小写字母/数字/连字符，1-32 位）")
+            return
+        raw_days = (qs.get("days") or ["7"])[0].strip() or "7"
+        tenant_id = (qs.get("tenant") or [""])[0].strip()
+        if tenant_id:
+            scope = _business_view.resolve_tenant_scope(tenant_id, series)
+            if not scope.get("ok"):
+                if scope.get("error") == "tenant_not_found":
+                    self._send_json({"error": "tenant_not_found"}, code=404)
+                else:
+                    self._send_json({"error": "tenant_scope_denied"}, code=403)
+                return
+        import business_share as _business_share
+        import datetime as _dt
+        try:
+            payload = _business_view.audit_stats_series(
+                series, days=raw_days,
+                now=_dt.datetime.fromtimestamp(_business_share.current_time(),
+                                               tz=_dt.timezone.utc))
+        except ValueError as exc:
+            self._send_json({"error": str(exc)}, code=400)
+            return
+        self._send_json(payload)
 
     def _handle_business_audit_export(self, query=""):
         """T-1460：审计导出 GET /api/business/audit/export?format=json|csv。

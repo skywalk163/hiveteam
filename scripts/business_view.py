@@ -1747,6 +1747,52 @@ def verify_audit_chain(series=None, audit_path=None, series_list=None) -> dict:
     }
 
 
+AUDIT_STATS_SCHEMA = "hiveteam.business-audit-stats/v1"
+AUDIT_STATS_TOP_N = 10
+
+
+def audit_stats_series(series, days=7, audit_path=None, now=None) -> dict:
+    """T-1568：按 series 聚合近 N 天分享访问审计失败原因统计（只读纯函数）。"""
+    try:
+        days_val = int(days)
+    except (TypeError, ValueError):
+        raise ValueError("bad_days")
+    if days_val < 1 or days_val > 365:
+        raise ValueError("bad_days")
+    name = str(series or "").strip()
+    import datetime as _dt
+    end_dt = _health_now(now)
+    start_dt = end_dt - _dt.timedelta(days=days_val)
+    total = ok_n = failed_n = 0
+    reasons = {}
+    for rec in read_audit(audit_path):
+        if str(rec.get("series") or "") != name:
+            continue
+        at_dt = parse_audit_time(rec.get("at"))
+        if at_dt is None or at_dt < start_dt or at_dt > end_dt:
+            continue
+        total += 1
+        if rec.get("ok") is True:
+            ok_n += 1
+        else:
+            failed_n += 1
+            reason = str(rec.get("reason") or "").strip() or "unknown"
+            reasons[reason] = reasons.get(reason, 0) + 1
+    ordered = sorted(reasons.items(), key=lambda kv: (-kv[1], kv[0]))[:AUDIT_STATS_TOP_N]
+    return {
+        "schema": AUDIT_STATS_SCHEMA,
+        "series": name,
+        "days": days_val,
+        "window_from": start_dt.isoformat(timespec="seconds"),
+        "window_to": end_dt.isoformat(timespec="seconds"),
+        "total": total,
+        "ok": ok_n,
+        "failed": failed_n,
+        "by_reason": dict(ordered),
+        "top_reasons": [{"reason": r, "count": c} for r, c in ordered],
+    }
+
+
 SUBSCRIPTIONS_VIEW_SCHEMA = "hiveteam.business-subscriptions/v1"
 
 
