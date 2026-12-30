@@ -2248,6 +2248,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path.startswith("/api/agent/tasks/"):
             self._handle_agent_task_get(path[len("/api/agent/tasks/"):], parsed.query)
             return
+        if path == "/api/agent/reservations":
+            self._handle_agent_reservations_get(parsed.query)
+            return
         if path.startswith("/api/agent/receipt/"):
             self._handle_agent_receipt(path[len("/api/agent/receipt/"):])
             return
@@ -4061,11 +4064,104 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         method="GET", path=path, card_id=str(tid or ""))
         self._send_json(payload)
 
+    def _agent_read_json_body(self, max_bytes=8192):
+        """读取外网网关的小 JSON body；超限 413 并关闭连接（不盲读大包）。"""
+        import agent_gateway as _gw
+        raw_cl = self.headers.get("Content-Length")
+        try:
+            length = int(raw_cl) if raw_cl not in (None, "") else 0
+        except ValueError:
+            raise _gw.GatewayError(400, "bad_content_length", "Content-Length 非法")
+        if length < 0:
+            raise _gw.GatewayError(400, "bad_content_length", "Content-Length 非法")
+        if length > max_bytes:
+            self.close_connection = True
+            raise _gw.GatewayError(413, "body_too_large", f"body 超过上限 {max_bytes} 字节")
+        data = self.rfile.read(length) if length else b""
+        if not data.strip():
+            return {}
+        try:
+            obj = json.loads(data.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise _gw.GatewayError(400, "bad_json", "body 必须是合法 JSON")
+        if not isinstance(obj, dict):
+            raise _gw.GatewayError(400, "bad_json", "body 必须是 JSON 对象")
+        return obj
+
+    def _agent_gateway_card_or_error(self, cards, card_id):
+        """校验卡存在且 ready；不存在 404，非 ready 409。"""
+        import agent_gateway as _gw
+        card_id = str(card_id or "").strip()
+        card = cards.get(card_id) if isinstance(cards, dict) else None
+        if not isinstance(card, dict):
+            raise _gw.GatewayError(404, "not_found", "任务不存在")
+        state = str(card.get("state") or "").strip().lower()
+        if state != "ready":
+            raise _gw.GatewayError(409, "card_not_available", "任务当前不可用")
+        return card
+
+    def _handle_agent_tasks_post(self, path, query=""):
+        """T-1618：POST /api/agent/tasks/<id>/reserve 与 /reserve/cancel。"""
+        import agent_gateway as _gw
+        m_cancel = re.fullmatch(r"/api/agent/tasks/([^/]+)/reserve/cancel", path)
+        m_reserve = re.fullmatch(r"/api/agent/tasks/([^/]+)/reserve", path)
+        if not m_cancel and not m_reserve:
+            self._send_agent_error(404, "not_found", "没有这个接口")
+            return
+        is_cancel = bool(m_cancel)
+        card_id = m_cancel.group(1) if is_cancel else m_reserve.group(1)
+        auth = self._agent_gateway_auth(["reservations:write"], path, method="POST")
+        if auth is None:
+            return
+        event = "agent.reserve.cancel" if is_cancel else "agent.reserve"
+        try:
+            body = self._agent_read_json_body(8192)
+            runtime_dir = getattr(self.server, "agent_runtime_dir", "") or None
+            if is_cancel:
+                rec = _gw.cancel_reservation(
+                    card_id, auth["agent_id"],
+                    reservation_id=body.get("reservation_id"),
+                    runtime_dir=runtime_dir,
+                )
+                self._send_json({"ok": True, "schema": _gw.RESERVATION_SCHEMA,
+                                 "reservation": rec})
+            else:
+                cards = self._agent_gateway_cards()
+                self._agent_gateway_card_or_error(cards, card_id)
+                rec = _gw.reserve_task(card_id, auth["agent_id"],
+                                       ttl_seconds=body.get("ttl_seconds"),
+                                       runtime_dir=runtime_dir)
+                self._send_json({"ok": True, "schema": _gw.RESERVATION_SCHEMA,
+                                 "reservation": rec}, code=201)
+        except _gw.GatewayError as exc:
+            _gw.audit_event(event + ".denied", agent_id=auth["agent_id"], ok=False,
+                            reason=exc.error, method="POST", path=path, card_id=card_id)
+            self._send_agent_error(exc.status, exc.error, exc.detail)
+
+    def _handle_agent_reservations_get(self, query=""):
+        """T-1618：GET /api/agent/reservations（只列本 token agent 的有效预约）。"""
+        import agent_gateway as _gw
+        path = "/api/agent/reservations"
+        auth = self._agent_gateway_auth(["reservations:read"], path)
+        if auth is None:
+            return
+        rows = _gw.list_reservations(
+            auth["agent_id"], include_expired=False,
+            runtime_dir=getattr(self.server, "agent_runtime_dir", "") or None,
+        )
+        _gw.audit_event("agent.reservations.list", agent_id=auth["agent_id"], ok=True,
+                        method="GET", path=path, count=len(rows))
+        self._send_json({"schema": _gw.RESERVATIONS_SCHEMA,
+                         "count": len(rows), "reservations": rows})
+
     def do_POST(self):  # noqa: N802 - stdlib 约定
         parsed = urlparse(self.path)
         path = unquote(parsed.path or "/")
         if len(path) > 1 and path.endswith("/"):
             path = path.rstrip("/")
+        if path.startswith("/api/agent/tasks/"):
+            self._handle_agent_tasks_post(path, parsed.query)
+            return
         if path == "/api/agent/report":
             self._handle_agent_report()
             return

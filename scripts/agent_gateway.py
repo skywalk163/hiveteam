@@ -66,6 +66,10 @@ ADMIN_SCOPES = AGENT_SCOPES | {"admin"}
 TASKS_SCHEMA = "hiveteam.agent.tasks/v1"
 TASK_SCHEMA = "hiveteam.agent.task/v1"
 ERROR_SCHEMA = "hiveteam.agent.error/v1"
+RESERVATIONS_SCHEMA = "hiveteam.agent.reservations/v1"
+RESERVATION_SCHEMA = "hiveteam.agent.reservation/v1"
+RESERVE_TTL_ENV = "HIVE_AGENT_RESERVE_TTL"
+MAX_RESERVE_TTL_S = 86400
 
 _STATE_LABELS = {
     "ready": "ready",
@@ -533,6 +537,161 @@ def read_audit_entries(audit_path=None) -> list:
 
 
 # --------------------------------------------------------------------------- #
+# 预约账本（T-1618）：只落本机 runtime，不写 hive / 不锁内网卡
+# --------------------------------------------------------------------------- #
+def reservations_path(runtime_dir=None) -> Path:
+    return external_agent_dir(runtime_dir) / "reservations.json"
+
+
+def _load_reservations_unlocked(runtime_dir=None) -> dict:
+    data = read_json_file(reservations_path(runtime_dir), None)
+    if not isinstance(data, dict) or not isinstance(data.get("reservations"), list):
+        data = {"schema": RESERVATIONS_SCHEMA, "reservations": []}
+    data["schema"] = RESERVATIONS_SCHEMA
+    return data
+
+
+def _save_reservations_unlocked(data: dict, runtime_dir=None) -> None:
+    atomic_write_json(reservations_path(runtime_dir), data)
+
+
+def _is_active_reservation(rec: dict, now_ts: float) -> bool:
+    if not isinstance(rec, dict) or rec.get("status") != "active":
+        return False
+    exp = parse_iso(rec.get("expires_at"))
+    return exp is not None and exp > now_ts
+
+
+def _refresh_reservations_unlocked(data: dict, now_ts: float) -> bool:
+    changed = False
+    for rec in data.get("reservations") or []:
+        if isinstance(rec, dict) and rec.get("status") == "active":
+            exp = parse_iso(rec.get("expires_at"))
+            if exp is None or exp <= now_ts:
+                rec["status"] = "expired"
+                rec["expired_at"] = iso_time(now_ts)
+                changed = True
+    return changed
+
+
+def _resolve_reserve_ttl(ttl_seconds=None) -> int:
+    if ttl_seconds is None or str(ttl_seconds).strip() == "":
+        raw = (os.environ.get(RESERVE_TTL_ENV) or "").strip()
+        if raw:
+            try:
+                ttl_seconds = int(raw)
+            except ValueError:
+                ttl_seconds = DEFAULT_RESERVE_TTL_S
+        else:
+            ttl_seconds = DEFAULT_RESERVE_TTL_S
+    try:
+        ttl = int(ttl_seconds)
+    except (TypeError, ValueError):
+        raise GatewayError(400, "bad_ttl", "ttl_seconds 必须是整数")
+    if ttl < 0 or ttl > MAX_RESERVE_TTL_S:
+        raise GatewayError(400, "bad_ttl", f"ttl_seconds 必须在 0..{MAX_RESERVE_TTL_S}")
+    return ttl
+
+
+def reserve_task(card_id, agent_id, *, ttl_seconds=None, runtime_dir=None, now=None) -> dict:
+    """为卡片创建 TTL 预约；同卡已有未过期预约 → 409 already_reserved。"""
+    card_id = str(card_id or "").strip()
+    agent_id = str(agent_id or "").strip()
+    if not AGENT_ID_RE.fullmatch(card_id):
+        raise GatewayError(400, "bad_card_id", "卡号不合法")
+    if not agent_id:
+        raise GatewayError(401, "unauthorized", "缺少 agent 身份")
+    ttl = _resolve_reserve_ttl(ttl_seconds)
+    now_ts = current_time(now)
+    with _FILE_LOCK:
+        data = _load_reservations_unlocked(runtime_dir)
+        changed = _refresh_reservations_unlocked(data, now_ts)
+        for rec in data.get("reservations") or []:
+            if (isinstance(rec, dict) and rec.get("card_id") == card_id
+                    and _is_active_reservation(rec, now_ts)):
+                if changed:
+                    _save_reservations_unlocked(data, runtime_dir)
+                raise GatewayError(409, "already_reserved",
+                                   "该卡已有未过期的预约")
+        rec = {
+            "schema": RESERVATION_SCHEMA,
+            "reservation_id": "rsv_" + secrets.token_hex(12),
+            "card_id": card_id,
+            "agent_id": agent_id,
+            "created_at": iso_time(now_ts),
+            "expires_at": iso_time(now_ts + ttl),
+            "ttl_seconds": ttl,
+            "status": "active",
+        }
+        data["reservations"].append(rec)
+        _save_reservations_unlocked(data, runtime_dir)
+    audit_event("agent.reserve", agent_id=agent_id, ok=True, card_id=card_id,
+                reservation_id=rec["reservation_id"], ttl_seconds=ttl,
+                expires_at=rec["expires_at"])
+    return rec
+
+
+def list_reservations(agent_id, *, include_expired=False, runtime_dir=None,
+                      now=None) -> list:
+    """只列本 agent 的预约；过期记录自动置 expired 并从默认视图隐藏。"""
+    agent_id = str(agent_id or "").strip()
+    now_ts = current_time(now)
+    with _FILE_LOCK:
+        data = _load_reservations_unlocked(runtime_dir)
+        changed = _refresh_reservations_unlocked(data, now_ts)
+        if changed:
+            _save_reservations_unlocked(data, runtime_dir)
+        rows = []
+        for rec in data.get("reservations") or []:
+            if not isinstance(rec, dict) or rec.get("agent_id") != agent_id:
+                continue
+            if not include_expired and not _is_active_reservation(rec, now_ts):
+                continue
+            rows.append(dict(rec))
+    rows.sort(key=lambda r: str(r.get("created_at") or ""))
+    return rows
+
+
+def cancel_reservation(card_id, agent_id, *, reservation_id=None, runtime_dir=None,
+                       now=None) -> dict:
+    """取消自己对该卡的未过期预约；他人预约 403，无有效预约 404。"""
+    card_id = str(card_id or "").strip()
+    agent_id = str(agent_id or "").strip()
+    reservation_id = str(reservation_id or "").strip()
+    if not AGENT_ID_RE.fullmatch(card_id):
+        raise GatewayError(400, "bad_card_id", "卡号不合法")
+    now_ts = current_time(now)
+    with _FILE_LOCK:
+        data = _load_reservations_unlocked(runtime_dir)
+        changed = _refresh_reservations_unlocked(data, now_ts)
+        target = None
+        for rec in data.get("reservations") or []:
+            if not isinstance(rec, dict) or rec.get("card_id") != card_id:
+                continue
+            if not _is_active_reservation(rec, now_ts):
+                continue
+            if reservation_id and rec.get("reservation_id") != reservation_id:
+                continue
+            target = rec
+            break
+        if target is None:
+            if changed:
+                _save_reservations_unlocked(data, runtime_dir)
+            raise GatewayError(404, "reservation_not_found", "没有可取消的有效预约")
+        if target.get("agent_id") != agent_id:
+            if changed:
+                _save_reservations_unlocked(data, runtime_dir)
+            raise GatewayError(403, "forbidden", "不能取消其他 agent 的预约")
+        target["status"] = "cancelled"
+        target["cancelled_at"] = iso_time(now_ts)
+        _save_reservations_unlocked(data, runtime_dir)
+        out = dict(target)
+    audit_event("agent.reserve.cancel", agent_id=agent_id, ok=True, card_id=card_id,
+                reservation_id=out.get("reservation_id"))
+    return out
+
+
+# --------------------------------------------------------------------------- #
 # 任务投影（外部安全字段）
 # --------------------------------------------------------------------------- #
 def project_task(card: dict) -> dict:
@@ -631,4 +790,6 @@ __all__ = [
     "load_tokens", "verify_token", "lookup_quota", "rate_limit",
     "reset_rate_limits", "audit_event", "read_audit_entries", "project_task",
     "list_tasks", "get_task",
+    "RESERVATIONS_SCHEMA", "RESERVATION_SCHEMA", "RESERVE_TTL_ENV",
+    "reservations_path", "reserve_task", "list_reservations", "cancel_reservation",
 ]
