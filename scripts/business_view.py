@@ -1747,6 +1747,89 @@ def verify_audit_chain(series=None, audit_path=None, series_list=None) -> dict:
     }
 
 
+HISTORY_DIFF_SCHEMA = "hiveteam.business-history-diff/v1"
+_HISTORY_METRICS_RE = re.compile(r"<!--\s*hiveteam\.history\.metrics/v1\s*(\{.*?\})\s*-->", re.S)
+
+
+def parse_history_metrics(markdown: str) -> dict:
+    """T-1566：从归档周报 Markdown 解析进度指标（优先内嵌 metrics 注释，回退段落解析）。"""
+    text = str(markdown or "")
+    metrics = None
+    m = _HISTORY_METRICS_RE.search(text)
+    if m:
+        try:
+            data = json.loads(m.group(1))
+            if isinstance(data, dict):
+                metrics = data
+        except ValueError:
+            metrics = None
+    if metrics is None:
+        # 回退：解析「二、已经能用什么」「三、卡在等谁」文本段
+        def _section(title):
+            start = text.find(title)
+            if start < 0:
+                return ""
+            rest = text[start + len(title):]
+            stop = re.search(r"\n[一二三四五六七八九十]+、", rest)
+            return rest[:stop.start()] if stop else rest
+
+        ready = [ln for ln in _section("二、已经能用什么").splitlines()
+                 if ln.startswith("- ") and ln.strip() != "- 暂无"]
+        blocked = [ln for ln in _section("三、卡在等谁").splitlines()
+                   if ln.startswith("- ") and ln.strip() != "- 暂无"]
+        demo_covered = sum(1 for ln in ready if "demo:" in ln and "demo: 暂无" not in ln)
+        metrics = {
+            "total": len(ready) + len(blocked),
+            "done": len(ready),
+            "blocked": len(blocked),
+            "demo_covered": demo_covered,
+            "done_ids": sorted(set(re.findall(r"T-\d{4}", "\n".join(ready)))),
+        }
+    result = {"total": 0, "done": 0, "blocked": 0, "demo_covered": 0, "done_ids": []}
+    for key in ("total", "done", "blocked", "demo_covered"):
+        try:
+            result[key] = int(metrics.get(key) or 0)
+        except (TypeError, ValueError):
+            result[key] = 0
+    ids = metrics.get("done_ids")
+    result["done_ids"] = sorted({str(x) for x in ids if re.fullmatch(r"T-\d{4}", str(x))}) \
+        if isinstance(ids, list) else []
+    result["demo_ratio"] = round(result["demo_covered"] / result["done"], 4) \
+        if result["done"] else 0.0
+    return result
+
+
+def diff_report_weeks(series, from_week, to_week, reports_dir=None) -> dict:
+    """T-1566：对比两份归档周报；缺周抛 ValueError('history_not_found')。"""
+    name = str(series or "").strip()
+    w_from = str(from_week or "").strip()
+    w_to = str(to_week or "").strip()
+    if not REPORT_WEEK_RE.fullmatch(w_from) or not REPORT_WEEK_RE.fullmatch(w_to):
+        raise ValueError("bad_week")
+    first = read_report_week(name, w_from, reports_dir)
+    second = read_report_week(name, w_to, reports_dir)
+    if first is None or second is None:
+        raise ValueError("history_not_found")
+    m_from = parse_history_metrics(first)
+    m_to = parse_history_metrics(second)
+    new_done = sorted(set(m_to["done_ids"]) - set(m_from["done_ids"]))
+    return {
+        "schema": HISTORY_DIFF_SCHEMA,
+        "series": name,
+        "from": w_from,
+        "to": w_to,
+        "from_metrics": m_from,
+        "to_metrics": m_to,
+        "delta": {
+            "total": m_to["total"] - m_from["total"],
+            "done": m_to["done"] - m_from["done"],
+            "blocked": m_to["blocked"] - m_from["blocked"],
+            "demo_ratio": round(m_to["demo_ratio"] - m_from["demo_ratio"], 4),
+        },
+        "new_done_ids": new_done,
+    }
+
+
 SUBSCRIPTIONS_VIEW_SCHEMA = "hiveteam.business-subscriptions/v1"
 
 
