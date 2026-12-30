@@ -41,6 +41,7 @@ BACKUP_ROOT="${BACKUP_ROOT:-$API_DIR/.deploy-backups}"
 # G6 三页 + OPC 价值页 + 外部接入页（try/proof/report/value/agents）与 dashboard.html 一样有两处副本：Caddy 的 /srv/dashboard
 # 与 API 容器的 --web-dir，漏一处就会出现「Caddy 新、API 旧」的观感分裂。
 FILES=(scripts/dashboard_api.py scripts/agent_inbox.py scripts/agent_token.py scripts/agent_quota.py
+       scripts/agent_gateway.py scripts/agent_gateway_cli.py scripts/agent_demo_client.py
        scripts/public_projection.py scripts/business_view.py scripts/business_share.py
        scripts/business_snapshot.py scripts/business_notify.py
        scripts/business_audit_prune.py scripts/business_openapi.py scripts/business_ops.py
@@ -82,6 +83,12 @@ FILES=(scripts/dashboard_api.py scripts/agent_inbox.py scripts/agent_token.py sc
 #   $API_DIR/scripts/；其余 v0.6 改动在既有 business_view.py /
 #   business_share.py / business_notify.py / business_audit_prune.py /
 #   web/dashboard.html 内。
+# T-1628（FDE v0.7）：
+#   按 dashboard_api 本地 import 闭包补齐 scripts/agent_gateway.py（/api/agent/*
+#   lazy import，缺它 API 一碰网关路由就 ImportError）；同时把运维 CLI
+#   scripts/agent_gateway_cli.py 与外网示例客户端 scripts/agent_demo_client.py
+#   落到 $API_DIR/scripts/ 便于内部审核/外网接入；外部提交 zip 与 token 不进仓库，
+#   部署时确保 HIVE_AGENT_TOKENS_FILE / HIVE_AGENT_RUNTIME_DIR 挂卷可写。
 
 SRC=""
 STAGE=""
@@ -239,6 +246,10 @@ targets_for() {
     scripts/business_openapi.py)    printf '%s\n' "$API_DIR/scripts/business_openapi.py" ;;
     # T-1570：/api/business/ops lazy import business_ops，必须随看板一起发。
     scripts/business_ops.py)        printf '%s\n' "$API_DIR/scripts/business_ops.py" ;;
+    # T-1628（FDE v0.7）：外网 Agent 网关核心库 + 运维 CLI + 示例客户端。
+    scripts/agent_gateway.py)       printf '%s\n' "$API_DIR/scripts/agent_gateway.py" ;;
+    scripts/agent_gateway_cli.py)   printf '%s\n' "$API_DIR/scripts/agent_gateway_cli.py" ;;
+    scripts/agent_demo_client.py)   printf '%s\n' "$API_DIR/scripts/agent_demo_client.py" ;;
     config/tenants.json)          printf '%s\n' "$API_DIR/config/tenants.json" ;;
     scripts/proposals_api.py)     printf '%s\n' "$API_DIR/scripts/proposals_api.py" ;;
     scripts/proposal_intake.py)   printf '%s\n' "$API_DIR/scripts/proposal_intake.py" ;;

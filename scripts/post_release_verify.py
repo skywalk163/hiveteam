@@ -388,6 +388,50 @@ def check_business_audit_stats(base: str, series: str = DEFAULT_BUSINESS_SERIES)
                                   "hiveteam.business-audit-stats/v1", series)
 
 
+AGENT_ERROR_SCHEMA = "hiveteam.agent.error/v1"
+
+
+def _agent_error_body(path: str, status: int, body: str) -> tuple[bool, str]:
+    """校验网关拒绝响应是 JSON 且带统一错误 schema。"""
+    try:
+        data = json.loads(body)
+    except Exception as exc:  # noqa: BLE001
+        return False, "%s 返回 %s 但响应不是 JSON：%s" % (path, status, exc)
+    if not isinstance(data, dict):
+        return False, "%s 返回 %s 但响应不是 JSON 对象" % (path, status)
+    if data.get("schema") != AGENT_ERROR_SCHEMA:
+        return False, "%s 返回 %s 但错误 schema 不符：%r（期望 %s）" % (
+            path, status, data.get("schema"), AGENT_ERROR_SCHEMA)
+    if not data.get("error"):
+        return False, "%s 返回 %s 但缺少 error 字段" % (path, status)
+    return True, "%s %s schema=%s error=%s" % (
+        path, status, AGENT_ERROR_SCHEMA, data.get("error"))
+
+
+def check_agent_gateway(base: str) -> dict:
+    """T-1628：外网 Agent 网关无令牌边界检查（tasks 必须 401；admin 必须 401/403）。"""
+    name = "agent_gateway"
+    base = base.rstrip("/")
+    tasks_path = "/api/agent/tasks"
+    status, body = http_get(base + tasks_path, accept="application/json")
+    if status != 401:
+        return {"name": name, "ok": False,
+                "detail": "%s 无令牌返回 %s（期望 401）" % (tasks_path, status)}
+    ok, detail_tasks = _agent_error_body(tasks_path, status, body)
+    if not ok:
+        return {"name": name, "ok": False, "detail": detail_tasks}
+    admin_path = "/api/agent/admin/submissions"
+    status2, body2 = http_get(base + admin_path, accept="application/json")
+    if status2 not in (401, 403):
+        return {"name": name, "ok": False,
+                "detail": "%s 无令牌返回 %s（期望 401 或 403）" % (admin_path, status2)}
+    ok2, detail_admin = _agent_error_body(admin_path, status2, body2)
+    if not ok2:
+        return {"name": name, "ok": False, "detail": detail_admin}
+    return {"name": name, "ok": True,
+            "detail": detail_tasks + "；" + detail_admin}
+
+
 def evaluate(base: str, expect: str, tid: str, max_age_min: float,
              business_series: str = DEFAULT_BUSINESS_SERIES) -> dict:
     base = base.rstrip("/")
@@ -403,6 +447,7 @@ def evaluate(base: str, expect: str, tid: str, max_age_min: float,
     business_ops = check_business_ops(base, business_series)
     business_share_tokens = check_business_share_tokens(base, business_series)
     business_audit_stats = check_business_audit_stats(base, business_series)
+    agent_gateway = check_agent_gateway(base)
     checks = [
         {"name": "release_verify", "ok": rv_ok, "detail": rv_detail,
          "lines": rv_lines[-40:]},
@@ -417,6 +462,7 @@ def evaluate(base: str, expect: str, tid: str, max_age_min: float,
         business_ops,
         business_share_tokens,
         business_audit_stats,
+        agent_gateway,
     ]
     return {
         "schema": SCHEMA,
@@ -446,7 +492,8 @@ class StubState:
                  business_health=True, business_health_status="ok",
                  business_openapi=True, business_audit_chain=True,
                  business_ops=True, business_share_tokens=True,
-                 business_audit_stats=True):
+                 business_audit_stats=True,
+                 agent_gateway=True, agent_admin_gateway=True):
         self.page_commit = commit
         self.contract = contract
         self.version_commit = commit if version_commit is None else version_commit
@@ -465,6 +512,8 @@ class StubState:
         self.business_ops = business_ops
         self.business_share_tokens = business_share_tokens
         self.business_audit_stats = business_audit_stats
+        self.agent_gateway = agent_gateway
+        self.agent_admin_gateway = agent_admin_gateway
 
 
 def _make_handler(state: StubState):
@@ -574,6 +623,28 @@ def _make_handler(state: StubState):
                         "schema": "hiveteam.business-audit-stats/v1",
                         "series": "fde-v03", "total": 0, "by_reason": {},
                     }), "application/json")
+            elif path == "/api/agent/tasks":
+                if not state.agent_gateway:
+                    self._send(200, json.dumps({
+                        "schema": "hiveteam.agent.tasks/v1", "count": 0,
+                        "tasks": [],
+                    }), "application/json")
+                else:
+                    self._send(401, json.dumps({
+                        "schema": "hiveteam.agent.error/v1", "code": 401,
+                        "error": "missing_token",
+                    }), "application/json")
+            elif path == "/api/agent/admin/submissions":
+                if not state.agent_admin_gateway:
+                    self._send(200, json.dumps({
+                        "schema": "hiveteam.agent.submissions/v1", "count": 0,
+                        "submissions": [],
+                    }), "application/json")
+                else:
+                    self._send(401, json.dumps({
+                        "schema": "hiveteam.agent.error/v1", "code": 401,
+                        "error": "missing_token",
+                    }), "application/json")
             elif path == "/api/version":
                 self._send(200, json.dumps({
                     "commit": state.version_commit,
@@ -656,6 +727,10 @@ def selftest() -> int:
          StubState(commit=commit, business_share_tokens=False), 1),
         ("/api/business/audit/stats 缺失",
          StubState(commit=commit, business_audit_stats=False), 1),
+        ("agent_gateway 无令牌竟放行 tasks",
+         StubState(commit=commit, agent_gateway=False), 1),
+        ("agent_gateway admin 无令牌竟放行",
+         StubState(commit=commit, agent_admin_gateway=False), 1),
     ]
     failed = 0
     with tempfile.TemporaryDirectory(prefix="prv-selftest-") as tmp:
