@@ -1211,6 +1211,68 @@ def list_artifacts(agent_id, *, card="", runtime_dir=None) -> list:
 
 
 # --------------------------------------------------------------------------- #
+# 管理审核（T-1622）：admin scope 专用
+# --------------------------------------------------------------------------- #
+def admin_list_submissions(*, status="", runtime_dir=None) -> list:
+    status = str(status or "").strip()
+    if status and status not in SUBMISSION_STATUSES:
+        raise GatewayError(400, "bad_status", "未知提交状态")
+    rows = list_submission_metas(runtime_dir, status=status or None)
+    rows.sort(key=lambda r: (str(r.get("created_at") or ""),
+                             str(r.get("submission_id") or "")), reverse=True)
+    return [dict(r) for r in rows]
+
+
+def review_submission(submission_id, action, admin_id, note="", *, runtime_dir=None,
+                      now=None) -> dict:
+    """admin 审核：仅 pending_review → accepted/rejected；终态/重复 409。"""
+    action = str(action or "").strip().lower()
+    if action not in ("accept", "reject"):
+        raise GatewayError(400, "bad_action", "action 必须是 accept 或 reject")
+    note = "" if note is None else str(note)
+    if len(note) > 1000:
+        raise GatewayError(400, "bad_note", "note 超过 1000 字")
+    new_status = "accepted" if action == "accept" else "rejected"
+    with _FILE_LOCK:
+        meta = load_submission_meta(submission_id, runtime_dir)
+        if not meta:
+            raise GatewayError(404, "not_found", "提交不存在")
+        if str(meta.get("status") or "") != "pending_review":
+            raise GatewayError(409, "not_pending",
+                               "只有 pending_review 的提交可以审核")
+        meta["status"] = new_status
+        meta["review_by"] = str(admin_id or "")
+        meta["review_at"] = iso_time(current_time(now))
+        meta["review_note"] = note
+        _zip_path, meta_path = submission_paths(submission_id, runtime_dir)
+        atomic_write_json(meta_path, meta)
+        out = dict(meta)
+    audit_event("agent.submission." + action, agent_id=str(admin_id or ""), ok=True,
+                card_id=out.get("card_id"), submission_id=submission_id,
+                target_agent=out.get("agent_id"), note=note)
+    return out
+
+
+def admin_download_submission(submission_id, runtime_dir=None):
+    """admin 下载提交 zip；元数据/文件缺失 404，sha 不一致 500。返回 (meta, bytes)。"""
+    with _FILE_LOCK:
+        meta = load_submission_meta(submission_id, runtime_dir)
+        if not meta:
+            raise GatewayError(404, "not_found", "提交不存在")
+        zip_path, _meta_path = submission_paths(submission_id, runtime_dir)
+        try:
+            data = zip_path.read_bytes()
+        except OSError:
+            raise GatewayError(404, "not_found", "提交包文件不存在")
+    expected_sha = str(meta.get("sha256") or "")
+    if not hmac.compare_digest(sha256_hex(data), expected_sha):
+        raise GatewayError(500, "integrity_error", "提交包 sha256 与元数据不一致")
+    if int(meta.get("size") or -1) != len(data):
+        raise GatewayError(500, "integrity_error", "提交包大小与元数据不一致")
+    return dict(meta), data
+
+
+# --------------------------------------------------------------------------- #
 # 任务投影（外部安全字段）
 # --------------------------------------------------------------------------- #
 def project_task(card: dict) -> dict:
@@ -1319,4 +1381,5 @@ __all__ = [
     "get_submission_for_agent", "cancel_submission",
     "ARTIFACT_SCHEMA", "ARTIFACTS_SCHEMA", "artifacts_path",
     "validate_artifact_payload", "create_artifact", "list_artifacts",
+    "admin_list_submissions", "review_submission", "admin_download_submission",
 ]

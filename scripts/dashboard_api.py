@@ -2242,6 +2242,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/agent/inbox":
             self._handle_agent_inbox(parsed.query)
             return
+        if path == "/api/agent/admin/submissions":
+            self._handle_agent_admin_submissions(parsed.query)
+            return
+        m_admin_dl = re.fullmatch(r"/api/agent/admin/submissions/([^/]+)/download", path)
+        if m_admin_dl:
+            self._handle_agent_admin_download(m_admin_dl.group(1), path)
+            return
         if path == "/api/agent/artifacts":
             self._handle_agent_artifacts_get(parsed.query)
             return
@@ -4139,6 +4146,82 @@ class DashboardHandler(BaseHTTPRequestHandler):
             remaining -= len(chunk)
         return b"".join(chunks)
 
+    def _handle_agent_admin_submissions(self, query=""):
+        """T-1622：GET /api/agent/admin/submissions（admin scope，全部提交）。"""
+        import agent_gateway as _gw
+        path = "/api/agent/admin/submissions"
+        auth = self._agent_gateway_auth(["admin"], path)
+        if auth is None:
+            return
+        qs = parse_qs(query or "", keep_blank_values=True)
+        status = (qs.get("status") or [""])[0].strip()
+        try:
+            rows = _gw.admin_list_submissions(
+                status=status,
+                runtime_dir=getattr(self.server, "agent_runtime_dir", "") or None,
+            )
+        except _gw.GatewayError as exc:
+            self._send_agent_error(exc.status, exc.error, exc.detail)
+            return
+        _gw.audit_event("agent.admin.submissions.list", agent_id=auth["agent_id"],
+                        ok=True, method="GET", path=path, count=len(rows),
+                        status=status)
+        self._send_json({"schema": _gw.SUBMISSIONS_SCHEMA, "count": len(rows),
+                         "submissions": rows})
+
+    def _handle_agent_admin_review(self, sid, action, path):
+        """T-1622：POST /api/agent/admin/submissions/<id>/accept|reject。"""
+        import agent_gateway as _gw
+        auth = self._agent_gateway_auth(["admin"], path, method="POST")
+        if auth is None:
+            return
+        try:
+            body = self._agent_read_json_body(8192)
+            note = body.get("note", body.get("review_note", ""))
+            meta = _gw.review_submission(
+                sid, action, auth["agent_id"], note=note,
+                runtime_dir=getattr(self.server, "agent_runtime_dir", "") or None,
+            )
+        except _gw.GatewayError as exc:
+            _gw.audit_event("agent.admin.submission." + str(action) + ".denied",
+                            agent_id=auth["agent_id"], ok=False, reason=exc.error,
+                            method="POST", path=path, submission_id=str(sid or ""))
+            self._send_agent_error(exc.status, exc.error, exc.detail)
+            return
+        self._send_json({"ok": True, "schema": _gw.SUBMISSION_SCHEMA,
+                         "submission": meta})
+
+    def _handle_agent_admin_download(self, sid, path):
+        """T-1622：GET /api/agent/admin/submissions/<id>/download（admin 下载 zip）。"""
+        import agent_gateway as _gw
+        auth = self._agent_gateway_auth(["admin"], path)
+        if auth is None:
+            return
+        try:
+            meta, data = _gw.admin_download_submission(
+                sid, runtime_dir=getattr(self.server, "agent_runtime_dir", "") or None,
+            )
+        except _gw.GatewayError as exc:
+            _gw.audit_event("agent.admin.submission.download.denied",
+                            agent_id=auth["agent_id"], ok=False, reason=exc.error,
+                            method="GET", path=path, submission_id=str(sid or ""))
+            self._send_agent_error(exc.status, exc.error, exc.detail)
+            return
+        _gw.audit_event("agent.admin.submission.download", agent_id=auth["agent_id"],
+                        ok=True, method="GET", path=path,
+                        submission_id=meta.get("submission_id"),
+                        card_id=meta.get("card_id"))
+        filename = str(meta.get("submission_id") or sid) + ".zip"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Disposition", 'attachment; filename="%s"' % filename)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
     def _handle_agent_artifacts_get(self, query=""):
         """T-1621：GET /api/agent/artifacts（只列本 agent，可按 card 过滤）。"""
         import agent_gateway as _gw
@@ -4402,6 +4485,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
         path = unquote(parsed.path or "/")
         if len(path) > 1 and path.endswith("/"):
             path = path.rstrip("/")
+        m_admin_review = re.fullmatch(r"/api/agent/admin/submissions/([^/]+)/(accept|reject)", path)
+        if m_admin_review:
+            self._handle_agent_admin_review(m_admin_review.group(1),
+                                            m_admin_review.group(2), path)
+            return
         if path == "/api/agent/artifacts":
             self._handle_agent_artifacts_post(parsed.query)
             return
