@@ -4242,7 +4242,32 @@
     if (latest.status !== "ok" && Array.isArray(latest.failed) && latest.failed.length) {
       summary += "；最近告警：" + latest.failed.join("、");
     }
-    el.textContent = summary;
+    // 纯内联 SVG 迷你趋势图：无外链/外部库；按时间从左到右（API 倒序）
+    var ordered = pts.slice().reverse();
+    var width = 240, height = 44, padX = 10, padY = 8;
+    var innerW = width - 2 * padX, innerH = height - 2 * padY;
+    var coords = ordered.map(function (p, idx) {
+      var x = ordered.length === 1 ? width / 2 : padX + innerW * idx / (ordered.length - 1);
+      var ok = p && p.status === "ok";
+      var y = ok ? padY : padY + innerH;
+      return { x: x, y: y, ok: ok, point: p || {} };
+    });
+    var svg = '<svg class="biz-health-spark" viewBox="0 0 ' + width + ' ' + height +
+      '" width="' + width + '" height="' + height +
+      '" role="img" aria-label="' + esc(summary) + '">' +
+      '<line x1="' + padX + '" y1="' + (padY + innerH / 2) + '" x2="' + (width - padX) +
+      '" y2="' + (padY + innerH / 2) + '" stroke="currentColor" stroke-opacity=".18" stroke-dasharray="3 3"/>' +
+      '<polyline fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" points="' +
+      coords.map(function (c) { return c.x.toFixed(1) + "," + c.y.toFixed(1); }).join(" ") + '"/>';
+    coords.forEach(function (c) {
+      var color = c.ok ? "#2e7d32" : "#c62828";
+      var tip = String(c.point.at || "") + " " + (c.ok ? "正常" : "提醒") +
+        (Array.isArray(c.point.failed) && c.point.failed.length ? "：" + c.point.failed.join("、") : "");
+      svg += '<circle cx="' + c.x.toFixed(1) + '" cy="' + c.y.toFixed(1) +
+        '" r="4" fill="' + color + '"><title>' + esc(tip) + '</title></circle>';
+    });
+    svg += '</svg>';
+    el.innerHTML = '<span class="biz-health-trend-summary">' + esc(summary) + '</span>' + svg;
     el.hidden = false;
   }
 
