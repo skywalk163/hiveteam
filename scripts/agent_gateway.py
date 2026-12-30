@@ -83,6 +83,8 @@ DEFAULT_MAX_ZIP_ENTRIES = 1000
 MAX_ZIP_UNCOMPRESSED_ENV = "HIVE_AGENT_MAX_ZIP_UNCOMPRESSED_BYTES"
 DEFAULT_MAX_ZIP_UNCOMPRESSED = 50 * 1024 * 1024
 SUBMISSION_ID_RE = re.compile(r"^sub_[A-Za-z0-9]{8,64}$")
+STATUS_SCHEMA = "hiveteam.agent.status/v1"
+ADMIN_STATUS_SCHEMA = "hiveteam.agent.admin.status/v1"
 ARTIFACT_SCHEMA = "hiveteam.agent.artifact/v1"
 ARTIFACTS_SCHEMA = "hiveteam.agent.artifacts/v1"
 ARTIFACT_KINDS = ("dataset", "model")
@@ -102,6 +104,7 @@ _STATE_LABELS = {
 
 _RATE_LOCK = threading.Lock()
 _RATE_BUCKETS: dict = {}
+_RATE_LIMITED: dict = {}
 _AUDIT_LOCK = threading.RLock()
 _FILE_LOCK = threading.RLock()
 
@@ -466,6 +469,7 @@ def rate_limit(agent_id, now=None, quota_per_min=None, *, tokens_file=None) -> d
         while bucket and bucket[0] <= cutoff:
             bucket.pop(0)
         if len(bucket) >= quota:
+            _RATE_LIMITED[key] = _RATE_LIMITED.get(key, 0) + 1
             retry_after = max(1, int(math.ceil(60.0 - (ts - bucket[0]))))
             return {"allowed": False, "limit": quota, "remaining": 0,
                     "retry_after": retry_after}
@@ -474,13 +478,48 @@ def rate_limit(agent_id, now=None, quota_per_min=None, *, tokens_file=None) -> d
     return {"allowed": True, "limit": quota, "remaining": remaining, "retry_after": 0}
 
 
+def rate_limit_usage(agent_id, now=None, quota_per_min=None, *,
+                     tokens_file=None) -> dict:
+    """只读查看当前 60 秒窗口已用/剩余与累计限流次数（不消耗额度）。"""
+    if quota_per_min is None:
+        quota_per_min = lookup_quota(agent_id, tokens_file=tokens_file, now=now)
+    if quota_per_min is None:
+        quota_per_min = DEFAULT_RATE_QUOTA
+    try:
+        quota = max(0, int(quota_per_min))
+    except (TypeError, ValueError):
+        quota = 0
+    ts = current_time(now)
+    key = str(agent_id or "")
+    with _RATE_LOCK:
+        bucket = _RATE_BUCKETS.setdefault(key, [])
+        cutoff = ts - 60.0
+        while bucket and bucket[0] <= cutoff:
+            bucket.pop(0)
+        used = len(bucket)
+        limited = int(_RATE_LIMITED.get(key, 0))
+    if quota <= 0:
+        remaining = 0
+    else:
+        remaining = max(0, quota - used)
+    return {
+        "window_seconds": 60,
+        "limit": quota,
+        "used": used,
+        "remaining": remaining,
+        "rate_limited_count": limited,
+    }
+
+
 def reset_rate_limits(agent_id=None) -> None:
-    """测试/运维用：清空限流计数。"""
+    """测试/运维用：清空限流计数（含限流命中次数）。"""
     with _RATE_LOCK:
         if agent_id is None:
             _RATE_BUCKETS.clear()
+            _RATE_LIMITED.clear()
         else:
             _RATE_BUCKETS.pop(str(agent_id), None)
+            _RATE_LIMITED.pop(str(agent_id), None)
 
 
 # --------------------------------------------------------------------------- #
@@ -1382,14 +1421,101 @@ def get_task(cards, card_id, *, allow_all=False) -> dict:
     raise GatewayError(404, "not_found", "任务不存在")
 
 
+# --------------------------------------------------------------------------- #
+# Agent 状态与配额视图（T-1645）
+# --------------------------------------------------------------------------- #
+def _submission_counts(agent_id, runtime_dir=None) -> dict:
+    by_status = {s: 0 for s in SUBMISSION_STATUSES}
+    total = 0
+    for meta in list_submission_metas(runtime_dir):
+        if str(meta.get("agent_id") or "") != str(agent_id or ""):
+            continue
+        total += 1
+        st = str(meta.get("status") or "unknown")
+        by_status[st] = by_status.get(st, 0) + 1
+    return {"total": total, "by_status": by_status}
+
+
+def _reservation_counts(agent_id, runtime_dir=None, now=None) -> dict:
+    rows = list_reservations(agent_id, include_expired=True,
+                             runtime_dir=runtime_dir, now=now)
+    active = sum(1 for r in rows if str(r.get("status") or "") == "active")
+    return {"active": active, "total": len(rows)}
+
+
+def agent_status(agent_id, scopes, quota_per_min, *, runtime_dir=None,
+                 now=None) -> dict:
+    """GET /api/agent/status 载荷：本 token agent 的配额/窗口/提交/预约计数。"""
+    ts = current_time(now)
+    try:
+        quota = max(0, int(quota_per_min or 0))
+    except (TypeError, ValueError):
+        quota = 0
+    window = rate_limit_usage(agent_id, now=ts, quota_per_min=quota)
+    return {
+        "schema": STATUS_SCHEMA,
+        "agent_id": str(agent_id or ""),
+        "scopes": sorted({str(x) for x in (scopes or [])}),
+        "quota_per_min": quota,
+        "window": window,
+        "rate_limited_count": window["rate_limited_count"],
+        "submissions": _submission_counts(agent_id, runtime_dir),
+        "reservations": _reservation_counts(agent_id, runtime_dir, ts),
+        "generated_at": iso_time(ts),
+    }
+
+
+def admin_agent_status(*, runtime_dir=None, now=None, tokens_file=None) -> dict:
+    """GET /api/agent/admin/status 载荷：汇总各 agent 用量与限流次数（不含哈希）。"""
+    ts = current_time(now)
+    entries = load_tokens(tokens_file=tokens_file, now=ts)
+    seen = {}
+    for entry in entries:
+        aid = str(entry.get("agent_id") or "")
+        if aid and aid not in seen:
+            seen[aid] = entry
+    rows = []
+    for aid in sorted(seen):
+        entry = seen[aid]
+        quota = int(entry.get("quota_per_min") or 0)
+        window = rate_limit_usage(aid, now=ts, quota_per_min=quota)
+        subs = _submission_counts(aid, runtime_dir)
+        res = _reservation_counts(aid, runtime_dir, ts)
+        rows.append({
+            "agent_id": aid,
+            "scopes": sorted(entry.get("scopes") or []),
+            "quota_per_min": quota,
+            "expired": bool(entry.get("expired")),
+            "window": window,
+            "rate_limited_count": window["rate_limited_count"],
+            "submissions": subs,
+            "reservations": res,
+        })
+    totals = {
+        "agents": len(rows),
+        "submissions": sum(r["submissions"]["total"] for r in rows),
+        "active_reservations": sum(r["reservations"]["active"] for r in rows),
+        "rate_limited": sum(r["rate_limited_count"] for r in rows),
+    }
+    return {
+        "schema": ADMIN_STATUS_SCHEMA,
+        "generated_at": iso_time(ts),
+        "count": len(rows),
+        "agents": rows,
+        "totals": totals,
+    }
+
+
 __all__ = [
+    "STATUS_SCHEMA", "ADMIN_STATUS_SCHEMA",
     "TOKENS_FILE_ENV", "RUNTIME_DIR_ENV", "AUDIT_ENV", "NOW_ENV",
     "AGENT_SCOPES", "ADMIN_SCOPES", "TASKS_SCHEMA", "TASK_SCHEMA",
     "GatewayError", "error_payload", "current_time", "parse_iso", "iso_time",
     "sha256_hex", "runtime_root", "external_agent_dir", "external_inbox_dir",
     "read_json_file", "atomic_write_json", "redact_text", "redact_obj",
     "load_tokens", "verify_token", "lookup_quota", "rate_limit",
-    "reset_rate_limits", "audit_event", "read_audit_entries", "project_task",
+    "rate_limit_usage", "reset_rate_limits", "agent_status", "admin_agent_status",
+    "audit_event", "read_audit_entries", "project_task",
     "list_tasks", "get_task",
     "RESERVATIONS_SCHEMA", "RESERVATION_SCHEMA", "RESERVE_TTL_ENV",
     "reservations_path", "reserve_task", "list_reservations", "cancel_reservation",

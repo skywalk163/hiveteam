@@ -2242,6 +2242,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/agent/inbox":
             self._handle_agent_inbox(parsed.query)
             return
+        if path == "/api/agent/status":
+            self._handle_agent_status(path)
+            return
+        if path == "/api/agent/admin/status":
+            self._handle_agent_admin_status(path)
+            return
         if path == "/api/agent/admin/submissions":
             self._handle_agent_admin_submissions(parsed.query)
             return
@@ -4029,6 +4035,29 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(payload, code=429, headers={"Retry-After": str(retry)})
             return None
         return auth
+
+    def _handle_agent_status(self, path="/api/agent/status"):
+        """T-1645：GET /api/agent/status（本 token agent 的配额/窗口/计数）。"""
+        import agent_gateway as _gw
+        auth = self._agent_gateway_auth([], path)
+        if auth is None:
+            return
+        payload = _gw.agent_status(auth["agent_id"], auth.get("scopes") or [],
+                                   auth.get("quota_per_min") or 0)
+        _gw.audit_event("agent.status.get", agent_id=auth["agent_id"], ok=True,
+                        path=path)
+        self._send_json(payload)
+
+    def _handle_agent_admin_status(self, path="/api/agent/admin/status"):
+        """T-1645：GET /api/agent/admin/status（admin scope 汇总各 agent 用量）。"""
+        import agent_gateway as _gw
+        auth = self._agent_gateway_auth(["admin"], path)
+        if auth is None:
+            return
+        payload = _gw.admin_agent_status()
+        _gw.audit_event("agent.admin.status", agent_id=auth["agent_id"], ok=True,
+                        path=path)
+        self._send_json(payload)
 
     def _handle_agent_tasks(self, query=""):
         """T-1617：GET /api/agent/tasks（外部安全字段 + 白名单 state 过滤）。"""
